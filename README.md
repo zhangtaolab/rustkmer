@@ -1,7 +1,8 @@
+<!-- generated-by: gsd-doc-writer -->
 # RustKmer
 
 [![Crates.io](https://img.shields.io/crates/v/rustkmer)](https://crates.io/crates/rustkmer)
-[![Build Status](https://img.shields.io/github/workflow/status/your-username/rustkmer/CI)](https://github.com/your-username/rustkmer/actions)
+[![Build Status](https://github.com/zhangtaolab/rustkmer/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangtaolab/rustkmer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 高性能的k-mer计数和查询工具，使用Rust实现，专为现代生物信息学应用设计。
@@ -20,6 +21,8 @@
 - **🔥 模糊查询**: 通配符和突变容忍搜索，支持复杂模式匹配
 - **排序数据库**: 二分搜索优化，无需预加载
 - **标准兼容**: 遵循k-mer计数的行业标准
+- **基因组谱分析**: `profile` 提供多倍体混合模型拟合、候选审计、区间估计和 SVG 报告
+- **Smudgeplot 分析**: `smudgeplot` 支持 RKDB/SMU 输入、局部聚合、fishnet 标注和 lambda 网格推断
 - **Python集成**: 完整的Python API和示例代码
 - **压缩文件支持**: 自动处理.gz压缩的FASTA/FASTQ文件
 - **跨平台**: 支持Linux、macOS和Windows
@@ -36,6 +39,8 @@
 
 使用虚拟环境安装，避免与系统包冲突：
 
+<!-- VERIFY: PyPI 上 pyrustkmer 包的发布状态及平台 wheel 可用性 -->
+
 ```bash
 # 1. 创建虚拟环境
 python3 -m venv .venv
@@ -49,7 +54,7 @@ source .venv/bin/activate
 .venv\Scripts\Activate.ps1
 
 # 3. 安装RustKmer
-pip install rustkmer
+pip install pyrustkmer
 
 # 4. 验证安装
 python -c "from pyrustkmer import PyCounter; print('✅ 安装成功!')"
@@ -79,7 +84,7 @@ powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 # 2. 创建新项目并安装RustKmer
 uv init rustkmer-analysis
 cd rustkmer-analysis
-uv add rustkmer
+uv add pyrustkmer
 
 # 3. 立即开始使用！
 uv run python -c "from pyrustkmer import PyCounter; print('✅ RustKmer就绪!')"
@@ -113,8 +118,9 @@ uv run python analysis.py
 conda create -n rustkmer-env python=3.11 -c conda-forge
 conda activate rustkmer-env
 
-# 3. 安装RustKmer及其依赖
-conda install -c conda-forge rustkmer numpy matplotlib pytest
+# 3. 安装Python依赖和RustKmer
+conda install -c conda-forge numpy matplotlib pytest
+pip install pyrustkmer
 
 # 4. 验证安装
 python -c "from pyrustkmer import PyCounter; print('✅ Conda安装成功!')"
@@ -131,7 +137,7 @@ conda create -n rustkmer-env python=3.11
 conda activate rustkmer-env
 
 # 2. 安装RustKmer及开发依赖
-pip install rustkmer
+pip install pyrustkmer
 pip install pytest numpy matplotlib pandas
 
 # 3. 验证安装
@@ -148,17 +154,19 @@ conda create -n rustkmer-dev python=3.11 -c conda-forge rust numpy matplotlib py
 conda activate rustkmer-dev
 
 # 3. 克隆源码并安装开发版本
-git clone https://github.com/your-username/rustkmer.git
+git clone https://github.com/zhangtaolab/rustkmer.git
 cd rustkmer
 
-# 4. 安装为可编辑包
-pip install -e .
+# 4. 构建CLI
+cargo build --release
 
-# 5. 安装开发工具
-pip install pytest-benchmark hypothesis
+# 5. 安装PyO3扩展及开发依赖
+cd pyo3
+pip install -e ".[dev]"
 
-# 6. 运行测试验证
-python -m pytest tests/python/ -v
+# 6. 运行Rust和Python测试
+cargo test --manifest-path ../Cargo.toml
+python -m pytest tests/ -v
 ```
 
 #### 常用Conda命令参考
@@ -205,7 +213,7 @@ dependencies:
   - pandas
   - pip
   - pip:
-    - rustkmer
+    - pyrustkmer
 ```
 
 使用方法：
@@ -238,18 +246,18 @@ jupyter lab
 
 ```bash
 # 直接安装到系统（不推荐用于开发）
-pip install rustkmer
+pip install pyrustkmer
 
-# 或从源码构建
-git clone https://github.com/your-username/rustkmer.git
-cd rustkmer
+# 或从源码构建Python扩展
+git clone https://github.com/zhangtaolab/rustkmer.git
+cd rustkmer/pyo3
 pip install .
 ```
 
 ### 从源码编译 (CLI工具) 🦀
 
 ```bash
-git clone https://github.com/your-username/rustkmer.git
+git clone https://github.com/zhangtaolab/rustkmer.git
 cd rustkmer
 cargo build --release
 ```
@@ -258,7 +266,7 @@ cargo build --release
 
 ### 系统要求
 
-- Python 3.8+
+- Python 3.11+（仅Python扩展需要）
 - Rust 1.80+ (推荐使用stable版本)
 - 足够的内存处理大型数据集
 - 对于大型基因组文件，建议使用SSD存储
@@ -268,8 +276,8 @@ cargo build --release
 ### 基本用法
 
 ```bash
-# 创建排序数据库（推荐，获得最佳性能）
-rustkmer count -k 21 -t 8 --sort -o genome.rkdb genome.fa
+# 创建排序数据库（默认排序，推荐用于查询）
+rustkmer count -k 21 --threads 8 -o genome.rkdb -i genome.fa
 
 # 单个查询
 rustkmer query genome.rkdb ATGCGATGCTAGCGCTAGCTA
@@ -277,15 +285,24 @@ rustkmer query genome.rkdb ATGCGATGCTAGCGCTAGCTA
 # 批量查询（高性能）
 rustkmer query genome.rkdb --sequence queries.fa -o results.txt
 
-# 🔥 模糊查询 - 通配符和突变容忍
-rustkmer fuzzy-query -d genome.rkdb -q "ATNNGTA"                    # 通配符查询 (N=任意碱基)
-rustkmer fuzzy-query -d genome.rkdb -q "ATCGATCGATCGATCGATCGA" -m 2  # 突变容忍搜索
+# 🔥 模糊查询 - 通配符和突变容忍（模式长度须与数据库的k一致）
+rustkmer fuzzy-query genome.rkdb "ATNNGTACGTACGTACGTACG"            # 通配符查询 (N=任意碱基)
+rustkmer fuzzy-query genome.rkdb "ATCGATCGATCGATCGATCGA" -m 2       # 突变容忍搜索
 
-# 数据库信息
-rustkmer info genome.rkdb
+# 数据库统计
+rustkmer stats genome.rkdb
 
 # 合并数据库
 rustkmer merge -i genome1.rkdb genome2.rkdb -o merged.rkdb
+
+# 基因组谱分析（两列 coverage/frequency 直方图）
+rustkmer profile -i genome.hist -o profile-results -k 21 -p 2 --topology 0
+
+# 从 RKDB 提取 k-mer pair 并执行 Smudgeplot 分析（L 必须显式指定）
+rustkmer smudgeplot --database genome.rkdb -L 10 -o smudge-results
+
+# 或直接复用三列 covB/covA/freq SMU 文件
+rustkmer smudgeplot --smu pairs.smu -o smudge-results
 
 ```
 
@@ -295,13 +312,13 @@ rustkmer现在支持大k-mer（k=33到64），使用u128编码：
 
 ```bash
 # 使用k=33创建数据库
-rustkmer count -k 33 -o large_kmer.rkdb sequences.fa
+rustkmer count -k 33 -o large_kmer.rkdb -i sequences.fa
 
 # 查询大k-mer
 rustkmer query large_kmer.rkdb ACGTACGTACGTACGTACGTACGTACGTACGTG
 
 # k=64（最大支持）
-rustkmer count -k 64 -o k64_database.rkdb genome.fa
+rustkmer count -k 64 -o k64_database.rkdb -i genome.fa
 
 # Python API中使用大k-mer
 python3 -c "
@@ -314,7 +331,7 @@ counter.save_database('k48_database.rkdb')
 
 #### 大k-mer特性：
 - **支持范围**: k = 1 到 64
-- **存储格式**: 使用16字节条目（k≤32为12字节），数据库大小增加约33%
+- **存储格式**: RKDB v2 每条记录固定为20字节（16字节k-mer编码 + 4字节计数）
 - **性能影响**: 编码性能损失<10%，查询性能损失<5%
 - **内存使用**: 用户可配置，无系统限制
 
@@ -333,7 +350,7 @@ rustkmer query database.rkdb ATGCGATGCTAGCGCTAGCTA
 
 ### Python集成
 
-#### 方式一：纯Python API（推荐）
+#### 基本计数与精确查询
 ```python
 # 导入RustKmer Python模块
 from pyrustkmer import PyCounter, PyDatabase, LoadMode
@@ -358,7 +375,7 @@ result = db.query_exact("ATGCGATGCTAGCGCTAGCTA")
 print(f"Query result: {result.count}, found: {result.found}")
 ```
 
-#### 方式二：PyO3高性能扩展 ⚡
+#### 前缀与模糊查询
 ```python
 # 导入PyO3扩展
 from pyrustkmer import PyDatabase, PyPrefixQuery, LoadMode
@@ -368,15 +385,15 @@ db = PyDatabase("genome.rkdb", LoadMode.Preload)
 
 # 🔥 前缀搜索（全新功能）
 result = db.query_prefix("ATG")
-print(f"找到 {len(result)} 个前缀匹配")
+print(f"找到 {result.total_matches} 个前缀匹配")
 
 # 🔥 混合搜索模式
 from pyrustkmer import PyFuzzyQuery
 fuzzy = PyFuzzyQuery(db)
-hybrid_result = fuzzy.query_fuzzy("ATCGNNN", max_mutations=2)
+hybrid_result = fuzzy.query_fuzzy("ATCGNNNCGATCGATCGATCG", max_mutations=2)
 
 # 使用专用查询引擎
-query_engine = PyPrefixQuery("genome.rkdb", LoadMode.Preload)
+query_engine = PyPrefixQuery("genome.rkdb")
 results = query_engine.query_prefix("ATG")
 ```
 
@@ -394,7 +411,7 @@ db = PyDatabase("genome.rkdb", LoadMode.Preload)
 fuzzy = PyFuzzyQuery(db)
 
 # 通配符查询 (N = 任意碱基: A,T,C,G)
-wildcard_results = fuzzy.query_fuzzy("ATNNGTA", max_mutations=0)
+wildcard_results = fuzzy.query_fuzzy("ATNNGTACGTACGTACGTACG", max_mutations=0)
 print(f"通配符查询找到 {len(wildcard_results.get_top_matches(1000))} 个匹配")
 
 # 突变容忍搜索 (汉明距离)
@@ -402,7 +419,7 @@ mutation_results = fuzzy.query_fuzzy("ATCGATCGATCGATCGATCGA", max_mutations=2)
 print(f"突变容忍搜索找到 {len(mutation_results.get_top_matches(1000))} 个变体")
 
 # 批量模糊查询
-patterns = ["ATNNGTA", "ANNNNNNGT", "GTCGATCNN"]
+patterns = ["ATNNGTACGTACGTACGTACG", "ANNNNNNGTACGTACGTACGT", "GTCGATCNNACGTACGTACGT"]
 for pattern in patterns:
     result = fuzzy.query_fuzzy(pattern, max_mutations=1)
     print(f"模式 '{pattern}': {len(result.get_top_matches(1000))} 个匹配")
@@ -416,20 +433,20 @@ for match in top_matches:
 **命令行模糊查询:**
 ```bash
 # 通配符搜索
-rustkmer fuzzy-query -d genome.rkdb -q "ATNNGTA"
+rustkmer fuzzy-query genome.rkdb "ATNNGTACGTACGTACGTACG"
 
 # 突变容忍搜索
-rustkmer fuzzy-query -d genome.rkdb -q "ATCGATCGATCGATCGATCGA" -m 2
+rustkmer fuzzy-query genome.rkdb "ATCGATCGATCGATCGATCGA" -m 2
 
 # 批量查询并导出
-rustkmer fuzzy-query -d genome.rkdb -f patterns.txt -o results.csv --format csv
+rustkmer fuzzy-query-batch genome.rkdb -s patterns.txt -o results.csv -f csv
 ```
 
 ### 标准使用示例
 
 ```bash
 # 计数参数
-rustkmer count -k 31 -m 4G -t 16 -s 100M -L 5 -U 1000 -C -o counts.rkdb reads.fastq
+rustkmer count -k 31 --threads 16 --size 100000000 -L 5 -U 1000 -C -o counts.rkdb -i reads.fastq
 
 # 查询多个k-mers
 rustkmer query counts.rkdb ATGCGATGCTAGCGCTAGCTA CGATCGATCGATCGATCGATCG
@@ -443,37 +460,41 @@ rustkmer query --interactive counts.rkdb
 ### 完整文档和示例
 
 - 📖 **[用户指南](USER_GUIDE.md)** - 完整的使用指南和最佳实践
-- 🚀 **[快速示例](examples/)** - 命令行和Python集成示例
-- 📊 **[性能分析](specs/003-parallel-query/)** - 详细的性能测试报告
-- 🔥 **[前缀查询实现报告](PREFIX_QUERY_IMPLEMENTATION_REPORT.md)** - 前缀和混合搜索实现详情
-- ⚡ **[混合搜索指南](HYBRID_SEARCH_USAGE.md)** - 前缀和混合搜索使用说明
+- 📚 **[文档站点源码](docs/index.md)** - 安装、教程、API 与背景资料
+- 🚀 **[示例说明](examples/README.md)** - 命令行和Python集成示例索引
+- 🔥 **[前缀查询指南](docs/guides/prefix-query-guide.md)** - 前缀查询使用说明
+- ⚡ **[混合搜索指南](docs/guides/hybrid-search-guide.md)** - 前缀和混合搜索使用说明
+- 🧬 **[基因组谱分析指南](docs/guides/genomescope.md)** - `histogram`、`profile` 与结果解读
+- 📊 **[Smudgeplot 指南](docs/guides/smudgeplot.md)** - RKDB/SMU 输入与结果解读
 
 ### 命令参考
 
 #### `count` - k-mer计数
 
 ```bash
-rustkmer count -k <KMER_SIZE> -o <OUTPUT> [OPTIONS] <INPUT>
+rustkmer count -k <KMER_SIZE> -i <INPUT>... -o <OUTPUT> [OPTIONS]
 ```
 
 **核心参数**:
-- `-k, --kmer-size <SIZE>`: k-mer大小 (推荐: 21)
-- `-t, --threads <THREADS>`: 线程数 (默认: CPU核心数)
-- `-o, --output <FILE>`: 输出数据库文件 (必须)
-- `--sort`: 创建排序数据库 (强烈推荐)
+- `-k <SIZE>`: k-mer大小 (1-64，推荐: 21)
+- `-i, --input <FILES>...`: 输入FASTA/FASTQ文件，可与 `-d, --directory` 二选一
+- `--threads <THREADS>`: 线程数 (默认: CPU核心数)
+- `-o, --output <FILE>`: 输出数据库文件
+- `--sort`: 保留的兼容参数；排序默认开启
+- `--no-sort`: 禁用排序输出
 - `-C, --canonical`: 规范化k-mer计数
-- `-s, --hash-size <SIZE>`: 哈希表大小 (例如: 2G, 500M)
+- `--size <SIZE>`: 哈希表初始大小 (默认: 1000000)
 
 **使用示例**:
 ```bash
 # 基本计数
-rustkmer count -k 21 -o genome.rkdb genome.fa
+rustkmer count -k 21 -o genome.rkdb -i genome.fa
 
-# 高性能排序数据库（推荐）
-rustkmer count -k 21 -t 8 --sort -o genome_sorted.rkdb genome.fa
+# 多线程排序数据库（默认排序）
+rustkmer count -k 21 --threads 8 -o genome_sorted.rkdb -i genome.fa
 
 # 规范化计数
-rustkmer count -k 21 -C --sort -o genome_canonical.rkdb genome.fa
+rustkmer count -k 21 -C -o genome_canonical.rkdb -i genome.fa
 ```
 
 #### `query` - k-mer查询（高性能推荐）
@@ -501,10 +522,10 @@ rustkmer query genome.rkdb --sequence queries.fa -o results.txt
 rustkmer query genome.rkdb -i
 ```
 
-#### `info` - 数据库信息
+#### `stats` - 数据库统计
 
 ```bash
-rustkmer info <DATABASE>
+rustkmer stats <DATABASE>
 ```
 
 #### `dump` - 数据库导出
@@ -522,7 +543,7 @@ rustkmer merge -i <DB1> <DB2> [...] -o <OUTPUT> [OPTIONS]
 **核心参数**:
 - `-i, --input <FILES>`: 输入数据库文件 (至少2个)
 - `-o, --output <FILE>`: 输出合并数据库文件 (必须)
-- `-t, --threads <THREADS>`: 合并线程数 (默认: 自动检测)
+- `--num-threads <THREADS>`: 合并线程数 (默认: 0，使用所有核心)
 - `--check-compatibility`: 仅检查兼容性，不执行合并
 - `--temp-dir <DIR>`: 临时文件目录 (默认: 系统临时目录)
 
@@ -550,9 +571,9 @@ rustkmer merge -i db1.rkdb db2.rkdb -o merged.rkdb --verbose
 
 #### 🏆 最佳性能配置
 
-1. **使用排序数据库**（最重要）:
+1. **使用排序数据库**（默认开启）:
    ```bash
-   rustkmer count -k 21 --sort -o sorted.rkdb input.fa
+   rustkmer count -k 21 -o sorted.rkdb -i input.fa
    ```
 
 2. **批量查询而非单个查询**:
@@ -584,9 +605,9 @@ RustKmer使用自定义的RKDB (RustKmer Database) 二进制格式：
 +------------------+
 | Header (42 bytes)|
 +------------------+
-| K-mer Entry 1    |
-| - 8 bytes: k-mer |
-| - 4 bytes: count |
+| K-mer Entry 1     |
+| - 16 bytes: k-mer |
+| - 4 bytes: count  |
 +------------------+
 | K-mer Entry 2    |
 | ...              |
@@ -634,23 +655,23 @@ RustKmer使用自定义的RKDB (RustKmer Database) 二进制格式：
 ### 基本使用示例
 
 ```bash
-# 运行基本示例
-chmod +x examples/basic_usage.sh
-./examples/basic_usage.sh
+# 运行基本示例（k-mer 计数）
+chmod +x examples/bash/01_counting.sh
+./examples/bash/01_counting.sh
 
 # 性能基准测试
-chmod +x examples/performance_benchmark.sh
-./examples/performance_benchmark.sh
+chmod +x examples/bash/05_benchmarking.sh
+./examples/bash/05_benchmarking.sh
 
-# Python集成示例
-python3 examples/python_integration.py
+# Python 集成示例（PyO3 API 自检）
+python3 examples/python/test_pyo3_api.py
 ```
 
 ### 生产环境示例
 
 ```bash
 # 1. 创建高性能排序数据库
-rustkmer count -k 21 -t 8 --sort -o genome_k21.rkdb genome.fa
+rustkmer count -k 21 --threads 8 -o genome_k21.rkdb -i genome.fa
 
 # 2. 批量查询分析
 rustkmer query genome_k21.rkdb --sequence research_queries.fa -o results.txt
@@ -670,11 +691,11 @@ rustkmer merge -i genome_k21_part1.rkdb genome_k21_part2.rkdb -o genome_k21_merg
 ```bash
 # 编译和运行示例
 cargo build --release
-./examples/basic_usage.sh
+./examples/bash/01_counting.sh
 
-# Python依赖安装
-pip install -r examples/requirements.txt
-python3 examples/python_integration.py
+# Python 依赖安装（PyO3 扩展包 pyrustkmer）
+pip install pyrustkmer
+python3 examples/python/test_pyo3_api.py
 ```
 
 ### 性能验证
@@ -686,7 +707,7 @@ python3 examples/python_integration.py
 3. **准确性验证**: 经过大规模测试验证
 4. **批量查询优化**: 批量查询比单个查询效率高数千倍
 
-详细测试报告见: [性能分析文档](specs/003-parallel-query/LARGE_SCALE_PERFORMANCE_ANALYSIS.md)
+<!-- VERIFY: 原引用的 specs/003-parallel-query/LARGE_SCALE_PERFORMANCE_ANALYSIS.md 在仓库中不存在；22,703 queries/sec、384-1526x 提升等性能数值未找到仓库内佐证 -->
 
 ## 🐍 Python集成示例
 
@@ -722,31 +743,40 @@ print(f"Query result: {result.count}, found: {result.found}")
 ### 高级分析示例
 
 ```python
-from examples.python_integration import RustKmerAnalyzer
+from pyrustkmer import PyCounter, PyDatabase, PyFuzzyQuery, LoadMode
 
-# 初始化分析器
-analyzer = RustKmerAnalyzer('genome_k21.rkdb')
+# 计数并保存数据库
+counter = PyCounter(21, canonical=True)
+counter.add_from_fasta("genome.fa")
+counter.save_database("genome_k21.rkdb")
 
-# 分布分析
-df = analyzer.analyze_kmer_distribution(test_queries)
+# 加载数据库并查看元信息
+db = PyDatabase("genome_k21.rkdb", LoadMode.Preload)
+info = db.database_info()
+print(f"k-mer 大小: {info['kmer_size']}, 已加载: {info['is_loaded']}")
 
-# 最丰富k-mers
-top_kmers = analyzer.find_most_abundant_kmers(test_queries, top_n=10)
+# 精确查询与前缀查询
+result = db.query_exact("ATGCGATGCTAGCGCTAGCTA")
+print(f"精确查询: count={result.count}, found={result.found}")
 
-# 序列属性分析
-properties = analyzer.analyze_sequence_properties(test_queries)
+prefix = db.query_prefix("ATG")
+print(f"前缀匹配数: {prefix.total_matches}")
 
-# 性能基准测试
-performance = analyzer.benchmark_query_performance([100, 500, 1000])
+# 模糊查询（通配符 + 突变容忍）
+fuzzy = PyFuzzyQuery(db)
+fuzzy_result = fuzzy.query_fuzzy("ATNNGTACGTACGTACGTACG", max_mutations=2)
+print(f"模糊匹配数: {len(fuzzy_result.get_top_matches(1000))}")
 ```
+
+更多完整示例见 `examples/python/unified_query_example.py`。
 
 ### 安装Python依赖
 
 ```bash
-pip install -r examples/requirements.txt
+pip install pyrustkmer
 ```
 
-Python依赖包括: pandas, numpy, matplotlib (可选), seaborn (可选)
+Python 依赖定义在 `pyo3/pyproject.toml`：运行依赖为 `numpy>=1.21`；如需开发依赖，可在 `pyo3/` 目录下执行 `pip install -e ".[dev]"`。
 
 ## 🔬 技术细节
 
@@ -772,7 +802,6 @@ Python依赖包括: pandas, numpy, matplotlib (可选), seaborn (可选)
 lto = true
 codegen-units = 1
 panic = "abort"
-opt-level = 3
 ```
 
 ## 🤝 贡献
@@ -795,7 +824,7 @@ cargo install cargo-watch cargo-flamegraph
 cargo watch -x run
 
 # 性能分析
-cargo flamegraph --bin rustkmer -- count -k 21 input.fa
+cargo flamegraph --bin rustkmer -- count -k 21 -i input.fa
 ```
 
 ## 📄 许可证
@@ -813,20 +842,18 @@ cargo flamegraph --bin rustkmer -- count -k 21 input.fa
 rustkmer/
 ├── src/                    # Rust源代码
 ├── examples/               # 示例和教程
-│   ├── basic_usage.sh      # 基本使用示例
-│   ├── performance_benchmark.sh  # 性能基准测试
-│   ├── python_integration.py    # Python API示例
-│   └── requirements.txt    # Python依赖
-├── specs/                  # 技术规范和性能分析
-│   └── 003-parallel-query/ # 21-mer性能测试报告
+│   ├── bash/               # CLI 示例脚本（01_counting.sh 等）
+│   ├── python/             # Python API 示例（test_pyo3_api.py 等）
+│   └── README.md           # 示例索引
+├── pyo3/                   # PyO3 (pyrustkmer) 绑定源码
 ├── USER_GUIDE.md          # 完整用户指南
 └── README.md              # 项目说明
 ```
 
 ## 📞 联系方式
 
-- 项目主页: https://github.com/your-username/rustkmer
-- 问题报告: https://github.com/your-username/rustkmer/issues
+- 项目主页: https://github.com/zhangtaolab/rustkmer
+- 问题报告: https://github.com/zhangtaolab/rustkmer/issues
 - 文档: [USER_GUIDE.md](USER_GUIDE.md)
 
 ## 🐍 Python API
@@ -845,7 +872,7 @@ RustKmer 提供**两种 Python 集成方式**：
 which rustkmer  # 应该输出路径
 
 # 2. 安装纯 Python 包
-pip install rustkmer
+pip install pyrustkmer
 
 # 3. 验证安装
 python -c "from pyrustkmer import PyDatabase, LoadMode; print('✅ RustKmer Python API 就绪!')"
@@ -863,7 +890,7 @@ python -c "from pyrustkmer import PyDatabase, LoadMode; print('✅ RustKmer Pyth
 
 ```bash
 # 1. 克隆源码
-git clone https://github.com/your-username/rustkmer.git
+git clone https://github.com/zhangtaolab/rustkmer.git
 cd rustkmer
 
 # 2. 构建 Rust CLI 工具
@@ -875,7 +902,8 @@ echo 'export PATH="/path/to/rustkmer/target/release:$PATH"' >> ~/.zshrc
 source ~/.zshrc  # 重新加载 shell 配置
 
 # 4. 安装 Python 包（可编辑模式）
-cd python  # 进入 Python 子目录
+# 前置条件：Rust 工具链 (rustc 1.80+)、Python 3.11+ 开发头文件；构建后端 maturin 会自动安装
+cd pyo3  # 进入 PyO3 绑定目录
 pip install -e .
 
 # 5. 验证安装
@@ -911,7 +939,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source ~/.cargo/env
 
 # 2. 克隆项目
-git clone https://github.com/your-username/rustkmer.git
+git clone https://github.com/zhangtaolab/rustkmer.git
 cd rustkmer
 
 # 3. 构建 PyO3 扩展（推荐 Python 3.10-3.12）
@@ -962,7 +990,7 @@ maturin build
 from pyrustkmer import PyDatabase, LoadMode
 db = PyDatabase("genome.rkdb", LoadMode.Preload)
 result = db.query_prefix("ATG")  # 直接内存访问
-print(f"Found {len(result)} matches")
+print(f"Found {result.total_matches} matches")
 
 
 **💡 使用建议**:
@@ -990,32 +1018,32 @@ from pyrustkmer import PyDatabase, PyPrefixQuery, LoadMode
 # 1. 高性能前缀搜索
 db = PyDatabase("genome.rkdb", LoadMode.Preload)
 result = db.query_prefix("ATG")
-print(f"找到 {len(result)} 个前缀匹配")
+print(f"找到 {result.total_matches} 个前缀匹配")
 
 # 2. 混合搜索模式
 from pyrustkmer import PyFuzzyQuery
 fuzzy = PyFuzzyQuery(db)
-hybrid_result = fuzzy.query_fuzzy("ATCGNNN", max_mutations=2)
+hybrid_result = fuzzy.query_fuzzy("ATCGNNNCGATCGATCGATCG", max_mutations=2)
 
 # 3. 专用查询引擎
-query_engine = PyPrefixQuery("genome.rkdb", LoadMode.Preload)
+query_engine = PyPrefixQuery("genome.rkdb")
 prefix_results = query_engine.query_prefix("ATG")
 
 # 4. 批量前缀查询
 prefixes = ["ATG", "CTG", "GTG", "TTA", "TAA"]
 for prefix in prefixes:
     result = db.query_prefix(prefix)
-    print(f"{prefix}: {len(result)} matches")
+    print(f"{prefix}: {result.total_matches} matches")
 ```
 
 #### 📊 性能监控
 ```python
 # 获取详细性能指标
 result = db.query_prefix("ATG")
-print(f"前缀匹配数: {len(result)}")
+print(f"前缀匹配数: {result.total_matches}")
 
 # 模糊查询性能
-fuzzy_result = fuzzy.query_fuzzy("ATCGNNN", max_mutations=2)
+fuzzy_result = fuzzy.query_fuzzy("ATCGNNNCGATCGATCGATCG", max_mutations=2)
 print(f"模糊匹配数: {len(fuzzy_result.get_top_matches(1000))}")
 ```
 
@@ -1071,7 +1099,7 @@ print(f"K-mer count: {result.count}, found: {result.found}")
 
 # 前缀查询
 prefix_results = db.query_prefix("ATCG")
-print(f"Prefix matches: {len(prefix_results)}")
+print(f"Prefix matches: {prefix_results.total_matches}")
 
 # 检查k-mer是否存在
 if result.found:
@@ -1086,7 +1114,7 @@ from pyrustkmer import PyDatabase, LoadMode
 db = PyDatabase("genome.rkdb", LoadMode.Preload)
 # 可以通过前缀查询来了解数据库大小
 sample_results = db.query_prefix("A")
-print(f"Sample prefix matches: {len(sample_results)}")
+print(f"Sample prefix matches: {sample_results.total_matches}")
 ```
 
 #### 数据库导出
@@ -1134,14 +1162,14 @@ print(f"Merged database loaded successfully")
 pip list | grep pyrustkmer
 
 # 如果没有安装，重新安装
-pip install rustkmer
+pip install pyrustkmer
 ```
 
 **问题2: 只能在特定目录下导入**
 ```bash
 # 确保使用了正确安装
 pip uninstall rustkmer
-pip install rustkmer
+pip install pyrustkmer
 
 # 测试从不同目录导入
 cd /tmp
@@ -1154,7 +1182,7 @@ python -c "from pyrustkmer import PyDatabase; print('✅ 导入成功')"
 pip list | grep pyrustkmer
 
 # 如果没有安装，重新安装
-pip install rustkmer
+pip install pyrustkmer
 ```
 
 **问题4: 无法找到 rustkmer 命令**
@@ -1339,7 +1367,7 @@ try:
     
 except ImportError as e:
     print(f"❌ PyO3 扩展导入失败: {e}")
-    print("请重新安装: pip install rustkmer")
+    print("请重新安装: pip install pyrustkmer")
 except Exception as e:
     print(f"❌ 其他错误: {e}")
 ```
@@ -1358,18 +1386,18 @@ db = PyDatabase("large.rkdb", LoadMode.MemoryMapped)
 # 使用优化方法
 # ✅ 优化方法
 result = db.query_prefix("ATG")
-print(f"Found {len(result)} matches")
+print(f"Found {result.total_matches} matches")
 ```
 
 **问题8: Python 3.13 兼容性问题**
 ```bash
 # Python 3.13 用户建议使用 pyrustkmer
-pip install rustkmer
+pip install pyrustkmer
 
 # 或使用 Python 3.10-3.12 环境以获得完整功能
 conda create -n rustkmer-py311 python=3.11
 conda activate rustkmer-py311
-pip install rustkmer
+pip install pyrustkmer
 ```
 
 **问题9: 防止环境冲突的最佳实践**
@@ -1521,7 +1549,7 @@ verify_rustkmer_installation()
 
 ```bash
 # 1. 设置开发环境
-git clone https://github.com/your-username/rustkmer.git
+git clone https://github.com/zhangtaolab/rustkmer.git
 cd rustkmer
 
 # 2. 创建开发分支
@@ -1532,7 +1560,7 @@ git checkout -b feature/your-modification
 
 # 4. 构建和测试
 cargo build --release
-cd python && pip install -e .
+cd pyo3 && pip install -e .
 python -m pytest tests/
 
 # 5. 验证功能
