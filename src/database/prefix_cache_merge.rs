@@ -34,6 +34,17 @@ fn read_record_at(buf: &[u8], offset: usize) -> (u128, u32) {
     (kmer, count)
 }
 
+/// WR-04: the ONE place that decides whether a bucket's input shards are
+/// released after its merge. The D-06 peak-disk optimization (release shards
+/// as soon as a bucket succeeds) and the WR-04 recovery path (a FAILED
+/// bucket's shards are the only copy of k-mers about to be lost, so they must
+/// survive) are deliberately decided here together, so a future edit cannot
+/// silently re-merge them the way the old "runs on the failure path too"
+/// comment did.
+fn should_remove_shards(result: &Result<(), anyhow::Error>, keep_intermediate: bool) -> bool {
+    !keep_intermediate && result.is_ok()
+}
+
 pub struct ExternalSortMerger {
     pub prefix_bits: usize,
     pub num_buckets: usize,
@@ -59,6 +70,19 @@ pub struct ExternalSortMerger {
     /// D-06: every shard path this merge created, tracked so `Drop` can remove
     /// them explicitly before the `TempDir` removes the tree.
     shard_paths: Vec<PathBuf>,
+    /// WR-04: total records the bucket-phase merge WRITERS emitted, summed
+    /// from inside the rayon closure. Never derived from a merged file's
+    /// on-disk size — that is the tautology this replaces. Compared against
+    /// the records the concatenation actually copied; catches a zero-length
+    /// or truncated merged bucket.
+    merged_records_recorded: std::sync::atomic::AtomicU64,
+    /// WR-04: prefixes the bucket phase declared non-empty and merged,
+    /// inserted inside the rayon closure BEFORE any fallible work (so a
+    /// bucket that then fails is still recorded). Compared against the
+    /// prefixes the concatenation consumed; catches a merged file MISSING
+    /// from disk at concatenation time. A `Mutex` because the closure runs
+    /// on rayon workers and cannot take `&mut self`.
+    non_empty_buckets_recorded: std::sync::Mutex<std::collections::BTreeSet<usize>>,
 }
 
 #[allow(dead_code)]
@@ -137,6 +161,8 @@ impl ExternalSortMerger {
             keep_intermediate,
             merge_temp_subdir: Some(merge_temp_subdir),
             shard_paths: Vec::new(),
+            merged_records_recorded: std::sync::atomic::AtomicU64::new(0),
+            non_empty_buckets_recorded: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         })
     }
 
@@ -376,10 +402,26 @@ impl ExternalSortMerger {
         let merge_mode_arc = std::sync::Arc::new(self.merge_mode.clone());
         let completed_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let prefix_file_map_arc = std::sync::Arc::new(prefix_file_map);
+        // WR-04: the two integrity signals live on the merger so
+        // `concatenate_final_output(&self)` can read them after the fan-out
+        // (`non_empty_prefixes` itself is consumed by `into_par_iter()`).
+        // Only these two Sync fields are borrowed into the closure — never
+        // `self` as a whole, for the reason stated above.
+        let merged_records_recorded = &self.merged_records_recorded;
+        let non_empty_buckets_recorded = &self.non_empty_buckets_recorded;
 
         let results: Vec<Result<(), String>> = non_empty_prefixes
             .into_par_iter()
             .map(|prefix| {
+                // WR-04: declare this bucket non-empty BEFORE any fallible
+                // work, so a bucket whose merge then FAILS is still recorded
+                // as "declared non-empty" — that is what lets the set
+                // comparison in concatenate_final_output catch a failed or
+                // deleted bucket's merged file.
+                non_empty_buckets_recorded
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(prefix);
                 let completed = completed_count.clone();
                 let temp_dir = temp_dir_arc.clone();
                 let prefix_files = prefix_file_map_arc
@@ -394,7 +436,10 @@ impl ExternalSortMerger {
 
                 let total_size: usize = prefix_files.iter().map(|(_, s)| *s as usize).sum();
 
-                let result = if merge_mode == "streaming" {
+                // WR-04: each merge step returns the number of records its
+                // WRITER emitted — known without ever reading the output file
+                // back, which is what keeps the integrity comparison honest.
+                let merge_outcome: Result<u64, anyhow::Error> = if merge_mode == "streaming" {
                     Self::merge_single_prefix_streaming(prefix_files, &output_file)
                 } else if merge_mode == "memory" {
                     Self::merge_single_prefix_hashmap(prefix_files, &output_file)
@@ -406,23 +451,44 @@ impl ExternalSortMerger {
                         Self::merge_single_prefix_streaming(prefix_files, &output_file)
                     }
                 };
+                let emitted_records = match &merge_outcome {
+                    Ok(n) => *n,
+                    Err(_) => 0,
+                };
+                merged_records_recorded
+                    .fetch_add(emitted_records, std::sync::atomic::Ordering::SeqCst);
+                let result: Result<(), anyhow::Error> = merge_outcome.map(|_| ());
 
-                // D-06: cleanup is no longer a success-branch concern — `Drop`
-                // removes every shard on ANY exit. This is only a peak-disk
-                // optimization, so it runs on the failure path too; the previous
-                // `result.is_ok() && !keep_intermediate` gate left every shard
-                // of a failed bucket behind.
-                if !keep_intermediate {
-                    for temp_file in files_to_delete {
-                        let _ = std::fs::remove_file(&temp_file);
+                // WR-04 corrected rule (replaces "this is only a peak-disk
+                // optimization, so it runs on the failure path too" — that
+                // reasoning destroyed the recovery path): a SUCCESSFUL bucket
+                // releases its shards to keep peak disk down (the D-06
+                // optimization); a FAILED bucket KEEPS them, because they are
+                // the only copy of k-mers that are about to be lost and the
+                // operator needs them to recover or retry.
+                if should_remove_shards(&result, keep_intermediate) {
+                    for temp_file in &files_to_delete {
+                        let _ = std::fs::remove_file(temp_file);
                     }
+                } else if result.is_err() {
+                    log::error!(
+                        "   ❌ Bucket {} failed: PRESERVING {} shard file(s) for recovery: {}",
+                        dna,
+                        files_to_delete.len(),
+                        files_to_delete
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
                 }
 
                 let done = completed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 if result.is_ok() {
                     log::info!(
-                        "   ✅ Processed: {} | progress: {}/{} ({:.1}%)",
+                        "   ✅ Processed: {} | {} records | progress: {}/{} ({:.1}%)",
                         dna,
+                        emitted_records,
                         done,
                         non_empty_count,
                         done as f64 / non_empty_count as f64 * 100.0
@@ -493,13 +559,37 @@ impl ExternalSortMerger {
             );
         }
 
+        if error_count > 0 {
+            // WR-04 behaviour change: a merge that previously "succeeded"
+            // partially now fails loudly, so concatenate_final_output never
+            // writes a partial .rkdb whose header reflects only the buckets
+            // that happened to succeed. deferred-items.md deferred exactly
+            // this decision ("return Err when error_count > 0, after the
+            // loop") because it changes merge OUTCOMES — which is why it
+            // belongs in this gap-closure plan rather than in 03-02's
+            // cleanup-only scope. The failed buckets' shards were preserved
+            // above and their paths logged, so the lost k-mers stay
+            // recoverable.
+            return Err(crate::error::ProcessingError::new(format!(
+                "Prefix bucket merge failed: {} of {} non-empty buckets failed. \
+                 Their shard files are preserved under '{}' (paths logged above) \
+                 for recovery; no partial .rkdb is written.",
+                error_count,
+                non_empty_count,
+                self.shard_dir().display()
+            )));
+        }
+
         Ok(())
     }
 
+    /// Returns the number of records WRITTEN to `output_path` (WR-04: the
+    /// bucket-phase integrity counter is fed from the writer's own count,
+    /// never from the output file's on-disk size).
     fn merge_single_prefix_hashmap(
         files: Vec<(PathBuf, u64)>,
         output_path: &Path,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<u64, anyhow::Error> {
         use std::collections::HashMap;
         use std::io::BufReader;
 
@@ -624,13 +714,15 @@ impl ExternalSortMerger {
         let total_time = start_time.elapsed();
         log::info!("   Done: total time {:.1}s", total_time.as_secs_f64());
 
-        Ok(())
+        Ok(sorted_kmers.len() as u64)
     }
 
+    /// Returns the number of records WRITTEN to `output_path` (WR-04: see
+    /// `merge_single_prefix_hashmap`).
     fn merge_single_prefix_streaming(
         files: Vec<(PathBuf, u64)>,
         output_path: &Path,
-    ) -> Result<(), anyhow::Error> {
+    ) -> Result<u64, anyhow::Error> {
         use std::cmp::Ordering;
         use std::collections::BinaryHeap;
 
@@ -687,6 +779,8 @@ impl ExternalSortMerger {
         let mut output_file = File::create(output_path)?;
         let mut current_kmer: Option<u128> = None;
         let mut current_count = 0u32;
+        // WR-04: records this writer emits, counted at the write sites.
+        let mut records_emitted = 0u64;
 
         while let Some(top) = heap.pop() {
             if let Some(kmer) = current_kmer {
@@ -695,6 +789,7 @@ impl ExternalSortMerger {
                 } else {
                     output_file.write_all(&kmer.to_le_bytes())?;
                     output_file.write_all(&current_count.to_le_bytes())?;
+                    records_emitted += 1;
                     current_kmer = Some(top.kmer);
                     current_count = top.count;
                 }
@@ -737,10 +832,11 @@ impl ExternalSortMerger {
         if let Some(kmer) = current_kmer {
             output_file.write_all(&kmer.to_le_bytes())?;
             output_file.write_all(&current_count.to_le_bytes())?;
+            records_emitted += 1;
         }
         output_file.sync_all()?;
 
-        Ok(())
+        Ok(records_emitted)
     }
 
     fn read_entries_from_file_sync(path: impl AsRef<Path>) -> ProcessingResult<Vec<KmerEntry>> {
@@ -819,6 +915,13 @@ impl ExternalSortMerger {
         let mut temp_file = File::create(&temp_data_file)?;
         let mut data_size = 0u64;
         let mut total_kmers_in_files = 0u64;
+        // WR-04: prefixes the concatenation actually consumed. Pushed at the
+        // TOP of the bucket loop for every prefix whose merged file exists —
+        // including the zero-length ones that are `continue`d below, which is
+        // precisely why the set comparison does NOT catch the zero-length
+        // case (that is merged_records_recorded's job).
+        let mut buckets_seen: std::collections::BTreeSet<usize> =
+            std::collections::BTreeSet::new();
 
         for prefix in 0..self.num_buckets {
             let dna = Self::prefix_to_dna(prefix);
@@ -827,6 +930,7 @@ impl ExternalSortMerger {
                 .join(format!("ext_sort_{}_merged.tmp", dna));
 
             if prefix_file.exists() {
+                buckets_seen.insert(prefix);
                 let file_size = std::fs::metadata(&prefix_file)?.len();
 
                 if file_size == 0 {
@@ -879,9 +983,57 @@ impl ExternalSortMerger {
             total_kmers_in_files / 1_000_000
         );
 
-        // Check for duplicates
-        if total_kmers != total_kmers_in_files {
-            log::warn!("   ⚠️  Warning: data size mismatch! Possible duplicates or loss");
+        // WR-04: the old `total_kmers != total_kmers_in_files` comparison
+        // could NEVER fire — both sides were derived from the SAME merged
+        // bucket files (data_size from the bytes copied, total_kmers_in_files
+        // from metadata().len() on those same files), and a zero-length
+        // bucket was `continue`d before contributing to either side. Do not
+        // restore it.
+        //
+        // These two checks compare the BUCKET PHASE against the
+        // CONCATENATION — different phases, so neither side can cancel the
+        // other:
+        //   - merged_records_recorded counts records the bucket merge
+        //     WRITERS emitted (never read back from a merged file). It
+        //     catches a ZERO-LENGTH or TRUNCATED merged bucket.
+        //   - non_empty_buckets_recorded vs buckets_seen catches a merged
+        //     file MISSING from disk at concatenation time. It does NOT
+        //     catch the zero-length case: that prefix is pushed into
+        //     buckets_seen before the `continue`, so it appears in both sets.
+        //
+        // This is a CONSERVATION check between the two phases, valid for
+        // OVERLAPPING inputs: duplicate k-mers are collapsed per bucket by
+        // merge_single_prefix_hashmap's HashMap<u128, u32>, which is correct
+        // behaviour, not loss. Do NOT fold the Phase-1 input record total
+        // into this comparison — it legitimately exceeds the merged total
+        // whenever a k-mer appears in two inputs, so an Err-on-mismatch
+        // version would reject every ordinary overlapping merge. The
+        // end-to-end input==output claim lives in
+        // tests/merge_cleanup_tests.rs::prefix_cache_merge_conserves_the_total_kmer_count,
+        // which requires DISJOINT inputs.
+        let declared = self
+            .non_empty_buckets_recorded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let recorded = self
+            .merged_records_recorded
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if recorded != total_kmers {
+            return Err(crate::error::ProcessingError::new(format!(
+                "Merge integrity check failed: bucket writers emitted {} records \
+                 but concatenation copied {} ({} buckets). \
+                 Possible zero-length or truncated merged bucket.",
+                recorded, total_kmers, self.num_buckets
+            )));
+        }
+        if &buckets_seen != &*declared {
+            let missing: Vec<usize> = declared.difference(&buckets_seen).copied().collect();
+            return Err(crate::error::ProcessingError::new(format!(
+                "Merge integrity check failed: bucket phase merged prefixes {:?} \
+                 whose merged files the concatenation never consumed (missing from disk). \
+                 Declared {:?}, consumed {:?}.",
+                missing, &*declared, &buckets_seen
+            )));
         }
 
         // Monitor memory usage
@@ -1122,5 +1274,130 @@ mod tests {
         let prefix_bits = (kmer >> (2 * (kmer_size - 4))) & 0xFFF;
         let prefix = (prefix_bits >> 4) as usize;
         assert!(prefix < 256);
+    }
+
+    /// WR-04 truth table: the D-06 peak-disk optimization and the recovery
+    /// path are decided in ONE place.
+    #[test]
+    fn should_remove_shards_truth_table() {
+        let ok: Result<(), anyhow::Error> = Ok(());
+        let err: Result<(), anyhow::Error> = Err(anyhow::anyhow!("bucket failed"));
+        assert!(should_remove_shards(&ok, false), "Ok + no keep => release");
+        assert!(
+            !should_remove_shards(&err, false),
+            "Err => PRESERVE (the recovery path)"
+        );
+        assert!(
+            !should_remove_shards(&ok, true),
+            "keep_intermediate => preserve"
+        );
+        assert!(
+            !should_remove_shards(&err, true),
+            "keep_intermediate => preserve"
+        );
+    }
+
+    /// Write a small valid `.rkdb` for the bucket-failure tests. Values stay
+    /// far below `4^21`, and `canonical = false` keeps bucketing a plain
+    /// `kmer & 0xFF` so the planted-shard bucket is predictable.
+    fn write_unit_test_input(dir: &Path, name: &str, start: u128, n: u128) -> PathBuf {
+        let pairs: Vec<(u128, u32)> = (start..start + n).map(|i| (i * 7 + 3, 1)).collect();
+        let db = RKDatabase::from_kmer_pairs(pairs, 21, false, true).unwrap();
+        let path = dir.join(name);
+        db.write_to_file(&path).unwrap();
+        path
+    }
+
+    /// WR-04 behavioural gate: a failed bucket must abort the merge with an
+    /// `Err` naming failed/total, and its shard must survive for recovery.
+    /// Lives here (not in an integration binary) because `merge_prefix_buckets`
+    /// is private.
+    #[test]
+    fn failed_bucket_aborts_the_merge_with_err() {
+        let parent = tempfile::tempdir().unwrap();
+        let input = write_unit_test_input(parent.path(), "input.rkdb", 0, 64);
+
+        let mut merger = ExternalSortMerger::new(
+            vec![input],
+            parent.path().to_path_buf(),
+            1024,
+            1,
+            "memory".to_string(),
+            false,
+        )
+        .unwrap();
+        let subdir = merger.merge_temp_subdir_path().unwrap().to_path_buf();
+
+        // Force bucket 0 ("AAAA") to fail deterministically: a DIRECTORY at
+        // the shard path. A directory's metadata().len() is non-zero on ext4,
+        // so the bucket is selected as non-empty; File::open(dir) either
+        // fails outright or read_to_end fails with EISDIR — either way the
+        // bucket returns Err, independent of which the platform takes.
+        // A directory is used rather than chmod 000 so the test does not
+        // depend on running as a non-root user (a root-run chmod gate would
+        // pass vacuously). None of the 64 real k-mers (i*7+3, i < 64) has
+        // low byte 0, so bucket 0's only "shard" is this directory and the
+        // failed/total count is exactly 1 of 1.
+        let shard = subdir.join("ext_sort_AAAA_file_000.tmp");
+        std::fs::create_dir(&shard).unwrap();
+
+        let result = merger.merge_prefix_buckets();
+        assert!(result.is_err(), "a failed bucket must abort the merge");
+        let msg = result.unwrap_err().to_string();
+        assert!(
+            msg.contains("1 of 1"),
+            "error must name how many buckets failed out of how many: {}",
+            msg
+        );
+        assert!(
+            shard.exists(),
+            "the failed bucket's shard must survive for recovery: {}",
+            shard.display()
+        );
+    }
+
+    /// Complementary case: a successful bucket releases its shards, so the
+    /// D-06 peak-disk optimization still works and the two branches of
+    /// `should_remove_shards` are distinguishable in behaviour, not just in
+    /// the truth table.
+    #[test]
+    fn successful_bucket_releases_its_shards() {
+        let parent = tempfile::tempdir().unwrap();
+        let input_a = write_unit_test_input(parent.path(), "a.rkdb", 0, 100);
+        let input_b = write_unit_test_input(parent.path(), "b.rkdb", 50, 100);
+
+        let mut merger = ExternalSortMerger::new(
+            vec![input_a, input_b],
+            parent.path().to_path_buf(),
+            1024,
+            1,
+            "memory".to_string(),
+            false,
+        )
+        .unwrap();
+        merger.split_files_by_prefix().unwrap();
+        let subdir = merger.merge_temp_subdir_path().unwrap().to_path_buf();
+        let shards: Vec<PathBuf> = std::fs::read_dir(&subdir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("ext_sort_") && n.ends_with(".tmp"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(!shards.is_empty(), "bucketing must have written shards");
+
+        merger.merge_prefix_buckets().unwrap();
+
+        for shard in &shards {
+            assert!(
+                !shard.exists(),
+                "a successful bucket must release its shards (D-06 peak-disk): {}",
+                shard.display()
+            );
+        }
     }
 }
