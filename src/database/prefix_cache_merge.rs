@@ -785,7 +785,11 @@ impl ExternalSortMerger {
         while let Some(top) = heap.pop() {
             if let Some(kmer) = current_kmer {
                 if kmer == top.kmer {
-                    current_count += top.count;
+                    // IN-05: saturate at the u32 ceiling exactly like the
+                    // in-memory route (format.rs:1518) and the streaming
+                    // iterator (streaming_merge.rs:509), so the routes cannot
+                    // diverge (debug panic / release wrap) on extreme counts.
+                    current_count = current_count.saturating_add(top.count);
                 } else {
                     output_file.write_all(&kmer.to_le_bytes())?;
                     output_file.write_all(&current_count.to_le_bytes())?;
@@ -806,7 +810,9 @@ impl ExternalSortMerger {
                     file_states[top.file_idx].2 = new_entries;
                     let first_entry = &file_states[top.file_idx].2[0];
                     if current_kmer == Some(first_entry.kmer) {
-                        current_count += first_entry.count;
+                        // IN-05: saturating parity with format.rs:1518 /
+                        // streaming_merge.rs:509.
+                        current_count = current_count.saturating_add(first_entry.count);
                     } else {
                         heap.push(HeapEntry {
                             kmer: first_entry.kmer,
@@ -818,7 +824,9 @@ impl ExternalSortMerger {
             } else {
                 let first_entry = &file_states[top.file_idx].2[0];
                 if current_kmer == Some(first_entry.kmer) {
-                    current_count += first_entry.count;
+                    // IN-05: saturating parity with format.rs:1518 /
+                    // streaming_merge.rs:509.
+                    current_count = current_count.saturating_add(first_entry.count);
                 } else {
                     heap.push(HeapEntry {
                         kmer: first_entry.kmer,
