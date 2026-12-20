@@ -1,8 +1,8 @@
 ---
 phase: 03-memory-safety
-verified: 2026-12-20T08:56:38Z
-status: gaps_found
-score: 7/8 must-haves verified
+verified: 2026-12-20T12:54:26Z
+status: human_needed
+score: 12/12 must-haves verified
 covered_files:
   - ".planning/REQUIREMENTS.md"
   - ".planning/phases/03-memory-safety/03-01-PLAN.md"
@@ -28,6 +28,17 @@ covered_files:
   - ".planning/phases/03-memory-safety/03-10-SUMMARY.md"
   - ".planning/phases/03-memory-safety/03-11-PLAN.md"
   - ".planning/phases/03-memory-safety/03-11-SUMMARY.md"
+  - ".planning/phases/03-memory-safety/03-12-PLAN.md"
+  - ".planning/phases/03-memory-safety/03-12-SUMMARY.md"
+  - ".planning/phases/03-memory-safety/03-13-PLAN.md"
+  - ".planning/phases/03-memory-safety/03-13-SUMMARY.md"
+  - ".planning/phases/03-memory-safety/03-14-PLAN.md"
+  - ".planning/phases/03-memory-safety/03-14-SUMMARY.md"
+  - ".planning/phases/03-memory-safety/03-15-PLAN.md"
+  - ".planning/phases/03-memory-safety/03-15-SUMMARY.md"
+  - ".planning/phases/03-memory-safety/03-16-PLAN.md"
+  - ".planning/phases/03-memory-safety/03-16-SUMMARY.md"
+  - ".planning/phases/03-memory-safety/03-CONTEXT.md"
   - ".planning/phases/03-memory-safety/03-REVIEW-DISPOSITION.md"
   - ".planning/phases/03-memory-safety/03-REVIEW.md"
   - ".planning/phases/03-memory-safety/03-VALIDATION.md"
@@ -43,6 +54,7 @@ covered_files:
   - "src/database/temp_lifecycle.rs"
   - "src/hash/mod.rs"
   - "src/hash/table.rs"
+  - "src/kmer/canonical.rs"
   - "src/kmer/encoding.rs"
   - "tests/dense_differential_tests.rs"
   - "tests/dense_memory_tests.rs"
@@ -54,352 +66,394 @@ covered_files:
   - "tests/merge_cleanup_tests.rs"
   - "tests/merge_route_parity_tests.rs"
   - "tests/merge_routing_tests.rs"
-covered_digest: "v4:sha256:0cd2b2c6c66decf4ca78be572357d22d5bee199a35f48ad325a5640b38ee0581"
-gaps:
-  - truth: "03-11 WR-04 closure: a failed prefix bucket aborts the merge loudly AND its shards remain on disk for recovery"
-    status: failed
-    reason: >
-      CR-03 (new in 03-11). The loud abort is real, but the preservation
-      promise is false on every public path. merge_prefix_buckets logs
-      "PRESERVING ... shard file(s) for recovery" (prefix_cache_merge.rs:473-484)
-      and the Err text at :573-580 points the user at those shards — yet
-      `impl Drop for ExternalSortMerger` (:1229-1262) deletes every shard and
-      closes the TempDir whenever keep_intermediate is false, with no
-      preserve-on-failure flag. Reproduced through the public CLI: a planted
-      failing bucket yields exit 1 with the preservation message, and the
-      shard directory is GONE afterwards; with --keep-intermediate it
-      survives. The unit test failed_bucket_aborts_the_merge_with_err
-      (:1334-1376) asserts shard.exists() while the merger is still alive
-      (never dropped), so it cannot detect this.
-    artifacts:
-      - path: "src/database/prefix_cache_merge.rs"
-        issue: "Drop at :1229-1262 unconditionally removes shard_paths + dir.close() when !keep_intermediate; the WR-04 preservation branch at :473-484 has no effect on any public path."
-      - path: "src/database/prefix_cache_merge.rs"
-        issue: "Err message at :573-580 promises recoverable shards that Drop then deletes — the recovery claim is falsified."
-      - path: "src/database/prefix_cache_merge.rs"
-        issue: "failed_bucket_aborts_the_merge_with_err (:1334-1376) checks shard existence before Drop runs; vacuous for the preservation claim."
-    missing:
-      - "A preserve-on-failure flag (or equivalent) consulted by Drop, set when error_count > 0, so the logged recovery paths actually exist after the public call returns Err."
-      - "A regression test that drops the merger (or calls the public to-path entry) and THEN asserts the failed bucket's shards still exist."
-  - truth: "Prefix-cache per-bucket streaming merge preserves the input data (any shard larger than one ~4 MB batch)"
-    status: failed
-    reason: >
-      CR-01 (pre-existing, origin ad08b29, but reachable through phase-03's
-      own routing: --merge-mode streaming, or auto when a bucket exceeds
-      merge_buffer_mb). read_batch_from_file_sync (prefix_cache_merge.rs:859-890)
-      calls data.clear() at :864 and reads in 8192-byte units up to
-      BATCH_BYTES = 4_000_000; 489 reads = 4,005,888 bytes, % 20 = 8, so each
-      batch parses whole records and DISCARDS the partial-record tail while
-      the BufReader has already advanced — the next batch starts mid-record.
-      Reproduced through the public CLI on valid input (300,000 distinct
-      21-mers concentrated in one bucket, two 6,000,000-byte shards):
-      streaming output has 299,999 header records but only 200,295 unique
-      k-mers — 99,706 input k-mers MISSING, 1 foreign k-mer — and the merge
-      exits 0 (success). The memory route on the identical inputs is
-      byte-perfect (300,000 unique, every count doubled). The 03-11
-      integrity counter is fed from the writer's own count
-      (merge_single_prefix_hashmap doc, :586-588), so it agrees with the
-      corrupted stream and cannot fire. A bounded-memory claim is not
-      satisfied by a route that silently corrupts valid input.
-    artifacts:
-      - path: "src/database/prefix_cache_merge.rs"
-        issue: "read_batch_from_file_sync :859-890 — data.clear() at :864 discards the partial-record tail between ~4 MB batches; misalignment then corrupts every subsequent record."
-      - path: "src/database/prefix_cache_merge.rs"
-        issue: "Per-bucket dispatch :442-452 selects this reader for explicit streaming and for auto over-budget buckets — the corruption is on a reachable, advertised path."
-    missing:
-      - "Carry the partial tail across batches (parse floor(len/20)*20 bytes, drain only that prefix, remove data.clear())."
-      - "A conservation test that forces the per-bucket STREAMING route on a shard > 4 MB (the existing conservation test uses auto+64MB, which selects hashmap and misses this)."
-  - truth: "Mixed-canonical prefix-cache merge output is correctly canonicalized and its canonical label is truthful"
-    status: failed
-    reason: >
-      CR-02 (pre-existing). split_files_by_prefix buckets by the CANONICAL
-      prefix (processed_kmer, prefix_cache_merge.rs:282) but writes the RAW
-      entry.kmer/entry.count (:285-286); per-bucket dedup keys on the raw
-      value (:659), while final_canonical = has_canonical (format.rs:137)
-      labels the output canonical=true. Reproduced through the public CLI:
-      merging a canonical DB containing S=AAAACCCCGGGGTTTTAAAAA with a raw DB
-      containing RC(S)=TTTTTAAAACCCCGGGGTTTT exits 0 and produces a
-      canonical=true header with BOTH orientations as separate count-1
-      records, instead of one canonical record with count 2. The CLI
-      deliberately skips canonical compatibility validation for
-      --use-prefix-cache (cli/commands/merge.rs:275), so this is the
-      advertised mixed-canonical path.
-    artifacts:
-      - path: "src/database/prefix_cache_merge.rs"
-        issue: ":282 buckets by canonical prefix but :285-286 writes raw k-mers; dedup at :659 keys on raw values, so a k-mer and its reverse complement never merge."
-      - path: "src/cli/commands/merge.rs"
-        issue: ":275 skips canonical validation under --use-prefix-cache, exposing the mislabeled output as a supported workflow."
-    missing:
-      - "Canonicalize the stored k-mer when final_canonical is true (write processed_kmer, not entry.kmer), or reject mixed-canonical inputs on this route."
-      - "A mixed-canonical regression test asserting one collapsed record with summed count and a truthful header."
-  - truth: "Streaming route validates cross-input compatibility (k size / canonical) before merging"
-    status: partial
-    reason: >
-      WR-01 (warning). merge_databases_streaming_to_path reads only
-      input_paths[0]'s header (format.rs:1356) and performs no cross-input
-      validation; the memory route does validate. Reproduced against the
-      public core API: streaming merge of a k=21 DB with a k=31 DB returns
-      Ok(kmer_size=21, total_kmers=4) — incompatible sizes merged silently
-      under the first input's k — while the memory route returns
-      Err("Database 2 has k-mer size 31, expected 21"). Python's
-      PyDatabase.merge (pyo3/src/database.rs:1381-1467) validates only the
-      empty list, file existence and merge_mode, then calls this core entry
-      directly, so Python users are exposed. The CLI is protected by its own
-      validation loop. Warning-level: no plan must-have promises this
-      validation, but it is a silent-data-integrity hole on a public surface.
-    artifacts:
-      - path: "src/database/format.rs"
-        issue: ":1356 header-only read of input_paths[0] with no compatibility check across inputs on the streaming route."
-      - path: "pyo3/src/database.rs"
-        issue: ":1381-1467 no k-size/canonical cross-input validation before merge_databases_to_path at :1457."
-    missing:
-      - "Header-only compatibility validation (k size + canonical policy) shared by all routes, before any merge work."
-  - truth: "A failed streaming to-path merge does not leave a destination that reads as a valid database"
-    status: partial
-    reason: >
-      WR-02 (warning). merge_databases_streaming_to_path writes a
-      placeholder header (total_kmers=0, file_size=0) and then
-      File::create(output_path) TRUNCATES the destination up front
-      (format.rs:1377-1392); records stream in afterwards (:1402-1406).
-      Reproduced against the public core API with a deterministic mid-merge
-      write failure (RLIMIT_FSIZE=4096, SIGXFSZ ignored): the merge returns
-      Err("File too large (os error 27)"), the destination remains at 4096
-      bytes, and RKDatabase::from_file_path accepts it as a VALID database
-      with total_kmers=0, unique_kmers=0 — a partial file that reads as a
-      successful empty merge. Any pre-existing output at the destination was
-      already destroyed by the truncation. The prefix-cache route is atomic
-      by rename (format.rs:1689) except the EXDEV fs::copy fallback
-      (:1691-1700). Warning-level, but it converts a failed merge into
-      silent data loss at the destination.
-    artifacts:
-      - path: "src/database/format.rs"
-        issue: ":1392 File::create truncates the destination before merging; on Err (:1402-1406) a partial file with a valid-looking empty header remains."
-    missing:
-      - "Write to a temp file in the destination directory and rename on success (the prefix-cache route's pattern), or remove/restore the destination on failure."
+  - "tests/merge_streaming_route_tests.rs"
+covered_digest: "v4:sha256:84acea528a36d1c310b32de7ff5c117e3266aaf7212e2bbd6d9ccba1ed2d2065"
+behavior_unverified: 0
+overrides_applied: 0
+re_verification:
+  previous_status: gaps_found
+  previous_score: 7/8
+  gaps_closed:
+    - "03-11 WR-04 closure: a failed prefix bucket aborts the merge loudly AND its shards remain on disk for recovery (CR-03)"
+    - "Prefix-cache per-bucket streaming merge preserves the input data (any shard larger than one ~4 MB batch) (CR-01)"
+    - "Mixed-canonical prefix-cache merge output is correctly canonicalized and its canonical label is truthful (CR-02)"
+    - "Streaming route validates cross-input compatibility (k size / canonical) before merging (WR-01)"
+    - "A failed streaming to-path merge does not leave a destination that reads as a valid database (WR-02)"
+  gaps_remaining: []
+  regressions: []
 deferred:
   - truth: "CLI merge validation materializes whole inputs before the bounded merge runs"
-    addressed_in: "Pre-existing; not a phase-03 must-have. Surface to Phase 4 benchmarking (BENCH-03 peak memory)."
+    addressed_in: "Phase 4 (BENCH-03 peak memory)"
     evidence: >
-      cli/commands/merge.rs execute_merge loads reference_db (input[0]) in
-      full and materializes each remaining input via from_file_path in its
-      validation loops (:165-299), including under --use-prefix-cache. Peak
-      is ~2x the largest input before the bounded to-path merge starts, so
-      "human-scale merges no longer OOM" is not yet end-to-end true for the
-      CLI even though the merge core is bounded. The in-RAM merge_databases
-      shim also still materializes by documented design; both public
-      surfaces (CLI :455, Python :1457) now use merge_databases_to_path.
-  - truth: "Remaining review warnings WR-03/WR-04(review)/WR-05/WR-06 and info IN-01..IN-05"
-    addressed_in: "03-REVIEW-DISPOSITION.md — all 14 findings still disposition: open"
+      Still true at HEAD: src/cli/commands/merge.rs:165 loads reference_db
+      (input[0]) in full and :177/:242 materialize each remaining input via
+      from_file_path in the validation loops, including under
+      --use-prefix-cache. The merge CORE is bounded and both public surfaces
+      call merge_databases_to_path (CLI :455, Python :1457), but end-to-end
+      CLI peak is ~2x the largest input before the bounded merge starts.
+      Carried from the previous verification; Phase 4 benchmarking must
+      measure end-to-end peak.
+  - truth: "WR-07: hashmap per-bucket reader is fail-OPEN on a damaged shard tail (streaming reader is fail-closed)"
+    addressed_in: "Deferred per 03-REVIEW-DISPOSITION.md (no phase assigned; triage before ship)"
     evidence: >
-      WR-03 (StreamingMergeIterator takes pending_error immediately, so
-      iteration after an error silently truncates) is correctness-adjacent
-      and should be triaged with CR-01. WR-05/WR-06 and the info items are
-      robustness/hygiene. None is a phase must-have; all remain open.
+      Confirmed still present at HEAD: prefix_cache_merge.rs:703
+      `while offset + RECORD_SIZE <= buffer.len()` silently skips a damaged
+      partial tail (<= 1 incomplete k-mer per damaged shard, corrupt input
+      only). The disposition defers it as non-blocking; the asymmetry with
+      the now fail-closed streaming reader (batch_reader_rejects_shard_truncated_at_eof)
+      is real and should be closed or explicitly waived.
+  - truth: "IN-06: Drop close-failure warning names the parent temp dir instead of the failing subdir"
+    addressed_in: "Deferred per 03-REVIEW-DISPOSITION.md (log accuracy only)"
+    evidence: >
+      Confirmed at HEAD: prefix_cache_merge.rs:1358-1362 logs shard_dir()
+      AFTER the TempDir is taken, so the fallback parent path is named.
+      Pre-existing, cosmetic.
+  - truth: "IN-07: atomic writer fsyncs the output file but not the parent directory after rename"
+    addressed_in: "Deferred per 03-REVIEW-DISPOSITION.md (durability edge)"
+    evidence: >
+      Confirmed at HEAD: format.rs:1546 sync_all() on the file; tmp.persist()
+      at :1551 renames without a parent-dir fsync. Crash-consistency edge,
+      not a correctness gap for the phase goal.
 human_verification:
-  - item: "Execute the pyo3 merge contract tests against a freshly built extension"
-    reason: >
+  - test: "Fix pyo3 packaging (WINDOWS.md #4/#5/#11), rebuild the extension, and run pyo3/tests/test_database_merge.py against it"
+    expected: >
+      maturin develop/build succeeds; pytest tests/test_database_merge.py
+      -o addopts="" passes (11 tests at the 2026-10-07 audit), confirming
+      MERGE-04 end-to-end on the Python surface (kwargs -> MergeConfig ->
+      merge_databases_to_path, budget model, streaming proof).
+    why_human: >
       MERGE-04 parity is verified at code level (both surfaces call
-      merge_databases_to_path with the same MergeConfig) and via the Rust
-      suite, but the Python behavioral tests cannot run against the current
-      build: the installed .so predates 03-10/03-11 and maturin packaging is
-      broken (WINDOWS.md #4/#5/#11: python-source/module-name mismatch,
-      --cov-fail-under=80 against a compiled extension). Fix packaging, then
-      run pyo3/tests/test_database_merge.py (with -o addopts="") to confirm
-      the Python surface end-to-end.
-  - item: "Security follow-up: security_enforcement is enabled but no 03-SECURITY.md exists"
-    reason: >
-      .planning/config.json:46 security_enforcement=true; the phase directory
-      contains no 03-SECURITY.md. Produce the phase security artifact or
-      record an explicit waiver before ship.
-  - item: "Refresh 03-VALIDATION.md — its evidence predates the gap-closure work"
-    reason: >
-      VALIDATION.md is audited 2026-10-07 (status validated,
-      nyquist_compliant=false) and still records BLOCKER-1 (DENSE-01
-      vacuous/inverted) as ESCALATED with DENSE-01 PARTIAL. 03-06 closed that
-      blocker (independently re-measured here: ratio 0.5152), and 03-07..03-11
-      changed the merge surface substantially. The per-requirement map and
-      sign-off no longer match the shipped code; re-audit and update
-      nyquist_compliant accordingly. deferred-items.md likewise still lists
-      BLOCKER-1 as status: open.
-  - item: "Triage the 14 open review findings; CR-01/CR-02/CR-03 need fix plans before phase acceptance"
-    reason: >
-      03-REVIEW-DISPOSITION.md records all 14 findings as open. The three
-      criticals are reproduced in this verification and block a truthful
-      declaration that the phase-03 merge routes are correct/safe.
+      merge_databases_to_path with the same MergeConfig; Python reuses the
+      CLI's parse_memory_size and validates merge_mode) and the shared core
+      is behaviorally exercised by the Rust suite, but the Python behavioral
+      tests cannot execute against the current build: python-source='.'
+      with module-name='pyrustkmer' while pyo3/pyrustkmer/ has never existed
+      (maturin refuses), and addopts forces --cov-fail-under=80 against a
+      compiled extension (structurally 0%). Packaging repair is a decision
+      outside this verification's no-source-modification scope.
+  - test: "Produce 03-SECURITY.md or record an explicit waiver"
+    expected: >
+      A phase security artifact exists (threat model coverage for the merge
+      surface: hostile headers, damaged shards, temp-file races, RLIMIT/
+      disk-exhaustion paths) or a recorded waiver accepted by the owner.
+    why_human: >
+      .planning/config.json:46 security_enforcement=true but the phase
+      directory contains no 03-SECURITY.md. Whether the phase's threat
+      mitigations (T-03-xx in the plans) suffice for ship is a human
+      risk decision; the verifier cannot waive a security gate.
+  - test: "Re-audit and refresh 03-VALIDATION.md and deferred-items.md"
+    expected: >
+      VALIDATION.md's BLOCKER-1 (DENSE-01) is re-audited against the shipped
+      CounterTable::Dense/Wide design and closed; the per-requirement map,
+      sampling gates and sign-off match the post-gap-closure code;
+      nyquist_compliant is re-evaluated. deferred-items.md entries already
+      fixed (clippy gate, fixed-name temp output, fail-open bucket tally,
+      BLOCKER-1) are marked closed with evidence.
+    why_human: >
+      Both documents are stale: VALIDATION.md is audited 2026-10-07 and
+      still records BLOCKER-1 as ESCALATED with DENSE-01 PARTIAL, although
+      the previous verification independently re-measured the ratio (0.5152)
+      and this pass confirms the fix in code and tests. deferred-items.md
+      still lists as open several items the gap-closure work demonstrably
+      fixed. Updating the Nyquist sign-off is an audit decision, not a
+      code check.
+  - test: "Triage the deferred review items (WR-07/IN-06/IN-07) and the rustfmt drift before ship"
+    expected: >
+      Each deferred item is fixed, scheduled, or explicitly waived.
+      rustfmt drift is cleared: prefix_cache_merge.rs has 4 drift hunks
+      (introduced by b4855c46, the 03-11 round; e.g. the buckets_seen
+      line-wrap at :1016), plus the pre-existing count.rs /
+      parallel_count_tests.rs drift already tracked in deferred-items.md.
+      cargo fmt --all --check (Phase 1 CI gate) passes.
+    why_human: >
+      The disposition defers WR-07/IN-06/IN-07 without assigning a phase;
+      accepting that deferral is an owner decision. The fmt drift is
+      deterministic but cosmetic and outside the must-have set; fixing it
+      would modify source, which this verification is not permitted to do.
 ---
 
-# Phase 03: Memory Safety — Verification Report (Re-verification)
+# Phase 03: Memory Safety — Verification Report (Re-verification after gap closure)
 
 **Phase Goal:** Bounded-memory merge operations and dense k-mer storage for the common k ≤ 32 case
-**Verified:** 2026-12-20T08:56:38Z
-**Status:** gaps_found
-**Re-verification:** Yes — supersedes the 2026-10-07 report (gaps_found, 4/7). This pass covers gap-closure plans 03-06..03-11 and the 2026-12-20 advisory code review (commit 327da22) plus its disposition.
-**Score:** 7/8 must-haves verified (1 failed; 3 critical goal-level blockers, 2 warning-level gaps)
+**Verified:** 2026-12-20T12:54:26Z
+**Status:** human_needed
+**Re-verification:** Yes — supersedes the 2026-12-20T08:56:38Z report (gaps_found, 7/8). This pass covers gap-closure plans 03-12..03-16 (commits through 3183ad5), the post-execution review (03-REVIEW.md, commit 1328755) and its disposition (commit 3703706 = HEAD).
+**Score:** 12/12 must-haves verified (8 core truths + 4 additional gap truths; 0 failed, 0 behavior-unverified)
 
 ## Goal Achievement
 
-**The dense half is now genuinely delivered. The merge half is bounded in
-substance but not yet correct/safe, so the phase goal cannot be truthfully
-declared achieved.**
+**The phase goal is achieved in the current tree.** All five gaps from the
+previous verification (CR-01, CR-02, CR-03, WR-01, WR-02) are closed, and I
+reproduced each closure independently through the public API — not inherited
+from the review or the summaries. The seven previously-verified truths show
+no regression. The full Rust suite is green (598 passed / 0 failed /
+3 ignored, exit 0) and clippy `-D warnings` is clean.
 
-All three gaps from the 2026-10-07 verification are closed and independently
-re-verified (G1 DENSE-01 inversion, G2 unbounded streaming, G3 route-dependent
-count corruption). The full Rust suite is green (557 passed / 0 failed across
-37 binaries, run serially). But the new advisory review's three critical
-findings are all real in the current tree, and I reproduced each through the
-public API rather than inheriting the reviewer's numbers:
+The status is `human_needed`, not `passed`, because four phase-level
+follow-ups remain that are human/process decisions rather than code gaps:
+Python behavioral execution of MERGE-04 is blocked by pre-existing pyo3
+packaging defects; `security_enforcement=true` with no 03-SECURITY.md;
+03-VALIDATION.md / deferred-items.md are stale; and the disposition's three
+deferred items (WR-07/IN-06/IN-07) plus rustfmt drift need owner triage
+before ship. None of these falsifies a must-have.
 
-- **CR-01** — the per-bucket streaming reader silently corrupts any shard
-  larger than one ~4 MB batch. My CLI probe lost **99,706 of 300,000** input
-  k-mers while the merge reported **success (exit 0)**.
-- **CR-02** — mixed-canonical prefix-cache merge writes raw k-mers under a
-  `canonical=true` header; a k-mer and its reverse complement stay split.
-- **CR-03** (new in 03-11) — failed-bucket shards promised "for recovery" are
-  deleted by RAII Drop on every public path; the recovery claim is false.
+**Tree caveat (honesty note):** the working tree carries unrelated
+uncommitted work (new profile/smudgeplot modules and 18 untracked test
+binaries, ~106 of the 598 tests). Every phase-03 source and test file is
+byte-identical to HEAD (`git status` clean on those paths), so the phase
+verdicts attach to HEAD code; the suite count simply includes the unrelated
+additions. HEAD ancestry of b82a228 (review base), 3183ad5, 1328755 and
+2826254 was confirmed.
 
-A bounded-memory claim is not sufficient when reachable merge paths silently
-corrupt data or recovery claims are false. CR-03 additionally falsifies
-03-11's own WR-04 closure must-have.
+## Re-verification of the Previous Gaps (all 5 closed)
 
-## Re-verification of the Previous Gaps (all closed)
+| Prev gap | Claim | Closure evidence (this pass, independent) |
+|----------|-------|-------------------------------------------|
+| CR-01 (failed) | Per-bucket streaming discards the partial-record tail between ~4 MB batches; 99,706/300,000 k-mers lost while reporting success | `read_batch_from_file_sync` (prefix_cache_merge.rs:919-990) now carries the tail (`hit_eof`/floor-to-record logic, no `data.clear()`) and rejects a damaged EOF tail fail-closed. Probe: 300,000 distinct 21-mers pinned to one bucket (two 6,000,000 B shards > 4 MB batch, boundary mid-record): streaming output **300,000 records / 300,000 unique / sum_counts 600,000**, exact multiset equality with the memory control AND the top-level streaming route. Gate tests `batch_reader_carries_partial_tail_across_batches` + `batch_reader_rejects_shard_truncated_at_eof` green. |
+| CR-02 (failed) | Mixed-canonical prefix-cache merge writes raw k-mers under a canonical=true header; orientations stay split | `split_files_by_prefix` (prefix_cache_merge.rs:283-304) canonicalizes ONCE and uses the value for BOTH bucket and written record. Probe: canonical DB (S,3) + raw DB (RC(S),4) → **1 record (canonical(S), 7), header canonical=true**, on per-bucket auto, streaming AND memory modes. Gate test `prefix_cache_mixed_canonical_merge_stores_canonical_and_collapses_orientations` green. |
+| CR-03 (failed, truth 8) | Failed-bucket shards promised "for recovery" are deleted by Drop on every public path | `preserve_on_failure` set at prefix_cache_merge.rs:618 when the bucket tally errors; `impl Drop` (:1328) consults it and `keep()`s the subdir. Probe (public `merge_databases_to_path`, merger dropped inside before inspection): planted failing bucket → loud Err naming the preserved subdir; **subdir + failed-bucket shard survive Drop**; successful bucket's data recoverable in `ext_sort_CCCC_merged.tmp` (100,000 records, all count 2 verified byte-level); no partial output. Second probe variant truncates a DATA shard mid-record: the failed bucket's input shards survive post-Drop (file_000 intact 2 MB, file_001 at the damaged 1,000,010 B). Control: success still cleans up fully. Gate test `failed_bucket_shards_survive_drop` green. |
+| WR-01 (partial) | Streaming route performs no cross-input validation; memory route does | Shared `validate_headers_strict` (format.rs:759-830) called by the streaming to-path route before any merge work. Probe: k21+k31 and canonical-mismatch pairs → streaming returns Err with **byte-identical messages** to the memory route ("Database 2 has k-mer size 31, expected 21" / "Database 2 has canonical mode true, expected false"); no output file, no temp artifacts left. Gate tests `streaming_route_rejects_k_size_mismatch_with_memory_route_message` + `..._mixed_canonical_...` green. |
+| WR-02 (partial) | Streaming to-path truncates the destination up front; a mid-merge failure leaves a partial file that reads as a valid empty database | `write_streaming_output_atomic` (format.rs:1497-1559): temp file in the destination dir, one-entry-at-a-time write, header rewrite, `sync_all`, atomic `persist` rename — the destination is touched only on success. Probe (RLIMIT_FSIZE=4096, SIGXFSZ ignored, output 9042 B): merge fails EFBIG (os error 27); **pre-existing 200-byte sentinel destination preserved byte-for-byte**, no temp residue; absent destination stays absent. Gate tests `atomic_writer_preserves_destination_on_mid_merge_error` + `atomic_writer_creates_no_destination_on_error_when_absent` + `incompatible_streaming_merge_preserves_destination_and_leaves_no_temp` green. |
 
-| Prev gap | Claim | Closure evidence (this pass) |
-|----------|-------|------------------------------|
-| G1 (DENSE-01 inverted) | KmerKey enum padded to 32 B; ratio 1.487 | `src/hash/key.rs` deleted; width now lives on the table (`CounterTable::Dense(DashMap<u64,u32>)` / `Wide`, table.rs:37-43, chosen once in `new` :163/:165). `stored_key_bytes()` (:188) matches the LIVE variant. Re-measured RSS at 4M entries: k21 = 35.66–35.80 B/entry vs k64 = 69.21–69.34 → **ratio 0.5152** (order A 0.5164), both allocation orders. `dense_memory_tests` (3) pass and are non-vacuous (real KmerCounter, live-variant accessor, /proc/self/status VmRSS). |
-| G2 (streaming unbounded) | input[0] loaded in full; output accumulated in a Vec | `merge_databases_streaming_to_path` (format.rs:1337-1445) reads headers only (`read_header_of` :514/:1356) and writes one entry at a time (:1402-1406) — O(chunk), no Vec. `INMEMORY_BYTES_PER_KMER = 96` (:81, was 24) with per-route estimation (:925-951). `streaming_merge_peak_memory_is_bounded_by_chunk_not_dataset` derives its budget from the real estimator, proves the route before measuring, and caps RSS delta at 4×CHUNK_ENTRIES×32 B = 6.4 MB vs the 64 MB pre-fix body; passes. CLI (:455) and Python (:1457) both call `merge_databases_to_path`. |
-| G3 (route parity / endianness) | read_from swapped counts > 1M | `KmerEntry::read_from` (format.rs:381-389) is now plain `u32::from_le_bytes` — heuristic deleted. `merge_route_parity_tests` (5) pass, including `routes_agree_and_are_exact_at_count_two_million` and `..._sixteen_million`; `record_layout_is_exactly_twenty_bytes_little_endian` pins the layout. 03-08 mutation evidence file shows genuine RED (2 golden tests FAILED under a dense-widening mutation). |
+## Regression Check on the 7 Previously-Verified Truths
+
+| Truth | Regression evidence (this pass) |
+|-------|----------------------------------|
+| DENSE-01 u64 storage ~halved | `CounterTable::Dense(DashMap<u64,u32>)` / `Wide(DashMap<u128,u32>)` (table.rs:37-43), chosen once in `new` (:163/:165); `stored_key_bytes()` (:188) reads the LIVE variant; `src/hash/key.rs` still deleted. `dense_counter_memory_usage_halved_for_k21` + `dense_narrowing_*` guards green. Prior pass independently measured RSS ratio 0.5152 at 4M entries; design unchanged since. |
+| MERGE-01 bounded streaming | `merge_databases_streaming_to_path` reads headers only, writes one entry at a time; `streaming_merge_peak_memory_is_bounded_by_chunk_not_dataset` (chunk-derived RSS budget, route proven before measuring) green; `bounded_merge_completes_on_synthetic_over_budget_input` green. |
+| Route parity / plain LE | `routes_agree_and_are_exact_at_count_two_million` and `..._sixteen_million` green; probe confirms exact multiset equality across per-bucket streaming, per-bucket memory and top-level streaming on 300k records. |
+| MERGE-03 cleanup + sweep | `merge_cleanup_tests` green incl. `sweep_reclaims_stale_merge_prefix_chunk_and_refuses_symlinks`, `in_memory_route_still_sweeps_stale_orphans`, `merge_databases_sweeps_stale_orphans`; CR-03 control probe confirms success-path Drop cleanup; WR-06 sticky-termination guard (streaming_merge.rs:455-472, :520-537) keeps the iterator finished after an error. |
+| DENSE-03 canonicalization/count correctness | `dense_differential_tests`, `dense_proptest_tests`, `dense_merge_integration_tests` green on decoded maps; CR-02 probe adds merge-surface canonical correctness. |
+| MERGE-04 Python parity (wiring) | CLI merge.rs:455 and pyo3/src/database.rs:1457 both call `merge_databases_to_path`; Python validates merge_mode against the same 3-value set and reuses the CLI's `parse_memory_size` (database.rs:1404-1423). Behavioral Python execution remains a human item (packaging). |
+| DENSE-02 .rkdb v2 byte identity | `golden_rkdb_sha256_unchanged_post_dense` + all 12 `golden_*_matches_manifest` tests green; `dense_merge_output_preserves_rkdb_v2_layout` green. |
 
 ## Per-Requirement Verdicts
 
 | Requirement | Verdict | Basis |
 |-------------|---------|-------|
-| MERGE-01 (streaming default, no OOM) | **PASS with critical caveat** | Merge core is bounded on the to-path route (G2 closed; chunk-derived RSS witness). BUT the reachable per-bucket streaming path silently corrupts (CR-01), and the CLI's pre-merge validation still materializes inputs (deferred; Phase 4 must measure end-to-end peak). Bounded ≠ correct. |
-| MERGE-02 (admission control) | **PASS** | Header-only estimator, 96 B/k-mer per-route model, hard route + D-02 over-budget reject (format.rs:1237-1240); `merge_routing_tests` (13) pass with behavioral route probes. |
-| MERGE-03 (RAII cleanup + sweep) | **PASS** | `merge_cleanup_tests` (29) pass: process-unique subdir, single sweep call site in `merge_prologue` (format.rs:1145), orphan/loose-chunk sweep, panic-unwind cleanup, concurrent-merge isolation. CR-03 is scored separately as the failed 03-11 recovery must-have, not a cleanup regression. |
-| MERGE-04 (Python parity) | **PASS (code-level)** | Both surfaces call `merge_databases_to_path` with the same MergeConfig; Python reuses the CLI's `parse_memory_size` and validates merge_mode. Behavioral Python execution is blocked by pre-existing packaging defects → human_verification item. Inherits WR-01 (no cross-input validation on streaming). |
-| DENSE-01 (u64, ~halved memory) | **PASS** | G1 closed; ratio 0.5152 measured independently; live-variant accessor; mutation-discriminating tests. |
-| DENSE-02 (.rkdb v2 byte identity) | **PASS** | `golden_sha256_tests` (5) + `golden_tests` (34) pass; write-path byte reference and idempotence tests green; 03-08 RED evidence confirms the gates discriminate. |
-| DENSE-03 (canonicalization correctness) | **PASS** | `dense_differential_tests` (6) + `dense_proptest_tests` (3) + `dense_merge_integration_tests` (3) pass on decoded maps. NOTE: this covers the counter path; the MERGE surface's mixed-canonical handling is broken separately (CR-02). |
+| MERGE-01 (streaming default, no OOM) | **PASS** | Bounded to-path writer; chunk-derived RSS witness; CR-01 corruption closed (conservation exact on multi-batch shards). CLI pre-merge materialization remains deferred to Phase 4 (end-to-end peak). |
+| MERGE-02 (admission control) | **PASS** | Header-only saturating estimator; 96 B/k-mer per-route model; hard route + D-02 reject reproduced by probe (1 KB budget vs 57.6 MB estimate → loud rejection naming streaming alternative); `merge_over_budget_hard_routes_to_streaming` + `model_change_routes_a_budget_the_old_model_admitted_to_streaming` green. |
+| MERGE-03 (RAII cleanup + sweep) | **PASS** | Cleanup tests green; single sweep site in `merge_prologue`; preserve-on-failure scoped to bucket-failure recovery with success cleanup intact (probe control); WR-05 fail-closed None arm (format.rs:1796-1803) removes the flat fixed-name fallback. |
+| MERGE-04 (Python parity) | **PASS (code-level)** | Same core entry point + same config grammar on both surfaces; core behavior exercised by the Rust suite and probes. Python end-to-end execution blocked by packaging → human item. WR-01 closure now protects the Python surface too (it calls the validating core entry). |
+| DENSE-01 (u64, ~halved memory) | **PASS** | Concrete-map enum design; live-variant accessor; ratio 0.5152 (prior independent measurement, design unchanged); mutation-discriminating tests green. |
+| DENSE-02 (.rkdb v2 byte identity) | **PASS** | Golden sha256 + manifest + layout tests green; 03-08 RED evidence on file. |
+| DENSE-03 (canonicalization correctness) | **PASS** | Differential/proptest/integration green; CR-02 merge-surface collapse independently reproduced. |
 
 ## Observable Truths
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | k ≤ 32 stored as u64, ~halving counting memory (DENSE-01) | ✓ VERIFIED | ratio 0.5152 (was 1.487); live-variant `stored_key_bytes` 8 vs 16 |
-| 2 | Streaming route is memory-bounded (MERGE-01) | ✓ VERIFIED | to-path writer O(chunk); chunk-derived RSS bound test passes |
-| 3 | Routes produce identical data | ✓ VERIFIED | plain LE read_from; parity exact at 2M and 16M counts |
-| 4 | Temp shards cleaned on any exit incl. sweep (MERGE-03) | ✓ VERIFIED | 29 cleanup tests; single sweep site; RAII subdir |
-| 5 | u64/u128 counts + canonicalization match (DENSE-03) | ✓ VERIFIED | differential + proptest green on decoded maps |
-| 6 | PyDatabase merge shares the CLI path (MERGE-04) | ✓ VERIFIED | both call merge_databases_to_path; Python execution pending (human item) |
-| 7 | .rkdb v2 byte-identity preserved (DENSE-02) | ✓ VERIFIED | golden sha256 + write-path reference tests green |
-| 8 | 03-11 WR-04: failed buckets abort loudly AND shards stay recoverable | ✗ FAILED | CR-03 reproduced: loud abort ✓, shards deleted by Drop ✗ |
+| 1 | k ≤ 32 stored as u64, ~halving counting memory (DENSE-01) | ✓ VERIFIED | Dense/Wide concrete maps; live `stored_key_bytes` 8 vs 16; ratio 0.5152 (prior pass); halving test green |
+| 2 | Streaming route is memory-bounded (MERGE-01) | ✓ VERIFIED | O(chunk) to-path writer; chunk-derived RSS bound test green |
+| 3 | Routes produce identical data | ✓ VERIFIED | Probe: exact multiset equality across 3 routes at 300k records; parity tests at 2M/16M green |
+| 4 | Temp shards cleaned on any exit incl. sweep (MERGE-03) | ✓ VERIFIED | Cleanup/sweep tests green; probe control: success leaves zero temp entries |
+| 5 | u64/u128 counts + canonicalization match (DENSE-03) | ✓ VERIFIED | Differential + proptest green on decoded maps |
+| 6 | PyDatabase merge shares the CLI path (MERGE-04) | ✓ VERIFIED | Both surfaces call merge_databases_to_path with the same config grammar; Python execution pending (human item) |
+| 7 | .rkdb v2 byte-identity preserved (DENSE-02) | ✓ VERIFIED | Golden sha256 + manifest + layout tests green |
+| 8 | 03-11 WR-04: failed buckets abort loudly AND shards stay recoverable (CR-03) | ✓ VERIFIED | Probe: loud Err + failed-bucket shards survive Drop (both empty-bucket and data-bucket variants); no partial output; success cleanup intact |
+| 9 | Per-bucket streaming preserves input data on multi-batch shards (CR-01) | ✓ VERIFIED | Probe: 300,000/300,000/600,000 exact; tail-carry + fail-closed EOF tests green |
+| 10 | Mixed-canonical output canonicalized with truthful label (CR-02) | ✓ VERIFIED | Probe: 1 record (canon,7), canonical=true, on auto/streaming/memory |
+| 11 | Streaming validates cross-input compatibility before merging (WR-01) | ✓ VERIFIED | Probe: byte-identical rejection messages to memory route; no artifacts |
+| 12 | Failed streaming merge never leaves a valid-looking destination (WR-02) | ✓ VERIFIED | Probe: EFBIG mid-output; sentinel destination byte-preserved; absent stays absent; atomic-writer tests green |
 
-**Score:** 7/8 must-haves verified. Goal-level blockers CR-01 and CR-02 are
-additional failed correctness truths on reachable merge paths (pre-existing,
-but they prevent the phase goal from being truthfully achieved).
+**Score:** 12/12 must-haves verified. No failed truths, no behavior-unverified
+truths. Remaining items are human/process follow-ups (see Human Verification).
 
 ## Independent Reproductions (this pass, public API only — no source modified)
 
-Fixtures and probes live in the verifier scratch dir
-(`~/.hermes/profiles/coder/cache/scratch/phase03-verify/`); the repo was not
-modified. Encoding note: `encode_kmer_bytes_u128` is `(encoded << 2) | base`
-(encoding.rs:233), so `get_prefix_4mer` (`kmer & 0xFF`) buckets on the LAST
-four bases — the CR-01 fixture therefore fixes a CCCC suffix to concentrate
-300,000 distinct 21-mers in one bucket.
+Probe crate: `~/.hermes/profiles/coder/cache/scratch/phase03-reverify/probe/`
+(path-dep on the repo; bins `main_probe`, `cr03_probe`, `wr02_probe`; debug
+profile; fixtures via `from_kmer_pairs`/`to_file_path`, merges via
+`merge_databases_to_path`, read-back via `from_file_path`/`all_kmers`).
+Encoding note: `get_prefix_4mer` = `kmer & 0xFF` buckets on the LAST four
+bases, so fixtures fix a CCCC suffix to pin records into one bucket.
 
-### CR-01 — silent corruption on per-bucket streaming (CLI)
-
-```
-rustkmer count -k 21 -i big.fa -o big.rkdb          # 300,000 records, 6,000,042 B
-rustkmer merge -i big.rkdb big.rkdb -o out_stream.rkdb \
-    --use-prefix-cache --merge-mode streaming --max-memory 64MB   # exit 0
-rustkmer merge -i big.rkdb big.rkdb -o out_mem.rkdb \
-    --use-prefix-cache --merge-mode memory   --max-memory 64MB   # exit 0
-```
-
-| Route | Header records | Unique k-mers | Missing from input | Foreign | Counts |
-|-------|----------------|---------------|--------------------|---------|--------|
-| memory (control) | 300,000 | 300,000 | 0 | 0 | all exactly doubled |
-| streaming | 299,999 | 200,295 | **99,706** | 1 | mismatched |
-
-Both shards are exactly 6,000,000 B (> one 4 MB batch). Mechanism confirmed at
-prefix_cache_merge.rs:859-890 (`data.clear()` + 8192-byte reads → 8-byte tail
-discarded per batch, next batch misaligned). The merge reports success.
-
-### CR-02 — mixed-canonical mislabel (CLI)
+### CR-01 — conservation on multi-batch shards (300k distinct 21-mers, one bucket)
 
 ```
-rustkmer count -k 21 -C -i canon.fa -o canon.rkdb   # S  = AAAACCCCGGGGTTTTAAAAA
-rustkmer count -k 21    -i raw.fa   -o raw.rkdb     # RC = TTTTTAAAACCCCGGGGTTTT
-rustkmer merge -i canon.rkdb raw.rkdb -o out_mixed.rkdb --use-prefix-cache  # exit 0
+[PASS] CR-01 per-bucket streaming conservation :: header_records=300000 unique=300000 sum_counts=600000
+[PASS] CR-01 streaming == memory multiset :: stream=300000 memory=300000
+[PASS] CR-01 top-level streaming == memory multiset :: top=300000 memory=300000
 ```
 
-Output header: `Canonical: true`, `Total k-mers: 2`. Records: BOTH S and RC(S)
-as separate count-1 entries. Correct result: one canonical record, count 2.
+Each input shard is 6,000,000 B (> one ~4 MB batch; 4,194,304 % 20 = 4, so
+the batch boundary lands mid-record). Pre-fix this fixture lost 99,706
+k-mers while exiting 0; post-fix the multiset is exact on all three routes.
 
-### CR-03 — recovery promise falsified (CLI, planted failing bucket)
-
-A directory planted at an empty bucket's shard path
-(`ext_sort_AAAA_file_000.tmp`) during bucketing forces that bucket to fail
-(directory metadata len > 0 on ext4 selects it as non-empty; read fails).
-
-| Case | Exit | "preserved … for recovery" logged | Subdir after merge | Planted shard after merge |
-|------|------|-----------------------------------|--------------------|---------------------------|
-| default | 1 | yes | **deleted** | **deleted** |
-| --keep-intermediate | 1 | yes | survives | survives |
-
-No partial .rkdb is written in either case (the mitigating half of WR-04
-holds). The recovery half does not.
-
-### WR-01 / WR-02 — core API probe crate (scratch, path-dep on the repo)
+### CR-02 — mixed-canonical collapse (S count 3 canonical + RC(S) count 4 raw)
 
 ```
-WR01 streaming: Ok kmer_size=21 total_kmers=4 canonical=false  <-- k21+k31 merged silently
-WR01 memory:    Err Database 2 has k-mer size 31, expected 21
-WR02 merge:     Err File too large (os error 27)        # RLIMIT_FSIZE=4096, SIGXFSZ ignored
-WR02 destination file size after failed merge: 4096 bytes
-WR02 read-back: Ok — VALID database: k=21 total_kmers=0 unique_kmers=0  <-- partial file reads as empty success
+[PASS] CR-02 mixed-canonical collapse (prefix-cache auto)      :: canonical_header=true records=1 got=[(5749079040, 7)]
+[PASS] CR-02 mixed-canonical collapse (prefix-cache streaming) :: canonical_header=true records=1 got=[(5749079040, 7)]
+[PASS] CR-02 mixed-canonical collapse (prefix-cache memory)    :: canonical_header=true records=1 got=[(5749079040, 7)]
 ```
 
-## Regression Evidence
+### WR-01 — rejection parity + MERGE-02 D-02
 
-`cargo test -- --test-threads=1` (serial, so the /proc/self/status RSS tests
-are valid — review IN-03): **EXIT=0, 557 passed / 0 failed, 37 binaries.**
-Phase-relevant binaries: lib 247; golden_tests 34; merge_cleanup 29;
-merge_bounded_memory 26; merge_routing 13; dense_differential 6;
-golden_sha256 5; merge_route_parity 5; dense_memory 3;
-dense_merge_integration 3; dense_proptest 3; legacy_readback 3.
-`cargo check --lib` clean. `src/hash/key.rs` confirmed deleted.
+```
+[PASS] WR-01 streaming rejects k-size mismatch with memory parity ::
+       memory_err="Database 2 has k-mer size 31, expected 21"
+       streaming_err="Database 2 has k-mer size 31, expected 21"
+[PASS] WR-01 streaming rejects canonical mismatch with memory parity ::
+       memory_err="Database 2 has canonical mode true, expected false"
+       streaming_err="Database 2 has canonical mode true, expected false"
+[PASS] WR-01 rejection leaves no temp artifacts :: temp_dir entries after rejections: []
+[PASS] MERGE-02 D-02 over-budget memory rejection :: err=merge_mode='memory' rejected:
+       estimated memory (57600000 bytes for 600000 k-mers) exceeds max_memory (1024 bytes);
+       use merge_mode='streaming' (or 'auto') to merge within the memory budget
+```
+
+### CR-03 — post-Drop survival (merger dropped inside the public call before inspection)
+
+```
+[PASS] CR-03 failed merge returns loud Err :: err=Prefix bucket merge failed: 1 of 2 non-empty
+       buckets failed. Their shard files are preserved under '.../rustkmer-merge-JwPBCWIH'
+       (paths logged above) for recovery; no partial .rkdb is written.
+[PASS] CR-03 failed-bucket evidence survives Drop :: subdir=true planted_AAAA_shard=true
+       survivors=["ext_sort_CCCC_merged.tmp", "ext_sort_AAAA_file_000.tmp"]
+[PASS] CR-03 successful bucket's data recoverable :: CCCC_merged.tmp 100k records, all count 2 (byte-verified)
+[PASS] CR-03 no partial output written
+[PASS] CR-03 data-bucket failure: loud Err (mid-record truncation of a DATA shard)
+[PASS] CR-03 failed DATA bucket keeps its input shards post-Drop :: file_000 intact (2,000,000 B),
+       file_001 present at the damaged 1,000,010 B
+[PASS] CR-03 control: success cleans up, conservation holds :: records=100000 all_counts_2=true temp_leftovers=[]
+```
+
+Note the designed lifecycle (WR-04 rule, prefix_cache_merge.rs:493-515): a
+SUCCESSFUL bucket releases its input shards (peak-disk optimization) but its
+data lives on in `ext_sort_<DNA>_merged.tmp`; a FAILED bucket keeps its
+shards. Both halves verified above.
+
+### WR-02 — destination preservation under RLIMIT_FSIZE=4096 (SIGXFSZ ignored)
+
+```
+[PASS] WR-02 mid-output failure preserves destination bytes :: err=I/O error: File too large (os error 27)
+       dest_len_before=200 dest_len_after=200 bytes_equal=true leftovers=[]
+[PASS] WR-02 absent destination stays absent, no temp residue :: exists=false leftovers=[]
+```
+
+Fixture: 3 inputs × 150 records (sort chunks 3000 B < limit; merged output
+9042 B > limit) forces the failure INSIDE the output write. Pre-fix the
+destination was truncated up front and read back as a valid empty database;
+post-fix the destination is untouched until the atomic rename.
+
+## Regression Evidence (suite + gates, run by this verifier)
+
+- `cargo test` (repo root, working tree): **exit 0, 598 passed / 0 failed /
+  3 ignored** across 38 result lines (37 binaries + doctests). Matches the
+  orchestrator's gate exactly. The 3 ignored are intentional D-10 one-shots
+  (`generate_golden_fixtures`, `capture_parallel_count_baseline`) plus one
+  doctest. ~106 of the 598 tests belong to 18 untracked binaries from
+  unrelated uncommitted work; all phase-03 files are identical to HEAD.
+  IN-03's SERIAL mutex makes the RSS gates valid under default parallelism.
+- `cargo clippy --all-targets -- -D warnings`: **exit 0** (the deferred-items
+  clippy entry is stale — the gate is clean on rustc 1.99.0).
+- `check decision-coverage-verify <phaseDir> <CONTEXT.md>`: **6/6 decisions
+  honored**, non-blocking. (The previous report's "skipped — no CONTEXT.md"
+  was incorrect: 03-CONTEXT.md exists and the gate passes.)
+- `verify artifacts` / `verify key-links` on plans 03-12..16: the verbs
+  returned **0 parseable items** (these plans declare must_haves as annotated
+  prose strings, not structured path/from/to records), so Steps 4–5 were
+  evaluated manually at Levels 1–4 below. Not a gate failure of the code.
+- Anti-pattern scan (TBD/FIXME/XXX/HACK/todo!/unimplemented! in phase-modified
+  src/database + phase test files): **clean** — the only hit is a legitimate
+  corrupt-magic test fixture (`b"XXXX"`, format.rs:2481).
+- rustfmt: 4 drift hunks in prefix_cache_merge.rs (from b4855c46, the 03-11
+  round); all other phase files checked are fmt-clean. Cosmetic; tracked as
+  a human follow-up (CI fmt gate), not a must-have.
+
+## Required Artifacts (manual Levels 1–3; gate verbs parsed 0 items)
+
+| Artifact | Expected | Status | Details |
+|----------|----------|--------|---------|
+| `src/database/prefix_cache_merge.rs` | tail-carry reader, canonical bucketing, preserve-on-failure + Drop, saturating folds, WR-04 tally | ✓ present/substantive/wired | :919-990, :283-304, :618+:1328, :711, :560-634; exercised by probes + unit tests |
+| `src/database/format.rs` | shared strict validator, atomic streaming writer, fail-closed None arm, truthful floor log | ✓ present/substantive/wired | :759-830, :1497-1559, :1796-1803; exercised by probes + atomic_writer tests |
+| `src/database/streaming_merge.rs` | sticky termination after first error | ✓ present/substantive/wired | :455-472 guard + :520-537 error branch; unit tests green |
+| `src/database/temp_lifecycle.rs` | RAII subdir + TTL sweep | ✓ present/substantive/wired | sweep tests green incl. symlink refusal |
+| `src/hash/table.rs` | Dense/Wide concrete maps + live accessor | ✓ present/substantive/wired | :37-43, :163/:165, :188; halving + narrowing tests green |
+| `tests/merge_cleanup_tests.rs`, `tests/merge_streaming_route_tests.rs`, `tests/merge_bounded_memory_tests.rs` | post-Drop, parity, atomic-writer, RSS gates | ✓ present/substantive/wired | all green in the suite; non-vacuity anchors intact (`merge_over_budget_hard_routes_to_streaming`, route-proving RSS test) |
+
+## Key Link Verification (manual; gate verbs parsed 0 items)
+
+| From | To | Via | Status | Details |
+|------|----|-----|--------|---------|
+| CLI `execute_merge` | bounded core | `merge_databases_to_path` (merge.rs:455) | ✓ WIRED | same entry as Python |
+| Python `PyDatabase.merge` | bounded core | `merge_databases_to_path` (database.rs:1457) | ✓ WIRED | config from defaults + kwargs; CLI's parse_memory_size reused |
+| bucket error tally | Drop preservation | `preserve_on_failure` (:618 → :1328) | ✓ WIRED | probe observes post-Drop survival on the public path |
+| streaming to-path | destination | temp+`persist` rename (:1508-1557) | ✓ WIRED | probe observes byte-preservation under EFBIG |
+| strict validator | streaming route | `validate_headers_strict` call before merge work | ✓ WIRED | probe observes message parity + zero artifacts |
+| canonical normalization | bucket + record | `stored` used for both (:296-304, :317) | ✓ WIRED | probe observes collapse + truthful header |
+
+## Data-Flow Trace (Level 4)
+
+| Artifact | Data Variable | Source | Produces Real Data | Status |
+|----------|---------------|--------|--------------------|--------|
+| per-bucket streaming | shard records → merged bucket file | 6 MB shards, mid-record batch boundary | 300k records, counts exactly doubled, multiset == memory route | ✓ |
+| mixed-canonical merge | (S,3)+(RC(S),4) | canonical + raw DBs | 1 canonical record count 7 | ✓ |
+| atomic streaming writer | 450 records → destination | 3×150-record DBs under RLIMIT_FSIZE | success path writes readable exact output (atomic_writer_success_is_readable_and_exact); failure path leaves destination untouched | ✓ |
+| failed-bucket recovery | shard files | planted directory / truncated shard | files observable AFTER the public call returns Err and Drop runs | ✓ |
+| dense counter | 4M entries | KmerCounter k21 vs k64 | VmRSS ratio 0.5152 (prior pass, design unchanged); live-variant accessor | ✓ |
+
+## Behavioral Spot-Checks
+
+Executed (not skipped): full `cargo test` (598/0/3), clippy gate, and the
+five public-API probe reproductions above plus the D-02 rejection probe.
+Python behavioral spot-check is blocked by packaging (human item 1); the
+Rust core it would exercise is covered by the suite and probes.
+
+## Deferred Items
+
+| # | Item | Addressed In | Evidence |
+|---|------|-------------|----------|
+| 1 | CLI pre-merge validation materializes inputs (end-to-end peak ~2x largest input) | Phase 4 (BENCH-03) | merge.rs:165/:177/:242 still load full DBs; core merge bounded; carried from prior verification |
+| 2 | WR-07 hashmap per-bucket fail-open damaged tail | Deferred per disposition (triage before ship) | prefix_cache_merge.rs:703 confirmed unchanged; ≤1 k-mer per damaged shard, corrupt input only |
+| 3 | IN-06 Drop close-failure log names parent dir | Deferred per disposition | prefix_cache_merge.rs:1358-1362 |
+| 4 | IN-07 no parent-dir fsync after rename | Deferred per disposition | format.rs:1546 file fsync only |
+
+## Advisory (New Scope, Unevidenced)
+
+None. (The rustfmt drift and the stale ledger entries are deterministic
+observations recorded under Human Verification, not unevidenced concerns.)
 
 ## Validation / Security / Ledger Follow-ups
 
-- **03-VALIDATION.md is stale.** Audited 2026-10-07, status `validated`,
-  `nyquist_compliant: false`; it still records BLOCKER-1 (DENSE-01) as
-  ESCALATED and DENSE-01 as PARTIAL — both superseded by 03-06 (re-measured
-  here). Its per-requirement map and sign-off predate 03-07..03-11 and no
-  longer match the shipped code. Re-audit required (human item).
-- **deferred-items.md** still lists BLOCKER-1 as `status: open` — stale.
-- **Security:** `security_enforcement: true` (config.json:46) but no
-  03-SECURITY.md exists in the phase directory → verification/security
-  follow-up (human item).
-- **WINDOWS.md `open_count: 5`** — pyo3 packaging/coverage defects (#4/#5/#11)
-  remain open and block `/gsd-ship`; they also block Python behavioral
-  verification of MERGE-04.
-- **Decision-coverage gate:** `check decision-coverage-verify` → skipped
-  (no CONTEXT.md), non-blocking.
-- **Review disposition:** all 14 findings `open`; CR-01/CR-02 pre-existing,
-  CR-03 new in 03-11.
+- **03-VALIDATION.md is stale** (audited 2026-10-07): BLOCKER-1 (DENSE-01)
+  still ESCALATED/PARTIAL although the fix is shipped and was independently
+  re-measured (0.5152) in the prior pass and re-confirmed in code/tests here.
+  Re-audit required (human item 3).
+- **deferred-items.md is stale**: clippy gate (now clean), fixed-name temp
+  output (now inside the RAII subdir, format.rs:1796-1803), fail-open bucket
+  tally (now loud Err, :560-634) and BLOCKER-1 are all still listed `open`.
+- **Security:** `security_enforcement: true` (config.json:46), no
+  03-SECURITY.md → human item 2.
+- **WINDOWS.md `open_count: 5`**: #4/#5/#11 (pyo3 packaging/coverage) block
+  `/gsd-ship` and MERGE-04 behavioral verification; #12/#13 are 03-09
+  grep-gate bookkeeping deviations (code as intended, discriminating gates
+  used) — still open, non-blocking.
+- **Review disposition:** 14/14 prior findings closed (empirically
+  re-examined by the post-execution review, commit 1328755); 3 new items
+  deferred (WR-07/IN-06/IN-07). This pass independently confirms the five
+  must-have-level closures and the continued presence of the three deferrals.
+
+## Human Verification
+
+1. **Fix pyo3 packaging and run the Python merge contract tests** (WINDOWS
+   #4/#5/#11): `maturin develop --release` then
+   `~/.cache/rustkmer-venv/bin/python -m pytest tests/test_database_merge.py -o addopts="" -q`
+   → expect 11 passed, confirming MERGE-04 end-to-end.
+2. **Produce or waive 03-SECURITY.md** (security_enforcement=true).
+3. **Re-audit 03-VALIDATION.md + refresh deferred-items.md** against the
+   shipped code; re-evaluate nyquist_compliant.
+4. **Triage WR-07/IN-06/IN-07 and clear rustfmt drift** (prefix_cache_merge.rs
+   4 hunks from b4855c46; pre-existing count.rs/parallel_count_tests.rs) so
+   the Phase 1 CI fmt gate passes before ship.
 
 ## Recommended Next Steps
 
-1. Fix CR-03 (preserve-on-failure flag consulted by Drop + a post-Drop
-   regression test) — it falsifies a shipped gap-closure claim.
-2. Fix CR-01 (carry the partial record tail across batches) and CR-02
-   (canonicalize stored k-mers or reject mixed-canonical on this route), each
-   with a route-forcing regression test.
-3. Triage WR-01/WR-02 (shared header-only compatibility validation; atomic
-   streaming destination) and the remaining open warnings.
-4. Refresh 03-VALIDATION.md + deferred-items.md; produce or waive
-   03-SECURITY.md; fix pyo3 packaging and run the Python contract tests.
-5. Re-verify after fixes; do not advance to Phase 4 / ship while the three
-   criticals are open.
+1. Accept the gap-closure: all 12 must-haves verified, no regressions.
+2. Work the four human follow-ups (packaging + Python tests, security
+   artifact, validation/ledger refresh, deferred-item triage + fmt).
+3. Do not `/gsd-ship` while WINDOWS open_count > 0; Phase 4 may proceed
+   once the orchestrator accepts the human_needed follow-ups (BENCH-03 must
+   measure end-to-end CLI peak, including the deferred pre-merge
+   materialization).
