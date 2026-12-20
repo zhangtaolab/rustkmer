@@ -48,8 +48,14 @@
 //!
 //! ## Running this binary
 //!
-//! The RSS measurement is PROCESS-GLOBAL: run with `--test-threads=1`
-//! (`cargo test --test merge_bounded_memory_tests -- --test-threads=1`).
+//! The RSS measurement is PROCESS-GLOBAL. IN-03 (plan 03-16): the binary now
+//! SERIALIZES ITSELF in-code — every `#[test]` takes the shared `SERIAL`
+//! mutex as its first statement and holds it for the whole body (including
+//! the RSS sampler spawn/join), so no sibling test can allocate during the
+//! measurement window and the gate is valid under bare `cargo test` (default
+//! parallelism). `--test-threads=1`
+//! (`cargo test --test merge_bounded_memory_tests -- --test-threads=1`)
+//! remains recommended for clarity but is no longer required for validity.
 //! The measurement body is gated on `#[cfg(target_os = "linux")]` because it
 //! reads `/proc/self/status`.
 //!
@@ -72,6 +78,16 @@ use rustkmer::database::temp_lifecycle::{DEFAULT_MERGE_TEMP_TTL, MERGE_TEMP_PREF
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
+
+/// IN-03 (plan 03-16, threat T-03-62): binary-wide serialization guard.
+/// VmRSS is PROCESS-GLOBAL, so any sibling test allocating during the
+/// measurement window inflates the peak and can flake the bounded-memory
+/// gate under bare `cargo test` (default parallelism). Every `#[test]` in
+/// this binary takes this lock as its FIRST statement and holds it for the
+/// whole body, so the measurement is valid without `--test-threads=1`.
+/// `Mutex::new` is const; a poisoned lock is recovered via `into_inner()` so
+/// one panicking test does not wedge the rest.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The chunk size this binary PINS on every measured config. The bound below
 /// is derived from it — never from N, never from `MergeConfig::default()`.
@@ -288,10 +304,13 @@ fn over_budget_config(temp_dir: &Path, inputs: &[PathBuf]) -> anyhow::Result<Mer
 /// bound. This test was observed RED against that restored body (see the
 /// plan-03-10 SUMMARY for the measured number).
 ///
-/// Run with `--test-threads=1`: VmRSS is process-global.
+/// VmRSS is process-global; the binary-wide `SERIAL` guard (IN-03) makes the
+/// measurement valid under bare `cargo test` — `--test-threads=1` is
+/// recommended for clarity, not required.
 #[test]
 #[cfg(target_os = "linux")]
 fn streaming_merge_peak_memory_is_bounded_by_chunk_not_dataset() -> anyhow::Result<()> {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // CHUNK_ENTRIES < N is enforced at compile time (see the const gate above).
     // Pin the layout the bound arithmetic assumes.
     assert_eq!(
@@ -405,6 +424,7 @@ fn streaming_merge_peak_memory_is_bounded_by_chunk_not_dataset() -> anyhow::Resu
 #[test]
 fn streaming_to_path_header_equals_the_from_kmer_pairs_header_field_for_field(
 ) -> anyhow::Result<()> {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new()?;
 
     // A few hundred k-mers with varied counts, sorted by k-mer value.
@@ -466,6 +486,7 @@ fn streaming_to_path_header_equals_the_from_kmer_pairs_header_field_for_field(
 /// catch a shim that stopped delegating.
 #[test]
 fn to_path_and_in_ram_entry_points_agree_byte_for_byte() -> anyhow::Result<()> {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new()?;
     let inputs = small_inputs(dir.path())?;
 
@@ -538,6 +559,7 @@ fn to_path_and_in_ram_entry_points_agree_byte_for_byte() -> anyhow::Result<()> {
 /// is now vacuous — that is the alarm this test exists to raise.
 #[test]
 fn streaming_route_probe_survives_the_to_path_entry_point() -> anyhow::Result<()> {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new()?;
     let inputs = small_inputs(dir.path())?;
 
@@ -564,6 +586,7 @@ fn streaming_route_probe_survives_the_to_path_entry_point() -> anyhow::Result<()
 /// it for one of the three routes while the source-shape grep still read 1.
 #[test]
 fn in_memory_route_still_sweeps_stale_orphans() -> anyhow::Result<()> {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new()?;
     let inputs = small_inputs(dir.path())?;
 
@@ -605,6 +628,7 @@ fn in_memory_route_still_sweeps_stale_orphans() -> anyhow::Result<()> {
 /// the rename there is nothing left to reclaim, and this test proves it.
 #[test]
 fn prefix_cache_to_path_leaves_no_intermediate_behind() -> anyhow::Result<()> {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new()?;
     let inputs = small_inputs(dir.path())?;
 

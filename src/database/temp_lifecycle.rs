@@ -23,8 +23,13 @@
 //! 2. **The startup sweep** ([`sweep_stale_merge_dirs`]) is the real defense
 //!    against abort/SIGKILL/power loss: on the *next* merge, any
 //!    `rustkmer-merge-*` directory older than a generous TTL is removed, as
-//!    are loose `rustkmer_sort_*.chunk` / `rustkmer_merge_*.chunk` files the
-//!    streaming path leaves directly in `temp_dir` (MERGE-03's other half).
+//!    are loose `rustkmer_sort_*.chunk` files the streaming path leaves
+//!    directly in `temp_dir` (MERGE-03's other half). The sweep also selects
+//!    `rustkmer_merge_*.chunk` — a forward-looking selector: no
+//!    `operation = "merge"` chunk writer exists today (the only production
+//!    writer uses `operation = "sort"`); it is retained so a future
+//!    merge-operation chunk writer is swept, and is exercised by an in-file
+//!    unit test (WR-06, plan 03-16).
 //!
 //! ## Naming contract
 //!
@@ -63,8 +68,18 @@ const MERGE_TEMP_RAND_BYTES: usize = 8;
 /// [`MERGE_TEMP_PREFIX`]).
 pub const SORT_CHUNK_PREFIX: &str = "rustkmer_sort_";
 
-/// Same contract as [`SORT_CHUNK_PREFIX`] for a merge-operation chunk prefix
+/// Forward-looking selector for a merge-operation chunk prefix
 /// (`operation = "merge"` in the writer's format).
+///
+/// WR-06 (plan 03-16): no `operation = "merge"` chunk writer exists in the
+/// tree today — the only production `TempFileManager` writer uses
+/// `operation = "sort"` ([`SORT_CHUNK_PREFIX`]). This constant and its sweep
+/// branch are RETAINED as defense for a future merge-operation writer (so a
+/// new writer is swept without a second change here), and are exercised by
+/// the in-file test `sweep_reclaims_stale_merge_prefix_chunk_and_refuses_symlinks`
+/// so the retained branch is tested, not phantom. Same load-bearing contract
+/// as [`SORT_CHUNK_PREFIX`]: if a future writer uses this operation string,
+/// the sweep selects by it, and drift silently disables reclamation.
 pub const MERGE_CHUNK_PREFIX: &str = "rustkmer_merge_";
 
 /// Suffix every `TempFileManager` chunk file carries.
@@ -108,9 +123,11 @@ pub fn create_merge_temp_subdir(parent: &Path) -> ProcessingResult<TempDir> {
 
 /// Remove orphaned `rustkmer-merge-*` directories left behind by a merge that
 /// could not clean up after itself (SIGKILL, `panic = "abort"`,
-/// `std::process::exit`, power loss), plus the loose
-/// `rustkmer_sort_*.chunk` / `rustkmer_merge_*.chunk` files the streaming path
-/// leaves directly in `temp_dir`.
+/// `std::process::exit`, power loss), plus the loose `rustkmer_sort_*.chunk`
+/// files the streaming path leaves directly in `temp_dir`. The
+/// `rustkmer_merge_*.chunk` selector is forward-looking (no production writer
+/// today; see [`MERGE_CHUNK_PREFIX`]) and is retained + unit-tested so a
+/// future merge-operation chunk writer is swept.
 ///
 /// A directory is an orphan candidate when **both** hold:
 ///   1. its file name starts with [`MERGE_TEMP_PREFIX`], and
@@ -154,11 +171,13 @@ pub fn sweep_stale_merge_dirs(temp_dir: &Path, ttl: Duration) {
         let name_lossy = name.to_string_lossy();
         let path = entry.path();
 
-        // Loose streaming chunks (`rustkmer_sort_*.chunk` /
-        // `rustkmer_merge_*.chunk`): a SIGKILLed / `panic = "abort"`ed
-        // streaming merge leaves these LOOSE in temp_dir, where the
-        // directory branch below cannot reach them (MERGE-03's remaining
-        // half). Same TTL gate and same symlink refusal as that branch.
+        // Loose streaming chunks (`rustkmer_sort_*.chunk`): a SIGKILLed /
+        // `panic = "abort"`ed streaming merge leaves these LOOSE in temp_dir,
+        // where the directory branch below cannot reach them (MERGE-03's
+        // remaining half). The `rustkmer_merge_*.chunk` selector is
+        // forward-looking (no production writer today; see
+        // MERGE_CHUNK_PREFIX). Same TTL gate and same symlink refusal as that
+        // branch.
         if (name_lossy.starts_with(SORT_CHUNK_PREFIX)
             || name_lossy.starts_with(MERGE_CHUNK_PREFIX))
             && name_lossy.ends_with(CHUNK_SUFFIX)
@@ -269,5 +288,88 @@ pub fn sweep_stale_merge_dirs(temp_dir: &Path, ttl: Duration) {
             stale_chunks,
             temp_dir.display()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WR-06 (plan 03-16, threat T-03-63): pin the FORWARD-LOOKING
+    /// [`MERGE_CHUNK_PREFIX`] sweep branch. No `operation = "merge"` chunk
+    /// writer exists in the tree today — the only production
+    /// `TempFileManager` writer uses `operation = "sort"`
+    /// (`streaming_merge.rs`, producing `rustkmer_sort_<pid>_<micros>_<id>.chunk`).
+    /// The merge-prefix selector is retained as defense for a future
+    /// merge-operation writer; this test exercises it so the retained branch
+    /// is tested, not phantom.
+    ///
+    /// The TTL gate itself (stale reclaimed vs fresh spared) is covered by
+    /// the existing sweep tests in `tests/merge_cleanup_tests.rs`. With
+    /// `Duration::ZERO` the cutoff is `now`, so a just-created file (mtime
+    /// strictly before now) is reclaimed — this test pins SELECTION by the
+    /// merge prefix, not the TTL gate.
+    #[test]
+    fn sweep_reclaims_stale_merge_prefix_chunk_and_refuses_symlinks() {
+        let dir = TempDir::new().unwrap();
+
+        // A regular file matching MERGE_CHUNK_PREFIX + CHUNK_SUFFIX, and a
+        // sort-prefix chunk the LIVE branch must reclaim in the same sweep.
+        let merge_chunk = dir.path().join("rustkmer_merge_123_456_0.chunk");
+        std::fs::write(&merge_chunk, b"merge chunk bytes").unwrap();
+        let sort_chunk = dir.path().join("rustkmer_sort_123_456_0.chunk");
+        std::fs::write(&sort_chunk, b"sort chunk bytes").unwrap();
+
+        sweep_stale_merge_dirs(dir.path(), Duration::ZERO);
+
+        assert!(
+            !merge_chunk.exists(),
+            "the forward-looking merge-prefix branch must reclaim a stale \
+             rustkmer_merge_*.chunk (WR-06: the retained branch is not phantom)"
+        );
+        assert!(
+            !sort_chunk.exists(),
+            "the live sort-prefix branch must still reclaim rustkmer_sort_*.chunk \
+             in the same sweep"
+        );
+
+        // Symlink refusal (mirrors the sort-prefix symlink test in
+        // tests/merge_cleanup_tests.rs): a planted symlink carrying the merge
+        // prefix is NOT ours to delete — the branch refuses it via
+        // entry.file_type() and the victim it points at must survive.
+        #[cfg(unix)]
+        {
+            let sentinel_dir = TempDir::new().unwrap();
+            let sentinel = sentinel_dir.path().join("sentinel.txt");
+            std::fs::write(&sentinel, b"do not delete").unwrap();
+
+            let link = dir.path().join("rustkmer_merge_999_999_0.chunk");
+            std::os::unix::fs::symlink(&sentinel, &link).unwrap();
+            // Age the symlink past the `now - 0` cutoff so the refusal is
+            // proven at the file_type() gate, not by TTL freshness (std
+            // cannot set a symlink's own mtime without following it, so age
+            // it by wall clock across a timer tick).
+            std::thread::sleep(Duration::from_millis(20));
+
+            sweep_stale_merge_dirs(dir.path(), Duration::ZERO);
+
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "a symlink carrying the merge chunk prefix must be refused, \
+                 not deleted"
+            );
+            assert!(
+                sentinel.exists(),
+                "the sweep must not follow the symlink to delete its target"
+            );
+            assert_eq!(
+                std::fs::read(&sentinel).unwrap(),
+                b"do not delete",
+                "the victim's contents must be untouched"
+            );
+        }
     }
 }
