@@ -1419,4 +1419,115 @@ mod tests {
             );
         }
     }
+
+    /// CR-01 (plan 03-12): the batch reader must carry the partial-record
+    /// tail across ~4 MB batches. 250,000 whole records = 5,000,000 bytes,
+    /// so the first batch reads 489 x 8192 = 4,005,888 bytes (% 20 = 8) and
+    /// MUST retain the 8-byte tail for the next call instead of clearing it.
+    /// Pre-fix: `data.clear()` drops the tail while the BufReader has already
+    /// advanced past it, every later batch decodes misaligned, and records
+    /// are lost — this test is RED against that reader.
+    #[test]
+    fn batch_reader_carries_partial_tail_across_batches() {
+        fn write_shard(path: &Path, pairs: &[(u128, u32)]) {
+            let mut writer = std::io::BufWriter::new(File::create(path).unwrap());
+            for &(kmer, count) in pairs {
+                KmerEntry::new(kmer, count).write_to(&mut writer).unwrap();
+            }
+            writer.flush().unwrap();
+        }
+
+        fn read_all(path: &Path) -> Vec<(u128, u32)> {
+            let mut file_state = (
+                std::io::BufReader::new(File::open(path).unwrap()),
+                Vec::new(),
+                Vec::new(),
+            );
+            let mut out = Vec::new();
+            loop {
+                let entries =
+                    ExternalSortMerger::read_batch_from_file_sync(&mut file_state).unwrap();
+                if entries.is_empty() {
+                    break;
+                }
+                out.extend(entries.iter().map(|e| (e.kmer, e.count)));
+            }
+            out
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // Multi-batch case: 5,000,000 bytes > BATCH_BYTES (4,000,000).
+        let n = 250_000usize;
+        let pairs: Vec<(u128, u32)> = (0..n)
+            .map(|i| ((i as u128) * 7 + 3, (i % 1000 + 1) as u32))
+            .collect();
+        let big = dir.path().join("multi_batch.shard");
+        write_shard(&big, &pairs);
+        assert_eq!(std::fs::metadata(&big).unwrap().len(), 5_000_000);
+        let got = read_all(&big);
+        assert_eq!(
+            got.len(),
+            n,
+            "every input record must survive the batch boundaries (CR-01 tail loss)"
+        );
+        if let Some(pos) = got.iter().zip(pairs.iter()).position(|(a, b)| a != b) {
+            panic!(
+                "record {} misaligned across a batch boundary: got {:?}, expected {:?}",
+                pos, got[pos], pairs[pos]
+            );
+        }
+
+        // Single-batch control: the fix must not break the trivial case.
+        let small_pairs = vec![(11u128, 1u32), (22, 2), (33, 3)];
+        let small = dir.path().join("single_batch.shard");
+        write_shard(&small, &small_pairs);
+        assert_eq!(read_all(&small), small_pairs);
+    }
+
+    /// CR-01 fail-closed half (plan 03-12): a shard that ends mid-record at
+    /// EOF must be a loud Err naming the truncation, never a silent short
+    /// read. 2 whole records + a 7-byte tail = 47 bytes. Pre-fix the reader
+    /// returns Ok(2 entries) then Ok(empty) — the tail vanishes silently;
+    /// post-fix the non-empty tail at EOF is rejected. The 47-byte shard fits
+    /// in one batch, so the Err may fire on the FIRST call (it already sees
+    /// EOF) or on a later one; both shapes are fail-closed.
+    #[test]
+    fn batch_reader_rejects_shard_truncated_at_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("truncated.shard");
+        {
+            let mut writer = std::io::BufWriter::new(File::create(&path).unwrap());
+            KmerEntry::new(11, 1).write_to(&mut writer).unwrap();
+            KmerEntry::new(22, 2).write_to(&mut writer).unwrap();
+            writer.write_all(&[0xABu8; 7]).unwrap();
+            writer.flush().unwrap();
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 47);
+
+        let mut file_state = (
+            std::io::BufReader::new(File::open(&path).unwrap()),
+            Vec::new(),
+            Vec::new(),
+        );
+        let err = match ExternalSortMerger::read_batch_from_file_sync(&mut file_state) {
+            Err(e) => e,
+            Ok(entries) => {
+                // EOF landed in a later batch: the whole-record prefix must
+                // still decode, and the NEXT call must reject the tail.
+                assert_eq!(entries.len(), 2, "the two whole records must decode");
+                assert_eq!((entries[0].kmer, entries[0].count), (11, 1));
+                assert_eq!((entries[1].kmer, entries[1].count), (22, 2));
+                ExternalSortMerger::read_batch_from_file_sync(&mut file_state).expect_err(
+                    "a non-empty partial tail at EOF must be a loud Err, not Ok(empty)",
+                )
+            }
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("mid-record"),
+            "the error must name the mid-record truncation: {}",
+            msg
+        );
+    }
 }

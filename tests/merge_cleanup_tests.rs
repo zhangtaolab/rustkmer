@@ -537,3 +537,148 @@ fn successful_prefix_merge_releases_its_shards() {
         leftover
     );
 }
+
+/// CR-01 conservation gate (plan 03-12): forces the per-bucket STREAMING
+/// route on a >4 MB single-bucket shard and differentials against BOTH the
+/// input counts and the memory route on identical inputs.
+///
+/// The existing `prefix_cache_merge_conserves_the_total_kmer_count` uses
+/// auto+64MB, which selects the per-bucket HASHMAP (a 6 MB shard is under the
+/// 64 MB auto threshold) and cannot see CR-01. Here `use_prefix_cache: true`
+/// selects the PrefixCache route (`resolve_merge_route` returns it BEFORE the
+/// merge_mode route check, format.rs) and `merge_mode: "streaming"` forces
+/// `merge_single_prefix_streaming` — the route whose batch reader dropped the
+/// partial-record tail at every ~4 MB boundary, silently losing k-mers while
+/// exiting 0.
+#[test]
+fn prefix_cache_streaming_conserves_multi_batch_shard() {
+    let parent = TempDir::new().unwrap();
+
+    // 300,000 DISTINCT k=21 k-mers pinned to ONE bucket: encode_test_kmer(i,17)
+    // fills bits 0..33; <<8 places that varying 17-base prefix above a fixed
+    // low byte 0x55 (bases C,C,C,C LSB-first). get_prefix_4mer is kmer & 0xFF,
+    // so every key lands in bucket 85 ("CCCC"); 4^17 >> 300,000 guarantees
+    // distinctness. canonical=false keeps bucketing the plain mask so no
+    // canonicalization moves keys between buckets.
+    let big_pairs: Vec<(u128, u32)> = (0..300_000u64)
+        .map(|i| {
+            let kmer = (common::encode_test_kmer(i, 17) << 8) | 0x55;
+            (kmer, (i % 1000 + 1) as u32)
+        })
+        .collect();
+    // Second small input in OTHER buckets (low bytes 0xAA..0xB0 -> buckets
+    // 170..176) so concatenation across buckets is exercised. Disjoint from
+    // the big set by construction (different low byte); asserted below.
+    let small_pairs: Vec<(u128, u32)> = (0..200u64)
+        .map(|i| {
+            let kmer = (common::encode_test_kmer(i, 17) << 8) | (0xAAu128 + (i % 7) as u128);
+            (kmer, (i % 1000 + 1) as u32)
+        })
+        .collect();
+
+    let big_set: std::collections::HashSet<u128> = big_pairs.iter().map(|&(k, _)| k).collect();
+    assert_eq!(
+        big_set.len(),
+        300_000,
+        "big input must hold 300,000 distinct k-mers"
+    );
+    let small_set: std::collections::HashSet<u128> = small_pairs.iter().map(|&(k, _)| k).collect();
+    assert_eq!(small_set.len(), 200, "small input must hold 200 distinct k-mers");
+    assert!(
+        big_set.is_disjoint(&small_set),
+        "inputs must be disjoint so counts are conserved, not summed"
+    );
+    for &(k, _) in &big_pairs {
+        assert_eq!((k & 0xFF) as usize, 85, "big input must pin to bucket 85");
+    }
+
+    let db_big = create_database_from_kmers(big_pairs.clone(), K, false, true).unwrap();
+    let db_small = create_database_from_kmers(small_pairs.clone(), K, false, true).unwrap();
+    let path_big = parent.path().join("streaming_big.rkdb");
+    let path_small = parent.path().join("streaming_small.rkdb");
+    db_big.write_to_file(&path_big).unwrap();
+    db_small.write_to_file(&path_small).unwrap();
+    // One input file -> one 6,000,000-byte bucket-85 shard (> 4 MB -> multi-batch).
+    assert_eq!(
+        std::fs::metadata(&path_big).unwrap().len(),
+        42 + 300_000 * 20,
+        "the big input must produce a >4 MB single-bucket shard"
+    );
+
+    // The expected total comes from the PRODUCTION estimator, not a literal.
+    let expected_total = RKDatabase::estimate_total_kmers(&path_big).unwrap()
+        + RKDatabase::estimate_total_kmers(&path_small).unwrap();
+
+    let mut input_map: std::collections::HashMap<u128, u32> = std::collections::HashMap::new();
+    for (k, c) in big_pairs.iter().chain(small_pairs.iter()) {
+        *input_map.entry(*k).or_insert(0) += c;
+    }
+
+    let config = MergeConfig {
+        temp_dir: parent.path().to_path_buf(),
+        merge_mode: "streaming".to_string(),
+        use_prefix_cache: true,
+        keep_intermediate: false,
+        max_memory_usage: 64 * 1024 * 1024,
+        ..Default::default()
+    };
+    let out_streaming = parent.path().join("merged_streaming.rkdb");
+    RKDatabase::merge_databases_to_path(
+        &[path_big.clone(), path_small.clone()],
+        &config,
+        &out_streaming,
+    )
+    .expect("streaming prefix-cache merge over valid whole-record shards must succeed");
+    let merged = RKDatabase::from_file_path(&out_streaming).unwrap();
+
+    // (i) header total equals the production estimator summed over the inputs.
+    assert_eq!(
+        merged.header.total_kmers, expected_total,
+        "streaming merge must conserve the total k-mer count (CR-01 batch-tail loss)"
+    );
+    assert_eq!(merged.header.total_kmers, 300_000 + 200);
+
+    // (ii) exact multiset conservation: every input k-mer present with its
+    // count, no foreign k-mer.
+    let streaming_map: std::collections::HashMap<u128, u32> =
+        merged.all_kmers().unwrap().into_iter().collect();
+    let missing = input_map
+        .keys()
+        .filter(|k| !streaming_map.contains_key(k))
+        .count();
+    let foreign = streaming_map
+        .keys()
+        .filter(|k| !input_map.contains_key(k))
+        .count();
+    assert_eq!(
+        (missing, foreign),
+        (0, 0),
+        "CR-01: {} input k-mers missing, {} foreign k-mers in the streaming output",
+        missing,
+        foreign
+    );
+    assert_eq!(
+        streaming_map, input_map,
+        "every (kmer, count) must match the input exactly"
+    );
+
+    // (iii) DIFFERENTIAL: the memory route (per-bucket hashmap) on the
+    // identical inputs must produce the same (kmer, count) map.
+    let mem_config = MergeConfig {
+        merge_mode: "memory".to_string(),
+        ..config.clone()
+    };
+    let out_memory = parent.path().join("merged_memory.rkdb");
+    RKDatabase::merge_databases_to_path(&[path_big, path_small], &mem_config, &out_memory)
+        .expect("memory prefix-cache merge over the identical inputs must succeed");
+    let memory_map: std::collections::HashMap<u128, u32> = RKDatabase::from_file_path(&out_memory)
+        .unwrap()
+        .all_kmers()
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(
+        streaming_map, memory_map,
+        "streaming and memory routes must agree on identical inputs"
+    );
+}
