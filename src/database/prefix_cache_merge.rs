@@ -1563,4 +1563,39 @@ mod tests {
             msg
         );
     }
+
+    /// IN-05 (plan 03-12): the per-bucket streaming count folds must
+    /// saturate at u32::MAX exactly like the in-memory route
+    /// (format.rs:1518) and the streaming iterator (streaming_merge.rs:509).
+    /// Two records for the SAME kmer with counts u32::MAX and 1 sum past the
+    /// u32 ceiling: pre-fix `current_count += ...` panics in this debug test
+    /// build (and would silently wrap in release), diverging from the other
+    /// routes; post-fix `saturating_add` yields ONE record (kmer, u32::MAX).
+    #[test]
+    fn streaming_per_bucket_count_saturates_like_the_other_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard = dir.path().join("saturating.shard");
+        let kmer = 0x1234_5678_9ABC_DEF0u128;
+        {
+            let mut writer = std::io::BufWriter::new(File::create(&shard).unwrap());
+            KmerEntry::new(kmer, u32::MAX).write_to(&mut writer).unwrap();
+            KmerEntry::new(kmer, 1).write_to(&mut writer).unwrap();
+            writer.flush().unwrap();
+        }
+        assert_eq!(std::fs::metadata(&shard).unwrap().len(), 40);
+
+        let out = dir.path().join("saturating.out");
+        let emitted =
+            ExternalSortMerger::merge_single_prefix_streaming(vec![(shard, 40)], &out).unwrap();
+        assert_eq!(emitted, 1, "the duplicate kmer must collapse to ONE record");
+
+        let entries = ExternalSortMerger::read_entries_from_file_sync(&out).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kmer, kmer);
+        assert_eq!(
+            entries[0].count,
+            u32::MAX,
+            "counts must saturate at u32::MAX like format.rs:1518 / streaming_merge.rs:509"
+        );
+    }
 }
