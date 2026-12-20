@@ -224,3 +224,16 @@ mixed-canonical / post-Drop / atomic-writer tests each have a failing-capable RE
 derives budget with the old 24 B/k-mer constant (behaviourally safe; recommend syncing to 96 B model).
 
 **Approval:** validated 2026-12-20 — **PARTIAL** (MERGE-04 Python manual-only; 6 requirements fully verified; BLOCKER-1 resolved)
+
+## Validation Audit 2026-12-20
+
+| Metric | Count |
+|---|---|
+| requirements_covered | 6 |
+| requirements_partial | 1 |
+| tasks_green | 32 |
+| tasks_manual_only | 2 |
+| blockers_resolved | 1 |
+| new_tests | 0 |
+| full_suite_passed | 598 |
+| full_suite_failed | 0 |
