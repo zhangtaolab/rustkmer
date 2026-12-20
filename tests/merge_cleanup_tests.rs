@@ -37,13 +37,14 @@
 
 mod common;
 
-use common::create_test_database;
+use common::{create_database_from_kmers, create_test_database, generate_kmer_sequence};
 use rustkmer::database::format::RKDatabase;
 use rustkmer::database::merge_config::MergeConfig;
 use rustkmer::database::temp_lifecycle::{
     create_merge_temp_subdir, sweep_stale_merge_dirs, DEFAULT_MERGE_TEMP_TTL, MERGE_TEMP_PREFIX,
 };
 use rustkmer::database::ExternalSortMerger;
+use rustkmer::kmer::canonical::canonical_kmer_u128;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -337,5 +338,202 @@ fn merge_databases_sweeps_stale_orphans() {
         !orphan.exists(),
         "merge_databases must sweep stale merge temp dirs on entry ({} left behind)",
         orphan.display()
+    );
+}
+
+/// Recursively collect `*.tmp` files under `root` — the shard-leftover probe
+/// for the public-entry-point release test below.
+fn walk_tmp_shards(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            if is_dir {
+                stack.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("tmp") {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// END-TO-END count conservation across a real prefix-cache merge (plan 03-11,
+/// the non-tautological version of "possible duplicates or loss").
+///
+/// **DISJOINT inputs are REQUIRED here.** This test compares the INPUT total
+/// against the OUTPUT total, so any k-mer present in both inputs would be
+/// collapsed by the per-bucket `HashMap<u128, u32>` and the sum would
+/// legitimately shrink — a false "loss". Task 1's in-band check in
+/// `concatenate_final_output` (`merged_records_recorded` and
+/// `non_empty_buckets_recorded` vs `buckets_seen`) is the one that holds for
+/// OVERLAPPING inputs, because it compares the bucket phase against the
+/// concatenation rather than input against output. Do not extend this test to
+/// overlapping inputs and read the resulting mismatch as a bug.
+///
+/// **What this does NOT cover:** it is a NECESSARY, not SUFFICIENT, condition.
+/// A lost bucket, a truncated copy, or a swallowed error all make the numbers
+/// disagree, so this is a genuine end-to-end witness — but it cannot localize
+/// the fault, which is exactly why Task 1's in-band check exists alongside it.
+#[test]
+fn prefix_cache_merge_conserves_the_total_kmer_count() {
+    let parent = TempDir::new().unwrap();
+
+    // Two DISJOINT k-mer sets at k=21, canonical. Widely separated index ranges
+    // of the base-4 test encoder place the sets in different regions of k-mer
+    // space; disjointness is ASSERTED below, not assumed.
+    let keys_a: Vec<u128> = generate_kmer_sequence(0, 200, K);
+    let keys_b: Vec<u128> = generate_kmer_sequence(1_000_000, 200, K);
+
+    // Prove disjointness at the CANONICAL key level — the level the merge
+    // actually deduplicates on — so canonicalization cannot silently collapse
+    // a k-mer from one input into the other.
+    let canon = |k: u128| canonical_kmer_u128(k, K as usize).unwrap();
+    let set_a: std::collections::HashSet<u128> = keys_a.iter().map(|&k| canon(k)).collect();
+    let set_b: std::collections::HashSet<u128> = keys_b.iter().map(|&k| canon(k)).collect();
+    assert!(
+        set_a.is_disjoint(&set_b),
+        "conservation test requires DISJOINT canonical k-mer sets"
+    );
+    assert_eq!(set_a.len(), 200, "input A must hold 200 distinct k-mers");
+    assert_eq!(set_b.len(), 200, "input B must hold 200 distinct k-mers");
+
+    let pairs_a: Vec<(u128, u32)> = keys_a.iter().map(|&k| (k, 1)).collect();
+    let pairs_b: Vec<(u128, u32)> = keys_b.iter().map(|&k| (k, 1)).collect();
+    let db_a = create_database_from_kmers(pairs_a, K, true, true).unwrap();
+    let db_b = create_database_from_kmers(pairs_b, K, true, true).unwrap();
+    let path_a = parent.path().join("disjoint_a.rkdb");
+    let path_b = parent.path().join("disjoint_b.rkdb");
+    db_a.write_to_file(&path_a).unwrap();
+    db_b.write_to_file(&path_b).unwrap();
+
+    // The expected total comes from the PRODUCTION estimator, not a literal.
+    let est_a = RKDatabase::estimate_total_kmers(&path_a).unwrap();
+    let est_b = RKDatabase::estimate_total_kmers(&path_b).unwrap();
+
+    let config = MergeConfig {
+        temp_dir: parent.path().to_path_buf(),
+        merge_mode: "auto".to_string(),
+        use_prefix_cache: true,
+        keep_intermediate: false,
+        max_memory_usage: 64 * 1024 * 1024,
+        ..Default::default()
+    };
+    let merged = RKDatabase::merge_databases(&[path_a, path_b], &config)
+        .expect("prefix-cache merge over disjoint inputs must succeed");
+
+    assert_eq!(
+        merged.header.total_kmers,
+        est_a + est_b,
+        "a prefix-cache merge over DISJOINT inputs must conserve the total k-mer count"
+    );
+}
+
+/// The sweep's NEW loose-chunk file branch (plan 03-11, MERGE-03's other half):
+/// a STALE `rustkmer_sort_*.chunk` is reclaimed, a FRESH one is left alone, and
+/// a SYMLINK of the same name is refused. The TTL is driven through the
+/// parameter so SELECTION and REFUSAL are proven independently of the clock.
+/// Uses the file's EXISTING `backdate()` helper — no new time-manipulation
+/// dependency.
+#[test]
+fn sweep_reclaims_stale_loose_chunk_files() {
+    let dir = TempDir::new().unwrap();
+    let pid = std::process::id();
+    let micros = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
+    // The exact shape TempFileManager::create_temp_file writes:
+    // rustkmer_<operation>_<pid>_<micros>_<id>.chunk with operation = "sort".
+    let chunk = dir.path().join(format!("rustkmer_sort_{}_{}_0.chunk", pid, micros));
+
+    // 1. STALE + zero TTL => reclaimed.
+    std::fs::write(&chunk, b"stale chunk bytes").unwrap();
+    backdate(&chunk, DEFAULT_MERGE_TEMP_TTL + Duration::from_secs(60));
+    sweep_stale_merge_dirs(dir.path(), Duration::from_secs(0));
+    assert!(!chunk.exists(), "a stale loose chunk must be reclaimed");
+
+    // 2. FRESH + one-year TTL => survives. A sweep that deleted live chunks
+    //    would corrupt a merge running RIGHT NOW (T-03-46).
+    std::fs::write(&chunk, b"fresh chunk bytes").unwrap();
+    sweep_stale_merge_dirs(dir.path(), Duration::from_secs(60 * 60 * 24 * 365));
+    assert!(
+        chunk.exists(),
+        "a fresh loose chunk must survive a one-year TTL"
+    );
+
+    // 3. SYMLINK carrying the chunk prefix => refused, target untouched
+    //    (T-03-07's refusal extended to the file branch).
+    #[cfg(unix)]
+    {
+        let sentinel_dir = TempDir::new().unwrap();
+        let sentinel = sentinel_dir.path().join("sentinel.txt");
+        std::fs::write(&sentinel, b"do not delete").unwrap();
+
+        let link = dir
+            .path()
+            .join(format!("rustkmer_sort_{}_{}_1.chunk", pid, micros));
+        std::os::unix::fs::symlink(&sentinel, &link).unwrap();
+        // Make the symlink definitively older than the sweep's `now - 0` cutoff
+        // so it reaches the file_type() gate (a fresh symlink could be skipped
+        // by the TTL instead, which would not prove the refusal). std cannot
+        // set a symlink's own mtime without following it, so age it by wall
+        // clock across a timer tick.
+        std::thread::sleep(Duration::from_millis(20));
+
+        sweep_stale_merge_dirs(dir.path(), Duration::from_secs(0));
+        assert!(
+            link.exists(),
+            "a symlink carrying the chunk prefix must be refused, not deleted"
+        );
+        assert!(
+            sentinel.exists(),
+            "the sweep must not follow the symlink to delete its target"
+        );
+    }
+}
+
+/// The D-06 peak-disk optimization through the PUBLIC entry point (plan 03-11):
+/// after a SUCCESSFUL prefix-cache merge with `keep_intermediate: false`, no
+/// `*.tmp` shard survives. The FAILED-bucket half — shards preserved and an
+/// `Err` returned — lives next to the private decision it tests, in
+/// `prefix_cache_merge.rs`'s unit module (`failed_bucket_aborts_the_merge_with_err`);
+/// an integration binary cannot reach `merge_prefix_buckets`, so it is NOT
+/// duplicated here with a weaker assertion.
+#[test]
+fn successful_prefix_merge_releases_its_shards() {
+    let parent = TempDir::new().unwrap();
+    let inputs = write_merge_inputs(parent.path());
+
+    let config = MergeConfig {
+        temp_dir: parent.path().to_path_buf(),
+        merge_mode: "auto".to_string(),
+        use_prefix_cache: true,
+        keep_intermediate: false,
+        max_memory_usage: 64 * 1024 * 1024,
+        ..Default::default()
+    };
+    let merged = RKDatabase::merge_databases(&inputs, &config)
+        .expect("successful prefix-cache merge");
+    assert!(merged.header.total_kmers > 0, "the merge must produce k-mers");
+
+    // The merger and its RAII subdir are dropped inside merge_databases, so the
+    // subdir must be gone — and a fortiori no *.tmp shard anywhere under the
+    // shared temp_dir.
+    assert!(
+        merge_subdirs(parent.path()).is_empty(),
+        "no merge temp subdir may survive a successful merge"
+    );
+    let leftover = walk_tmp_shards(parent.path());
+    assert!(
+        leftover.is_empty(),
+        "no *.tmp shard may survive a successful prefix-cache merge: {:?}",
+        leftover
     );
 }
