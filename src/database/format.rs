@@ -1368,7 +1368,6 @@ impl RKDatabase {
         output_path: &std::path::Path,
     ) -> crate::error::ProcessingResult<MergeSummary> {
         use crate::database::streaming_merge::ExternalMerger;
-        use std::io::{BufWriter, Seek, SeekFrom, Write};
         use std::time::Instant;
 
         if config.verbose {
@@ -1426,39 +1425,8 @@ impl RKDatabase {
 
         // T-03-40: File::create truncates any stale file at the destination,
         // so a partial output can never be mistaken for a previous merge's.
-        let file = std::fs::File::create(output_path)
-            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
-        let mut writer = BufWriter::new(file);
-        placeholder.write_to(&mut writer)?;
-
-        // THE fix: one entry at a time, straight to the writer. No Vec, no
-        // from_kmer_pairs, no second collection. Any Err propagates
-        // immediately (T-03-40): a truncated file is never reported as a
-        // successful merge.
-        let mut merged_records: u64 = 0;
-        for result in merge_iter {
-            let (kmer, count) = result?;
-            KmerEntry::new(kmer, count).write_to(&mut writer)?;
-            merged_records += 1;
-        }
-
-        writer.flush()?;
-        drop(writer);
-
-        // Seek back and rewrite the header with the real counts. Everything
-        // else stays identical to the placeholder (`file_size` still 0).
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(output_path)
-            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
-        file.seek(SeekFrom::Start(0))?;
-        let final_header = DatabaseHeader {
-            total_kmers: merged_records,
-            unique_kmers: merged_records,
-            ..placeholder
-        };
-        final_header.write_to(&mut file)?;
-        file.sync_all()?;
+        let merged_records =
+            Self::write_streaming_output_atomic(output_path, placeholder, merge_iter)?;
 
         if config.verbose {
             let stats = merger.stats();
@@ -1479,6 +1447,49 @@ impl RKDatabase {
             canonical,
             sorted: true,
         })
+    }
+
+    /// RED CONTROL (plan 03-15 Task 2, temporary): replicates the OLD inline
+    /// write sequence — `File::create(output_path)` truncation, placeholder
+    /// header, record loop, seek-back final header, `sync_all` — so the
+    /// atomic-writer unit tests can observe the pre-fix destination
+    /// destruction. The GREEN step replaces this body with temp+rename.
+    fn write_streaming_output_atomic(
+        output_path: &std::path::Path,
+        placeholder: DatabaseHeader,
+        records: impl Iterator<Item = crate::error::ProcessingResult<(u128, u32)>>,
+    ) -> crate::error::ProcessingResult<u64> {
+        use std::io::{BufWriter, Seek, SeekFrom, Write};
+
+        let file = std::fs::File::create(output_path)
+            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
+        let mut writer = BufWriter::new(file);
+        placeholder.write_to(&mut writer)?;
+
+        let mut n: u64 = 0;
+        for r in records {
+            let (kmer, count) = r?;
+            KmerEntry::new(kmer, count).write_to(&mut writer)?;
+            n += 1;
+        }
+
+        writer.flush()?;
+        drop(writer);
+
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(output_path)
+            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
+        file.seek(SeekFrom::Start(0))?;
+        let final_header = DatabaseHeader {
+            total_kmers: n,
+            unique_kmers: n,
+            ..placeholder
+        };
+        final_header.write_to(&mut file)?;
+        file.sync_all()?;
+
+        Ok(n)
     }
 
     fn merge_databases_inmemory(
@@ -2186,6 +2197,144 @@ mod tests {
             let (kmer_size, canonical) = result.unwrap();
             assert_eq!(kmer_size, 31);
             assert!(canonical);
+        }
+    }
+
+    /// WR-02 (plan 03-15): the streaming output writer must be ATOMIC — a
+    /// temp file in the destination's directory, renamed into place only
+    /// after the final header is written and synced — so a mid-merge failure
+    /// leaves the destination untouched. The helper is private, so these
+    /// tests live in-file.
+    mod atomic_writer {
+        use super::*;
+        use crate::error::ProcessingError;
+
+        /// Field-for-field the streaming route's placeholder convention.
+        fn placeholder(kmer_size: u8, canonical: bool) -> DatabaseHeader {
+            DatabaseHeader {
+                magic: *DATABASE_MAGIC,
+                version: DATABASE_VERSION,
+                kmer_size,
+                total_kmers: 0,
+                canonical,
+                sorted: true,
+                data_offset: 42,
+                index_offset: 0,
+                unique_kmers: 0,
+                file_size: 0,
+            }
+        }
+
+        /// Leftover atomic-writer temp files in `dir` — must always be empty
+        /// after the helper returns, on success AND on failure.
+        fn leftover_temps(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+            let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with(".rustkmer-merge-out-"))
+                        .unwrap_or(false)
+                })
+                .collect();
+            found.sort();
+            found
+        }
+
+        #[test]
+        fn atomic_writer_preserves_destination_on_mid_merge_error() {
+            let dir = tempdir().unwrap();
+            let out = dir.path().join("out.rkdb");
+            let sentinel = b"PRE-EXISTING-OUTPUT-BYTES-03-15\n";
+            std::fs::write(&out, sentinel).unwrap();
+
+            let records = vec![
+                Ok((1u128, 1u32)),
+                Ok((2u128, 1u32)),
+                Err(ProcessingError::io_error("injected mid-merge failure")),
+            ];
+            let result = RKDatabase::write_streaming_output_atomic(
+                &out,
+                placeholder(21, true),
+                records.into_iter(),
+            );
+
+            assert!(result.is_err(), "the injected mid-merge error must propagate");
+            assert_eq!(
+                std::fs::read(&out).unwrap(),
+                sentinel,
+                "WR-02: a mid-merge failure must preserve the destination's bytes"
+            );
+            assert!(
+                leftover_temps(dir.path()).is_empty(),
+                "no temp output may remain after failure: {:?}",
+                leftover_temps(dir.path())
+            );
+        }
+
+        #[test]
+        fn atomic_writer_creates_no_destination_on_error_when_absent() {
+            let dir = tempdir().unwrap();
+            let out = dir.path().join("absent.rkdb");
+
+            let records = vec![
+                Ok((1u128, 1u32)),
+                Err(ProcessingError::io_error("injected mid-merge failure")),
+            ];
+            let result = RKDatabase::write_streaming_output_atomic(
+                &out,
+                placeholder(21, false),
+                records.into_iter(),
+            );
+
+            assert!(result.is_err(), "the injected error must propagate");
+            assert!(
+                !out.exists(),
+                "WR-02: an absent destination must stay absent on failure"
+            );
+            assert!(
+                leftover_temps(dir.path()).is_empty(),
+                "no temp output may remain after failure: {:?}",
+                leftover_temps(dir.path())
+            );
+        }
+
+        #[test]
+        fn atomic_writer_success_is_readable_and_exact() {
+            let dir = tempdir().unwrap();
+            let out = dir.path().join("ok.rkdb");
+            // Sorted pairs, as the real merge iterator yields them.
+            let pairs: Vec<(u128, u32)> = vec![(1, 2), (7, 3), (42, 5)];
+
+            let n = RKDatabase::write_streaming_output_atomic(
+                &out,
+                placeholder(21, true),
+                pairs.clone().into_iter().map(Ok),
+            )
+            .expect("a clean iterator must succeed");
+            assert_eq!(n, pairs.len() as u64);
+
+            let db = RKDatabase::from_file_path(&out).expect("output must read back");
+            assert_eq!(db.header().total_kmers, pairs.len() as u64);
+            assert_eq!(db.header().unique_kmers, pairs.len() as u64);
+            assert_eq!(db.all_kmers().unwrap(), pairs);
+
+            // Byte-identical to the in-RAM writer's output (header
+            // field-for-field, file_size=0 placeholder convention included).
+            let reference = dir.path().join("reference.rkdb");
+            RKDatabase::from_kmer_pairs(pairs.clone(), 21, true, true)
+                .unwrap()
+                .to_file_path(&reference)
+                .unwrap();
+            assert_eq!(
+                std::fs::read(&out).unwrap(),
+                std::fs::read(&reference).unwrap(),
+                "streaming output must be byte-identical to from_kmer_pairs output"
+            );
+            assert!(leftover_temps(dir.path()).is_empty());
         }
     }
 
