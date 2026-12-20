@@ -732,18 +732,46 @@ impl RKDatabase {
         databases: &[&RKDatabase],
         verbose: bool,
     ) -> crate::error::ProcessingResult<(usize, bool)> {
-        if databases.is_empty() {
+        // WR-01 (plan 03-15): the rule set and EVERY message string live in
+        // `validate_headers_strict`, shared with the streaming route, so
+        // cross-route rejection text is equal by construction. The header
+        // clone is cheap (a handful of scalar fields per input) and keeps
+        // this public signature unchanged.
+        let headers: Vec<DatabaseHeader> =
+            databases.iter().map(|db| db.header().clone()).collect();
+        Self::validate_headers_strict(&headers, verbose)
+    }
+
+    /// The ONE strict cross-input compatibility validator, over 42-byte
+    /// headers rather than materialized databases (WR-01, plan 03-15).
+    ///
+    /// Both the memory route (via [`Self::validate_compatibility_verbose`])
+    /// and the streaming route call this, so the rejection text — base
+    /// message, verbose appendix, hints, log lines — has a single source.
+    /// `db.kmer_size()` is `header.kmer_size as usize` and `db.is_canonical()`
+    /// is `header.canonical`, so header-derived formatting is byte-identical
+    /// to the database-derived formatting this body used to carry.
+    ///
+    /// Strict policy: every input must share the reference's k-mer size AND
+    /// canonical mode. The prefix-cache route's DELIBERATE mixed-canonical
+    /// allowance lives in [`Self::validate_header_compatibility`] and is
+    /// unaffected by this validator.
+    fn validate_headers_strict(
+        headers: &[DatabaseHeader],
+        verbose: bool,
+    ) -> crate::error::ProcessingResult<(usize, bool)> {
+        if headers.is_empty() {
             return Err(crate::error::ProcessingError::new(
                 "At least one database is required for validation",
             ));
         }
 
-        let first_db = &databases[0];
-        let kmer_size = first_db.kmer_size();
-        let canonical = first_db.is_canonical();
+        let first_header = &headers[0];
+        let kmer_size = first_header.kmer_size as usize;
+        let canonical = first_header.canonical;
 
         if verbose {
-            log::info!("Validating compatibility for {} databases", databases.len());
+            log::info!("Validating compatibility for {} databases", headers.len());
             log::info!(
                 "  Reference database: k-mer size={}, canonical={}",
                 kmer_size,
@@ -752,12 +780,12 @@ impl RKDatabase {
         }
 
         // Validate all databases have the same k-mer size and canonical mode
-        for (i, db) in databases.iter().enumerate().skip(1) {
-            if db.kmer_size() != kmer_size {
+        for (i, h) in headers.iter().enumerate().skip(1) {
+            if h.kmer_size as usize != kmer_size {
                 let mut msg = format!(
                     "Database {} has k-mer size {}, expected {}",
                     i + 1,
-                    db.kmer_size(),
+                    h.kmer_size as usize,
                     kmer_size
                 );
 
@@ -766,25 +794,25 @@ impl RKDatabase {
                         "\n  Database 1: k-mer size={}, canonical={}, k-mers={}",
                         kmer_size,
                         canonical,
-                        first_db.header().total_kmers
+                        first_header.total_kmers
                     ));
                     msg.push_str(&format!(
                         "\n  Database {}: k-mer size={}, canonical={}, k-mers={}",
                         i + 1,
-                        db.kmer_size(),
-                        db.is_canonical(),
-                        db.header().total_kmers
+                        h.kmer_size as usize,
+                        h.canonical,
+                        h.total_kmers
                     ));
                     msg.push_str("\n  Hint: All databases must have the same k-mer size to merge");
                 }
 
                 return Err(crate::error::ProcessingError::new(msg));
             }
-            if db.is_canonical() != canonical {
+            if h.canonical != canonical {
                 let mut msg = format!(
                     "Database {} has canonical mode {}, expected {}",
                     i + 1,
-                    db.is_canonical(),
+                    h.canonical,
                     canonical
                 );
 
@@ -793,14 +821,14 @@ impl RKDatabase {
                         "\n  Database 1: k-mer size={}, canonical={}, k-mers={}",
                         kmer_size,
                         canonical,
-                        first_db.header().total_kmers
+                        first_header.total_kmers
                     ));
                     msg.push_str(&format!(
                         "\n  Database {}: k-mer size={}, canonical={}, k-mers={}",
                         i + 1,
-                        db.kmer_size(),
-                        db.is_canonical(),
-                        db.header().total_kmers
+                        h.kmer_size as usize,
+                        h.canonical,
+                        h.total_kmers
                     ));
                     msg.push_str(
                         "\n  Hint: All databases must have the same canonical mode to merge",
@@ -818,8 +846,8 @@ impl RKDatabase {
                 log::info!(
                     "  Database {}: compatible (k-mer size={}, canonical={})",
                     i + 1,
-                    db.kmer_size(),
-                    db.is_canonical()
+                    h.kmer_size as usize,
+                    h.canonical
                 );
             }
         }
@@ -1350,12 +1378,21 @@ impl RKDatabase {
         let start_time = Instant::now();
 
         // G2a / threat T-03-31: this is the OVER-BUDGET path — the one chosen
-        // precisely because the inputs do not fit — so it reads `kmer_size`
-        // and `canonical` out of the 42-byte header, never a materialized
-        // input database.
-        let header = Self::read_header_of(&input_paths[0])?;
-        let kmer_size = header.kmer_size;
-        let canonical = header.canonical;
+        // precisely because the inputs do not fit — so admission reads only
+        // 42-byte headers, never a materialized input database.
+        //
+        // WR-01 (plan 03-15): EVERY input's header is read and checked with
+        // the SAME strict validator the memory route uses, BEFORE any merge
+        // work (`ExternalMerger::new` / `sort_database`). The pre-fix body
+        // read only `input_paths[0]`'s header and silently merged incompatible
+        // k sizes / canonical modes. Boundedness is preserved: 42 bytes × N
+        // inputs. Empty inputs are already guarded by `merge_prologue`.
+        let mut headers = Vec::with_capacity(input_paths.len());
+        for path in input_paths {
+            headers.push(Self::read_header_of(path)?);
+        }
+        let (_kmer_size_val, canonical) = Self::validate_headers_strict(&headers, config.verbose)?;
+        let kmer_size = headers[0].kmer_size;
 
         let mut merger = ExternalMerger::new(config.chunk_size, config.temp_dir.clone());
 
