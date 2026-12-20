@@ -451,7 +451,9 @@ fn sweep_reclaims_stale_loose_chunk_files() {
         .as_micros();
     // The exact shape TempFileManager::create_temp_file writes:
     // rustkmer_<operation>_<pid>_<micros>_<id>.chunk with operation = "sort".
-    let chunk = dir.path().join(format!("rustkmer_sort_{}_{}_0.chunk", pid, micros));
+    let chunk = dir
+        .path()
+        .join(format!("rustkmer_sort_{}_{}_0.chunk", pid, micros));
 
     // 1. STALE + zero TTL => reclaimed.
     std::fs::write(&chunk, b"stale chunk bytes").unwrap();
@@ -519,9 +521,12 @@ fn successful_prefix_merge_releases_its_shards() {
         max_memory_usage: 64 * 1024 * 1024,
         ..Default::default()
     };
-    let merged = RKDatabase::merge_databases(&inputs, &config)
-        .expect("successful prefix-cache merge");
-    assert!(merged.header.total_kmers > 0, "the merge must produce k-mers");
+    let merged =
+        RKDatabase::merge_databases(&inputs, &config).expect("successful prefix-cache merge");
+    assert!(
+        merged.header.total_kmers > 0,
+        "the merge must produce k-mers"
+    );
 
     // The merger and its RAII subdir are dropped inside merge_databases, so the
     // subdir must be gone — and a fortiori no *.tmp shard anywhere under the
@@ -583,7 +588,11 @@ fn prefix_cache_streaming_conserves_multi_batch_shard() {
         "big input must hold 300,000 distinct k-mers"
     );
     let small_set: std::collections::HashSet<u128> = small_pairs.iter().map(|&(k, _)| k).collect();
-    assert_eq!(small_set.len(), 200, "small input must hold 200 distinct k-mers");
+    assert_eq!(
+        small_set.len(),
+        200,
+        "small input must hold 200 distinct k-mers"
+    );
     assert!(
         big_set.is_disjoint(&small_set),
         "inputs must be disjoint so counts are conserved, not summed"

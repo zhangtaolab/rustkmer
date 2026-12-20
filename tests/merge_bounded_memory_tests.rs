@@ -422,8 +422,8 @@ fn streaming_merge_peak_memory_is_bounded_by_chunk_not_dataset() -> anyhow::Resu
 /// already occurs multiple times in `format.rs`, so no source grep can see a
 /// streaming writer that populates a field `from_kmer_pairs` leaves alone.
 #[test]
-fn streaming_to_path_header_equals_the_from_kmer_pairs_header_field_for_field(
-) -> anyhow::Result<()> {
+fn streaming_to_path_header_equals_the_from_kmer_pairs_header_field_for_field() -> anyhow::Result<()>
+{
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new()?;
 
@@ -540,7 +540,8 @@ fn to_path_and_in_ram_entry_points_agree_byte_for_byte() -> anyhow::Result<()> {
         let left = std::fs::read(&via_to_path)?;
         let right = std::fs::read(&via_in_ram)?;
         assert_eq!(
-            left, right,
+            left,
+            right,
             "{}: merge_databases_to_path and merge_databases must produce byte-identical \
              .rkdb output, 42-byte header included ({} vs {} bytes)",
             label,
@@ -609,7 +610,10 @@ fn in_memory_route_still_sweeps_stale_orphans() -> anyhow::Result<()> {
 
     let output = dir.path().join("merged.rkdb");
     let summary = RKDatabase::merge_databases_to_path(&inputs, &config, &output)?;
-    assert!(output.exists(), "the in-memory merge must have written output");
+    assert!(
+        output.exists(),
+        "the in-memory merge must have written output"
+    );
     assert!(summary.total_kmers > 0);
 
     assert!(

@@ -178,8 +178,7 @@ pub fn sweep_stale_merge_dirs(temp_dir: &Path, ttl: Duration) {
         // forward-looking (no production writer today; see
         // MERGE_CHUNK_PREFIX). Same TTL gate and same symlink refusal as that
         // branch.
-        if (name_lossy.starts_with(SORT_CHUNK_PREFIX)
-            || name_lossy.starts_with(MERGE_CHUNK_PREFIX))
+        if (name_lossy.starts_with(SORT_CHUNK_PREFIX) || name_lossy.starts_with(MERGE_CHUNK_PREFIX))
             && name_lossy.ends_with(CHUNK_SUFFIX)
         {
             // `file_type()` does not follow symlinks: a planted symlink

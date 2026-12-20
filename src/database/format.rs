@@ -737,8 +737,7 @@ impl RKDatabase {
         // cross-route rejection text is equal by construction. The header
         // clone is cheap (a handful of scalar fields per input) and keeps
         // this public signature unchanged.
-        let headers: Vec<DatabaseHeader> =
-            databases.iter().map(|db| db.header().clone()).collect();
+        let headers: Vec<DatabaseHeader> = databases.iter().map(|db| db.header().clone()).collect();
         Self::validate_headers_strict(&headers, verbose)
     }
 
@@ -792,9 +791,7 @@ impl RKDatabase {
                 if verbose {
                     msg.push_str(&format!(
                         "\n  Database 1: k-mer size={}, canonical={}, k-mers={}",
-                        kmer_size,
-                        canonical,
-                        first_header.total_kmers
+                        kmer_size, canonical, first_header.total_kmers
                     ));
                     msg.push_str(&format!(
                         "\n  Database {}: k-mer size={}, canonical={}, k-mers={}",
@@ -819,9 +816,7 @@ impl RKDatabase {
                 if verbose {
                     msg.push_str(&format!(
                         "\n  Database 1: k-mer size={}, canonical={}, k-mers={}",
-                        kmer_size,
-                        canonical,
-                        first_header.total_kmers
+                        kmer_size, canonical, first_header.total_kmers
                     ));
                     msg.push_str(&format!(
                         "\n  Database {}: k-mer size={}, canonical={}, k-mers={}",
@@ -1131,8 +1126,7 @@ impl RKDatabase {
             crate::database::MergeStrategy::Streaming => {
                 Self::merge_databases_streaming_to_path(input_paths, config, output_path)
             }
-            crate::database::MergeStrategy::InMemory
-            | crate::database::MergeStrategy::Hybrid => {
+            crate::database::MergeStrategy::InMemory | crate::database::MergeStrategy::Hybrid => {
                 let merged = Self::merge_databases_inmemory(input_paths, config)?;
                 merged.to_file_path(output_path)?;
                 Ok(MergeSummary {
@@ -2326,7 +2320,10 @@ mod tests {
                 records.into_iter(),
             );
 
-            assert!(result.is_err(), "the injected mid-merge error must propagate");
+            assert!(
+                result.is_err(),
+                "the injected mid-merge error must propagate"
+            );
             assert_eq!(
                 std::fs::read(&out).unwrap(),
                 sentinel,

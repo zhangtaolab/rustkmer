@@ -1013,8 +1013,7 @@ impl ExternalSortMerger {
         // including the zero-length ones that are `continue`d below, which is
         // precisely why the set comparison does NOT catch the zero-length
         // case (that is merged_records_recorded's job).
-        let mut buckets_seen: std::collections::BTreeSet<usize> =
-            std::collections::BTreeSet::new();
+        let mut buckets_seen: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
         // WR-08: ONE fixed-size block, reused for every bucket — the same
         // RECORD_SIZE * 100_000 convention as the final write below, so no
         // allocation ever scales with the size of the largest bucket.
@@ -1705,9 +1704,8 @@ mod tests {
                 assert_eq!(entries.len(), 2, "the two whole records must decode");
                 assert_eq!((entries[0].kmer, entries[0].count), (11, 1));
                 assert_eq!((entries[1].kmer, entries[1].count), (22, 2));
-                ExternalSortMerger::read_batch_from_file_sync(&mut file_state).expect_err(
-                    "a non-empty partial tail at EOF must be a loud Err, not Ok(empty)",
-                )
+                ExternalSortMerger::read_batch_from_file_sync(&mut file_state)
+                    .expect_err("a non-empty partial tail at EOF must be a loud Err, not Ok(empty)")
             }
         };
         let msg = err.to_string();
@@ -1732,7 +1730,9 @@ mod tests {
         let kmer = 0x1234_5678_9ABC_DEF0u128;
         {
             let mut writer = std::io::BufWriter::new(File::create(&shard).unwrap());
-            KmerEntry::new(kmer, u32::MAX).write_to(&mut writer).unwrap();
+            KmerEntry::new(kmer, u32::MAX)
+                .write_to(&mut writer)
+                .unwrap();
             KmerEntry::new(kmer, 1).write_to(&mut writer).unwrap();
             writer.flush().unwrap();
         }
@@ -1769,7 +1769,9 @@ mod tests {
         let kmer = 0x1234_5678_9ABC_DEF0u128;
         {
             let mut writer = std::io::BufWriter::new(File::create(&shard).unwrap());
-            KmerEntry::new(kmer, u32::MAX).write_to(&mut writer).unwrap();
+            KmerEntry::new(kmer, u32::MAX)
+                .write_to(&mut writer)
+                .unwrap();
             KmerEntry::new(kmer, 1).write_to(&mut writer).unwrap();
             writer.flush().unwrap();
         }

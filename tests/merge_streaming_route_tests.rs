@@ -196,9 +196,12 @@ fn streaming_route_still_merges_compatible_inputs() {
     let b = write_input(dir.path(), "b.rkdb", K, true, 8);
     let out = dir.path().join("merged.rkdb");
 
-    let summary =
-        RKDatabase::merge_databases_to_path(&[a, b], &route_config(dir.path(), "streaming", false), &out)
-            .expect("compatible inputs must still merge on the streaming route");
+    let summary = RKDatabase::merge_databases_to_path(
+        &[a, b],
+        &route_config(dir.path(), "streaming", false),
+        &out,
+    )
+    .expect("compatible inputs must still merge on the streaming route");
     assert_eq!(summary.kmer_size, K as usize);
     assert_eq!(summary.total_kmers, 8);
     assert!(summary.canonical);
@@ -315,10 +318,12 @@ fn prefix_cache_route_still_allows_mixed_canonical() {
     // so canonical(all-T) != all-T — a genuine orientation pair.
     let all_t: u128 = (1u128 << (2 * K as u32)) - 1;
     let canon = canonical_kmer_u128(all_t, K as usize).unwrap();
-    assert_ne!(canon, all_t, "premise: the fixture k-mer must be non-canonical");
+    assert_ne!(
+        canon, all_t,
+        "premise: the fixture k-mer must be non-canonical"
+    );
 
-    let noncanon_db =
-        create_database_from_kmers(vec![(all_t, 3)], K, false, true).unwrap();
+    let noncanon_db = create_database_from_kmers(vec![(all_t, 3)], K, false, true).unwrap();
     let canon_db = create_database_from_kmers(vec![(canon, 5)], K, true, true).unwrap();
     let a = dir.path().join("noncanon.rkdb");
     let b = dir.path().join("canon.rkdb");
