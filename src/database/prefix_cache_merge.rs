@@ -294,16 +294,25 @@ impl ExternalSortMerger {
 
                     let prefix = self.get_prefix_4mer(stored);
 
-                    if prefix < self.num_buckets {
-                        bucket_buffers[prefix].extend_from_slice(&stored.to_le_bytes());
-                        bucket_buffers[prefix].extend_from_slice(&entry.count.to_le_bytes());
-                        file_kmers += 1;
+                    // WR-04: no bounds guard is needed here. get_prefix_4mer
+                    // returns `kmer & 0xFF` (0..=255) and num_buckets is
+                    // hardcoded `1 << 8` = 256 (prefix_bits: 8), so
+                    // `prefix < self.num_buckets` held for EVERY possible
+                    // input — an impossible-state guard whose else-less
+                    // branch could only ever silently drop records if
+                    // num_buckets became configurable. The invariant is
+                    // arithmetic, not a trust boundary. If bucket granularity
+                    // is ever made configurable (MINIM-03, v2), an
+                    // out-of-range prefix MUST return an explicit error,
+                    // never a silent drop.
+                    bucket_buffers[prefix].extend_from_slice(&stored.to_le_bytes());
+                    bucket_buffers[prefix].extend_from_slice(&entry.count.to_le_bytes());
+                    file_kmers += 1;
 
-                        if bucket_buffers[prefix].len() >= BATCH_SIZE * RECORD_SIZE {
-                            let temp_file_path = &temp_files[file_idx][prefix];
-                            Self::write_buffer_sync(temp_file_path, &bucket_buffers[prefix])?;
-                            bucket_buffers[prefix].clear();
-                        }
+                    if bucket_buffers[prefix].len() >= BATCH_SIZE * RECORD_SIZE {
+                        let temp_file_path = &temp_files[file_idx][prefix];
+                        Self::write_buffer_sync(temp_file_path, &bucket_buffers[prefix])?;
+                        bucket_buffers[prefix].clear();
                     }
                 }
             }
@@ -669,7 +678,13 @@ impl ExternalSortMerger {
             let mut offset = 0usize;
             while offset + RECORD_SIZE <= buffer.len() {
                 let (kmer, count) = read_record_at(&buffer, offset);
-                *kmer_counts.entry(kmer).or_insert(0) += count;
+                // IN-05: saturate at u32::MAX, identical to the in-memory
+                // route (format.rs:1518), the streaming iterator
+                // (streaming_merge.rs:509), and the per-bucket streaming
+                // folds (03-12). Plain `+=` panicked in debug / wrapped in
+                // release past the ceiling while the other routes saturate.
+                let entry = kmer_counts.entry(kmer).or_insert(0);
+                *entry = entry.saturating_add(count);
                 offset += RECORD_SIZE;
                 processed_kmers += 1;
             }
