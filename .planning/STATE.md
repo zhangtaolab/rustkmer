@@ -1,14 +1,14 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: 03
+current_phase: 3
 current_phase_name: Memory Safety
-status: gap-closure-in-progress
+status: executing
 stopped_at: "Completed 03-09-PLAN.md (G2a closed: every merge route's inputs are header-only; the in-memory route is charged 96 B/k-mer derived from its three live structures; the Python copy of the model repaired and paired to the core's own echoed figures)"
-last_updated: "2026-10-07T12:58:02.459Z"
-last_activity: 2026-10-07
-last_activity_desc: "Completed 03-08 (WR-03: the DENSE-02 guard now drives the production write path; both new write-path tests observed RED under an injected u64 -> u128 widening)"
-state_head: dc1c25ae3dddff294b27e20f2e2ef42913f09615
+last_updated: "2026-12-20T07:20:58.058Z"
+last_activity: 2026-12-20
+last_activity_desc: Phase 3 execution started
+state_head: 6cc4f66b6d53b8b5b2c9b134352ea793688cbcb0
 progress:
   total_phases: 4
   completed_phases: 2
@@ -24,14 +24,14 @@ milestone_name: milestone
 See: .planning/PROJECT.md (updated 2026-06-30)
 
 **Core value:** Count, query, and merge k-mers at genome scale within practical memory — fast and lean enough to compete with best-in-class tools, from both the CLI and Python.
-**Current focus:** Phase 03 — Memory Safety
+**Current focus:** Phase 3 — Memory Safety
 
 ## Current Position
 
-Phase: 03 (Memory Safety) — GAP CLOSURE in progress (9/11 plans complete)
+Phase: 3 (Memory Safety) — EXECUTING
 Plan: 10 of 11
-Status: 03-09 closed G2a — the HEADER half of gap G2. Every merge route now learns an input's shape from a 42-byte `read_header_of` instead of materializing a database: the streaming route no longer loads `input_paths[0]` on the over-budget path, the prefix-cache route holds `Vec<DatabaseHeader>` instead of `Vec<RKDatabase>` through the final read-back, and `ExternalSortMerger::new` no longer loads every input twice. The in-memory route is charged 96 B/k-mer derived from its three live structures, so a budget the old 24 B/k-mer model admitted in memory now hard-routes to streaming — proven with a `48 * N` budget, observed RED with the old constant restored. The `total_kmers` sum saturates (two crafted headers used to panic the admission gate in debug). `merge_databases(&[], ..)` errors instead of panicking. The prefix-cache intermediate `.rkdb` moved into the RAII subdir and the 1 GB per-bucket floor no longer overrides `--max-memory`. Remaining: 03-10 (streams the merged OUTPUT — the substantive half of G2, and the `/proc/self/status` measurement of the peak this plan's comment declines to claim), 03-11, then `/gsd-verify-work 03`.
-Last activity: 2026-10-07 — Completed 03-09 (G2a: header-only reads on all three merge routes; 24 -> 96 B/k-mer admission model derived from live structures; the Python copy of the model repaired from 24 to 96 and paired to the core's own echoed figures, after arithmetic showed the unrepaired value would have made `test_inmemory_route_never_touches_temp_dir` raise outright)
+Status: Executing Phase 3
+Last activity: 2026-12-20 — Phase 3 execution started
 
 Progress: [█████████░] 9/11 plans (Phase 03)
 
