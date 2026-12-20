@@ -861,29 +861,62 @@ impl ExternalSortMerger {
     ) -> ProcessingResult<Vec<KmerEntry>> {
         const BATCH_BYTES: u64 = 4_000_000;
         let (reader, data, _) = &mut *file_state;
-        data.clear();
+        // CR-01 invariant: `data` may already hold a partial-record tail
+        // carried from the previous call. Only whole records are drained
+        // below, so the BufReader's advanced position and the retained tail
+        // stay aligned. The old `data.clear()` discarded the tail while the
+        // reader had already advanced past it, desynchronizing every later
+        // record — exactly CR-01.
 
         let mut bytes_read = 0u64;
+        let mut hit_eof = false;
         let mut buffer = [0u8; 8192];
 
+        // Budget counts NEW bytes only; a carried tail is not charged again.
         while bytes_read < BATCH_BYTES {
             match reader.read(&mut buffer) {
-                Ok(0) => break,
+                Ok(0) => {
+                    hit_eof = true;
+                    break;
+                }
                 Ok(n) => {
                     data.extend_from_slice(&buffer[..n]);
                     bytes_read += n as u64;
                 }
-                Err(_) => break,
+                // A read failure is damage, not a clean end-of-batch: retry
+                // only Interrupted, propagate everything else (the old
+                // `Err(_) => break` swallowed it as a short read).
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(crate::error::ProcessingError::io_error(format!(
+                        "Failed to read shard batch: {}",
+                        e
+                    )));
+                }
             }
         }
 
+        // Parse only whole records; the partial tail (0..19 bytes) REMAINS in
+        // `data` for the next call.
+        let complete = data.len() / RECORD_SIZE * RECORD_SIZE;
         let mut entries = Vec::new();
         let mut offset = 0usize;
-
-        while offset + RECORD_SIZE <= data.len() {
+        while offset < complete {
             let (kmer, count) = read_record_at(data, offset);
             entries.push(KmerEntry::new(kmer, count));
             offset += RECORD_SIZE;
+        }
+        data.drain(..complete);
+
+        // Fail closed: a shard that ends mid-record is damage, not a short
+        // read. The caller's bucket-failure path (03-11) preserves and names
+        // the shard so the operator can recover.
+        if hit_eof && !data.is_empty() {
+            return Err(crate::error::ProcessingError::new(format!(
+                "Shard ended mid-record: {} trailing bytes are not a whole {}-byte record",
+                data.len(),
+                RECORD_SIZE
+            )));
         }
 
         Ok(entries)
