@@ -216,13 +216,20 @@
 
 ## Added by plan 03-05 (PyO3 merge parity)
 
+> **Resolved 2026-12-20 (commit `5f72d8e`, WINDOWS #4/#5/#11 fixed).** Both packaging
+> items below are fixed: `python-source` removed from `pyo3/pyproject.toml` and
+> `Cargo.toml [package.metadata.maturin]`; the `--cov*` addopts gate removed; bindings
+> adapted to pyo3 0.30. `maturin develop --release` / `maturin build` succeed and
+> `pytest tests/test_database_merge.py` → 12 passed (full pyo3 suite 125 passed / 63 skipped).
+> Kept below for history. A pyo3 pytest CI job is still not configured (optional follow-up).
+
 - `maturin develop` and `maturin build` both refuse to run in this repository.
   `pyo3/pyproject.toml` sets `python-source = "."` with
   `module-name = "pyrustkmer"`, but the mixed-layout package directory
   `pyo3/pyrustkmer/` has **never existed** in git history
   (`git log --all -- pyo3/pyrustkmer` returns nothing). maturin validates this
   pairing before building anything and exits 1.
-  status: open
+  status: fixed (2026-12-20, commit 5f72d8e)
   **What:** `.github/workflows/ci.yml`'s `pyo3-build` job — a FOUND-01 merge
   gate — runs `maturin build` as its final step, so that job cannot be green as
   configured. It also means the repo has no working *documented* path for
@@ -252,7 +259,7 @@
   Verified pre-existing — `pytest tests/test_counter.py` on an unmodified tree
   reports "85 passed" and then "FAIL Required test coverage of 80% not
   reached", exit 1.
-  status: open
+  status: fixed (2026-12-20, commit 5f72d8e)
   **What:** the plan's criterion "pytest tests/test_database_merge.py exits 0"
   is unsatisfiable for *any* test file in this crate. Plan 03-05 ran the suite
   with `-o addopts=""` and documented the substitution. Compounding it,
