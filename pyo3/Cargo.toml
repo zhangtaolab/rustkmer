@@ -18,7 +18,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # PyO3 - Python bindings
-pyo3 = { version = "0.27.2" }
+pyo3 = { version = "0.30.1" }
 
 # RustKmer core library
 rustkmer = { path = ".." }
@@ -64,7 +64,7 @@ bzip2 = "0.4"
 xz2 = "0.1"
 
 [build-dependencies]
-pyo3-build-config = "0.22"
+pyo3-build-config = "0.30.1"
 
 [features]
 default = []
@@ -83,7 +83,7 @@ opt-level = 0
 debug = true
 
 [package.metadata.maturin]
-# Maturin configuration
+# Maturin configuration. Pure-Rust extension: no python-source package
+# (see pyproject.toml [tool.maturin]; WINDOWS #4/#11).
 features = ["extension-module"]
-python-source = "."
 module-name = "pyrustkmer"

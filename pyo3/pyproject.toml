@@ -71,9 +71,13 @@ Repository = "https://github.com/rustkmer/rustkmer.git"
 "Bug Tracker" = "https://github.com/rustkmer/rustkmer/issues"
 
 [tool.maturin]
-# Maturin build configuration
+# Maturin build configuration.
+# Pure-Rust extension: the compiled `pyrustkmer` cdylib IS the importable
+# module, so there is no Python source package to ship. `python-source` is
+# intentionally absent — setting it to "." made maturin look for a
+# `pyrustkmer/` package directory that never existed and refuse build/develop
+# (WINDOWS #4/#11).
 features = ["pyo3/extension-module"]
-python-source = "."
 module-name = "pyrustkmer"
 manifest-path = "Cargo.toml"
 
@@ -92,12 +96,11 @@ markers = [
     "performance: marks tests as performance benchmarks",
     "integration: marks tests as integration tests",
 ]
+# Coverage is NOT enforced here: `pyrustkmer` is a compiled Rust extension,
+# so pytest-cov reports 0% line coverage and a --cov-fail-under gate would
+# fail every run even when all tests pass (WINDOWS #5). Run coverage manually
+# against the Rust core (`cargo llvm-cov`) if needed.
 addopts = [
-    "--cov=pyrustkmer",
-    "--cov-report=term-missing",
-    "--cov-report=html",
-    "--cov-report=xml",
-    "--cov-fail-under=80",
     "-v",
 ]
 filterwarnings = [

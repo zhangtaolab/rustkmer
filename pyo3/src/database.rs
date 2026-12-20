@@ -95,7 +95,7 @@ impl PyQueryResult {
         Ok(tsv)
     }
 
-    fn to_dict(&self, py: Python<'_>) -> PyResult<pyo3::PyObject> {
+    fn to_dict(&self, py: Python<'_>) -> PyResult<pyo3::Py<PyAny>> {
         use pyo3::types::PyDict;
         let dict = PyDict::new(py);
         dict.set_item("kmer", &self.kmer)?;
@@ -434,7 +434,8 @@ pub struct PyDatabase {
 impl PyDatabase {
     /// Load a k-mer database from file with specified loading mode
     #[new]
-    fn new(path: &Bound<'_, PyString>, load_mode: LoadMode) -> PyResult<Self> {
+    fn new(path: &Bound<'_, PyString>, load_mode: PyRef<'_, LoadMode>) -> PyResult<Self> {
+        let load_mode = load_mode.clone();
         let path_str = path.to_string();
         let path = Path::new(&path_str);
 
@@ -1154,7 +1155,7 @@ impl PyDatabase {
         let mut results = Vec::new();
 
         for pattern_str in patterns {
-            let result = pyo3::Python::with_gil(|py| {
+            let result = pyo3::Python::attach(|py| {
                 let pattern_py = pyo3::types::PyString::new(py, &pattern_str);
                 self.query_hybrid(&pattern_py)
             })?;
@@ -1506,7 +1507,7 @@ impl PyDatabase {
         output_path: String,
         limit: Option<usize>,
         offset: usize,
-        progress_callback: Option<PyObject>,
+        progress_callback: Option<Py<PyAny>>,
     ) -> PyResult<u64> {
         if !self.is_loaded {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -1554,7 +1555,7 @@ impl PyDatabase {
                         current += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1575,7 +1576,7 @@ impl PyDatabase {
                         exported_count += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1599,7 +1600,7 @@ impl PyDatabase {
 
                             if exported_count.is_multiple_of(1000) {
                                 if let Some(ref callback) = progress_callback {
-                                    pyo3::Python::with_gil(|py| {
+                                    pyo3::Python::attach(|py| {
                                         callback.call1(py, (exported_count, total_kmers)).ok();
                                     });
                                 }
@@ -1657,7 +1658,7 @@ impl PyDatabase {
         output_path: String,
         limit: Option<usize>,
         offset: usize,
-        progress_callback: Option<PyObject>,
+        progress_callback: Option<Py<PyAny>>,
     ) -> PyResult<u64> {
         if !self.is_loaded {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -1735,7 +1736,7 @@ impl PyDatabase {
                         current += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1777,7 +1778,7 @@ impl PyDatabase {
                         exported_count += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1822,7 +1823,7 @@ impl PyDatabase {
 
                             if exported_count.is_multiple_of(1000) {
                                 if let Some(ref callback) = progress_callback {
-                                    pyo3::Python::with_gil(|py| {
+                                    pyo3::Python::attach(|py| {
                                         callback.call1(py, (exported_count, total_kmers)).ok();
                                     });
                                 }
@@ -1892,7 +1893,7 @@ impl PyDatabase {
         output_path: String,
         limit: Option<usize>,
         offset: usize,
-        progress_callback: Option<PyObject>,
+        progress_callback: Option<Py<PyAny>>,
     ) -> PyResult<u64> {
         if !self.is_loaded {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -1947,7 +1948,7 @@ impl PyDatabase {
                         current += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1968,7 +1969,7 @@ impl PyDatabase {
                         exported_count += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1992,7 +1993,7 @@ impl PyDatabase {
 
                             if exported_count.is_multiple_of(1000) {
                                 if let Some(ref callback) = progress_callback {
-                                    pyo3::Python::with_gil(|py| {
+                                    pyo3::Python::attach(|py| {
                                         callback.call1(py, (exported_count, total_kmers)).ok();
                                     });
                                 }
