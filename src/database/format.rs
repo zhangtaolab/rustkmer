@@ -1624,9 +1624,14 @@ impl RKDatabase {
         // Create external sort merger
         let merge_buffer_mb = config.max_memory_usage / 1024 / 1024; // Convert bytes to MB
         if merge_buffer_mb < PREFIX_CACHE_MIN_BUFFER_MB {
+            // IN-02 (plan 03-14): the floor is the CONSTANT
+            // PREFIX_CACHE_MIN_BUFFER_MB, not a user setting. The user's
+            // max_memory budget sets the PRE-floor value, which the floor
+            // then raises; the old wording falsely attributed the floor
+            // itself to that budget.
             log::info!(
-                "Prefix-cache per-bucket buffer raised from {} MB to the {} MB floor \
-                 (set by the user's max_memory budget)",
+                "Prefix-cache per-bucket buffer raised from {} MB to the {} MB constant floor \
+                 (the user's max_memory budget sets the pre-floor value)",
                 merge_buffer_mb,
                 PREFIX_CACHE_MIN_BUFFER_MB
             );
@@ -1661,13 +1666,28 @@ impl RKDatabase {
         //      T-03-06's class, and the reason the shards moved under a
         //      process-unique subdir in the first place.
         //
-        // The `None` arm is the degenerate case where `Drop` already took the
-        // `TempDir` (only possible once `keep_intermediate` is being honoured
-        // during drop, i.e. after the merge finished). Falling back keeps the
-        // merge working rather than panicking on an impossible state.
+        // WR-05 (plan 03-14): the subdir is `Some` from construction until
+        // `Drop` takes it — to delete it, or to `keep()` it on
+        // preserve_on_failure / keep_intermediate. `Drop` is the ONLY taker,
+        // and this call site runs while the merger is alive, so `None` here
+        // is an internal invariant violation, never a recoverable state.
+        // The old flat fixed-name fallback (`external_sort_merge_output.tmp`
+        // loose in the shared `config.temp_dir`) reintroduced exactly the
+        // T-03-06 collision class D-06 removed — two concurrent merges
+        // sharing one name — and is removed.
+        //
+        // Design choice: the review's `unreachable!()`/`expect()` alternative
+        // was rejected because the release profile sets `panic = "abort"`
+        // (Cargo.toml): a logic bug would kill the process without cleanup.
+        // A returned `Err` propagates loudly instead, and the startup TTL
+        // sweep backstops any leaked artifact.
         let temp_output = match merger.merge_temp_subdir_path() {
             Some(dir) => dir.join("external_sort_merge_output.tmp"),
-            None => config.temp_dir.join("external_sort_merge_output.tmp"),
+            None => {
+                return Err(crate::error::ProcessingError::new(
+                    "internal invariant violated: merge temp subdir was taken before the merge completed (only Drop may take it)",
+                ));
+            }
         };
         merger.external_sort_merge(&temp_output)?;
 
