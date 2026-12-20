@@ -1,109 +1,141 @@
 ---
-last_mapped_commit: 511b99e5b23614e60426e04a74bcf91a3c5d1a32
-last_mapped_at: 2026-10-07
+last_mapped_commit: acd9989c42efcd49e9e60cbcc2325f60bdb6247b
+last_mapped_at: 2026-12-20
 ---
+<!-- refreshed: 2026-12-20 -->
 # Technology Stack
 
-**Analysis Date:** 2026-10-07
+**Analysis Date:** 2026-12-20
 
 ## Languages
 
 **Primary:**
-- Rust (edition 2021, stable toolchain) - Core CLI + library in `src/` and Python extension crate in `pyo3/src/`. Minimum Rust 1.80.0 per `INSTALL.md`; no `rust-toolchain.toml` and no `rust-version` key in `Cargo.toml`.
+- **Rust, 2021 edition** - Implements the `rustkmer` library and CLI in `src/`, the native analysis/reporting modules in `src/profile/`, `src/smudgeplot/`, and `src/report/`, and the `pyrustkmer` extension in `pyo3/src/`. Package and target declarations live in `Cargo.toml` and `pyo3/Cargo.toml`.
+- **Python 3.11+** - Packages and tests the PyO3 extension through `pyo3/pyproject.toml` and `pyo3/tests/`; supplies examples and development-only fixture oracles under `examples/`, `docs/examples/`, and `tests/fixtures/`.
 
 **Secondary:**
-- Python 3.11+ - PyO3 bindings compiled to native module `pyrustkmer` from `pyo3/src/lib.rs`; Python tests in `pyo3/tests/`, examples in `examples/python/`, data generators in `test_data/`, ad-hoc scripts `fresh_test.py`, `precise_analysis.py`.
-- Bash - helper scripts in `scripts/` (`sync_versions.sh`, `test_pyo3_version.sh`, `test_all_envs.sh`) and `pyo3/build_with_python.sh`.
+- **Bash** - Provides version, build, test, and benchmark helpers in `scripts/`, `pyo3/build_with_python.sh`, and `docs/quick_build.sh`. Several helpers contain machine-specific paths; prefer the Cargo/Maturin commands below for portable work.
+- **YAML and Markdown** - Define GitHub Actions in `.github/workflows/`, pre-commit hooks in `.pre-commit-config.yaml`, and MkDocs sites in `mkdocs.yml`, `docs/mkdocs.yml`, and `docs/`.
+- **TOML** - Defines Rust/Python builds and the optional library configuration format in `Cargo.toml`, `pyo3/Cargo.toml`, `pyo3/pyproject.toml`, `.cargo/config.toml`, and `src/config/manager.rs`.
 
 ## Runtime
 
 **Environment:**
-- Native CLI binary `rustkmer` from `src/main.rs` (declared as `[[bin]]` in `Cargo.toml`).
-- Native Python extension `pyrustkmer` (`cdylib`) from `pyo3/src/lib.rs` via PyO3 0.27.2; package built with maturin.
-- No async runtime (no tokio/async-std). Parallelism is Rayon thread pools only.
+- **Rust stable; Rust 1.80+ is the documented floor** - `README.md` and `docs/DEVELOPMENT.md` document 1.80+, while `.github/workflows/ci.yml` installs floating stable. `Cargo.toml` has no `rust-version`, and no `rust-toolchain` file is present, so the minimum is not enforced by Cargo.
+- **Native CLI and `rlib`** - `Cargo.toml` builds `src/main.rs` as `rustkmer` and `src/lib.rs` as an `rlib`. The CLI is synchronous and uses Rayon worker threads; it does not require Python or an async/server runtime.
+- **CPython 3.11+ native extension** - `pyo3/pyproject.toml` declares `requires-python = ">=3.11"`; `pyo3/Cargo.toml` builds a `cdylib` named `pyrustkmer`. CI selects Python 3.11 in `.github/workflows/ci.yml`.
+- **In-process parallelism** - Rayon configuration is explicit in `src/cli/commands/count.rs`, `src/cli/commands/merge.rs`, and `pyo3/src/counter.rs`. `PyCounter(threads=None)` uses `std::thread::available_parallelism()` in `pyo3/src/counter.rs`.
+
+Use the two Cargo packages independently; no Cargo workspace is declared in `Cargo.toml` or `pyo3/Cargo.toml`:
+
+```bash
+cargo build --release                 # root CLI + rlib, from Cargo.toml
+cargo test                            # root Rust tests
+cd pyo3 && cargo clippy --all-targets -- -D warnings
+cd pyo3 && maturin build --release   # Python extension; see packaging caveat below
+```
 
 **Package Manager:**
-- Cargo - multiple standalone packages, no workspace: root (`Cargo.toml`, lib `rlib` + bin), `pyo3/Cargo.toml` (path-depends on root), `tools/Cargo.toml` (standalone debug utilities, zero dependencies).
-- pip/maturin for the Python wheel (`pyo3/pyproject.toml`, build-backend `maturin`).
-- Lockfile: **missing/not committed** - `Cargo.lock` is ignored in `.gitignore`; no lockfiles found in repo.
+- **Cargo** - Manages Rust dependencies separately through `Cargo.toml` and `pyo3/Cargo.toml`; `rustkmer-pyo3` consumes the root crate with `rustkmer = { path = ".." }` in `pyo3/Cargo.toml`.
+- **pip + Maturin** - `pyo3/pyproject.toml` uses the `maturin` build backend with `maturin>=1.0,<2.0`; runtime Python dependency resolution is not locked.
+- **Lockfile: present locally, not tracked** - `Cargo.lock` and `pyo3/Cargo.lock` exist in the working tree, but `.gitignore` excludes `Cargo.lock` recursively and `git status --ignored` marks both files ignored. A fresh CI checkout therefore resolves versions from manifest requirements; cache keys using `hashFiles('Cargo.lock')` in `.github/workflows/ci.yml` cannot provide lockfile-pinned reproducibility.
 
-**Versioning:** CLI `0.5.0` and PyO3 `0.5.0`, kept in sync via `scripts/sync_versions.sh` (see `VERSION.md`).
+Versions below are **manifest requirements**, not guaranteed lockfile resolutions.
 
 ## Frameworks
 
 **Core:**
-- clap 4.5.53 (`derive` feature) - CLI argument parsing in `src/cli/args.rs`
-- thiserror 2.0.17 + anyhow 1.0 - error types in `src/error.rs` and top-level error handling in `src/main.rs`
-- bio 2.0 - FASTA/FASTQ parsing in `src/io/fasta.rs`, `src/io/fastq.rs`, `src/cli/commands/count.rs`
-- PyO3 0.27.2 - Python bindings in `pyo3/src/*.rs` (maturin `extension-module` feature)
+- **Clap 4.5.53 (`derive`)** - Declares and dispatches all CLI commands through `src/cli/args.rs` and `src/main.rs`.
+- **PyO3 0.27.2 + Maturin** - Exposes `PyCounter`, `PyDatabase`, fuzzy/prefix query types, results, and errors from `pyo3/src/lib.rs`; packaging configuration is split across `pyo3/Cargo.toml` and `pyo3/pyproject.toml`.
+- **Rust-bio 2.0** - Parses FASTA/FASTQ records in `src/io/fasta.rs`, `src/io/fastq.rs`, and `src/cli/commands/fastq_stats.rs`.
+- **Rayon 1.8 + DashMap 6.2.1** - Supplies parallel counting and concurrent sharded storage in `src/hash/` and `src/cli/commands/count.rs`; the binding declares Rayon directly in `pyo3/Cargo.toml`.
+- **Serde 1.0.228 / Serde JSON 1.0.145** - Serializes configuration, database metadata, JSON reports, and binding results; see `src/config/manager.rs`, `src/database/format.rs`, `src/report/`, and `pyo3/src/database.rs`.
+- **Native analysis/reporting, not an external workflow framework** - Genome profile and Smudgeplot algorithms are Rust modules in `src/profile/` and `src/smudgeplot/`; deterministic JSON/text/SVG output is implemented in `src/report/`.
 
 **Testing:**
-- Rust built-in test harness (`cargo test`), suites under `tests/` (unit, integration, contract, property, consistency, golden)
-- criterion 0.5 (`html_reports`) - dev-dependency; the `[[bench]]` section is commented out in `Cargo.toml` and no `benches/` directory exists despite `performance-regression.yml` calling `cargo bench`
-- proptest 1.5 and tempfile 3.12 - Rust property-based/unit test support
-- syn 2.0 + proc-macro2 1.0 - dev-only source-tree introspection for the CJK string-literal lint (used by `tests/cjk_check.rs`)
-- pytest >=7, pytest-cov >=4, pytest-benchmark >=4 - Python tests configured in `pyo3/pyproject.toml` with coverage `--cov-fail-under=80`
-- hypothesis is installed ad hoc in `.github/workflows/performance-regression.yml` but is not declared in any manifest
+- **Rust built-in test harness** - Runs unit tests in `src/` and integration/property/CLI tests in `tests/` with `cargo test`; this is the root CI test command in `.github/workflows/ci.yml`.
+- **Proptest 1.5** - Supports property tests under `tests/property/`; declared in `Cargo.toml`.
+- **Criterion 0.5 (`html_reports`)** - Declared for benchmarks in `Cargo.toml`, but its only `[[bench]]` target is commented out and `benches/` is absent/ignored. Treat `cargo bench --bench python_cli_comparison` as unconfigured until a target is restored.
+- **pytest 7+ / pytest-cov 4+ / pytest-benchmark 4+** - Configured in `pyo3/pyproject.toml` for `pyo3/tests/`; default addopts require 80% coverage and produce terminal, HTML, and XML reports. `.github/workflows/ci.yml` builds the extension but has no pytest job.
+- **rand 0.8 / rand_chacha 0.3** - Provide deterministic test data generation from `Cargo.toml` for Rust tests.
+- **syn 2.0 / proc-macro2 1.0** - Support source-tree lint tests such as `tests/cjk_check.rs`; both are dev-only dependencies in `Cargo.toml`.
 
 **Build/Dev:**
-- maturin >=1.0,<2.0 - Python wheel builds (`pyo3/pyproject.toml`, CI job `pyo3-build`)
-- pre-commit - hooks in `.pre-commit-config.yaml` (trailing whitespace, yaml/json/toml checks, black 24.1.1, isort 5.13.2, pydocstyle 6.3.0, docformatter 1.7.5)
-- MkDocs Material - docs config in `mkdocs.yml` and `docs/mkdocs.yml`
+- **Cargo, rustfmt, Clippy** - Canonical build, format, and lint tools; run `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` as in `.github/workflows/ci.yml`. No custom `rustfmt.toml` or `clippy.toml` is present.
+- **Maturin >=1,<2** - Builds wheels/sdists from `pyo3/` using `pyo3/pyproject.toml`; `pyo3/build.rs` also watches `PYO3_BUILD_CONFIG` for rebuilds.
+- **Black, isort, pydocstyle, docformatter** - Hook versions are pinned in `.pre-commit-config.yaml`; Black and mypy settings also live in `pyo3/pyproject.toml`. Python hook file patterns target the absent `python/` tree, not the live `pyo3/tests/` or other Python trees, so run those tools explicitly on edited files outside that configured scope.
+- **flake8 6+ and mypy 1+** - Declared in the `dev` extra in `pyo3/pyproject.toml`; they are not root CI gates in `.github/workflows/ci.yml`.
+- **MkDocs Material** - Two site configurations exist: `mkdocs.yml` and `docs/mkdocs.yml`. The automated build enters `docs/` in `.github/workflows/docs.yml`, making `docs/mkdocs.yml` the workflow-relevant configuration. `docs/requirements.txt` is referenced but absent, so install/version pinning must be repaired before relying on that workflow.
+- **Sphinx 5+ / sphinx-rtd-theme / sphinx-autoapi** - Optional `docs` extra in `pyo3/pyproject.toml`; no Sphinx CI job is present in `.github/workflows/`.
+- **Version helper** - `scripts/sync_versions.sh` compares `Cargo.toml` with `pyo3/Cargo.toml` and `pyo3/pyproject.toml`; its BSD-style `sed -i ''` update command is macOS-specific.
+- **Standalone debug manifest** - `tools/Cargo.toml` declares three binaries but `tools/` contains none of their declared `.rs` files; do not treat that package as buildable in the live tree.
 
 ## Key Dependencies
 
 **Critical:**
-- rayon 1.8 - parallel k-mer counting and merge paths (`src/cli/commands/count.rs`, `src/cli/commands/merge.rs`, `src/hash/table.rs`, `src/database/prefix_cache_merge.rs`)
-- dashmap 6.2.1 - concurrent sharded hash map, pinned to reuse hashbrown 0.14.5 (`src/hash/table.rs`)
-- hashbrown 0.14.5 + ahash 0.8 - hash table backing (`src/database/format.rs`)
-- memmap2 0.9 - memory-mapped database IO (`src/io/mmap.rs`, `src/memory/efficiency.rs`)
-- flate2 1.0 (zlib feature) + bzip2 0.4 + xz2 0.1 - `.gz`/`.bz2`/`.xz` input decoding (`src/io/fastq.rs:68-76`; zstd deliberately disabled, `niffler` commented out)
-- serde 1.0.228 + serde_json 1.0.145 + toml 0.8 + bincode 1.3 - config, metadata, and database persistence (`src/config/manager.rs`, `src/core/database/persistence.rs`, `src/core/metadata.rs`)
-- sha2 0.10 - database checksums (`src/core/database/persistence.rs`, `src/core/metadata.rs`, `src/cli/commands/count.rs`)
-- tdigest 0.2 - streaming quantile estimation (`src/database/stats.rs`)
-- sys-info 0.9 - host memory detection for adaptive cache decisions (`src/database/prefix_cache_merge.rs`)
+- **`anyhow` 1.0 / `thiserror` 2.0.17** - Application error context and typed library errors in `src/main.rs`, `src/error.rs`, and command modules under `src/cli/commands/`; declared in `Cargo.toml`.
+- **`memmap2` 0.9** - Memory-mapped local database/file access in `src/io/mmap.rs` and database loading paths under `src/database/`; also declared by `pyo3/Cargo.toml`.
+- **`hashbrown` 0.14 / `ahash` 0.8 / `parking_lot` 0.12** - Hashing, map storage, and synchronization for core data structures in `src/hash/`, `src/config/`, and `src/database/`; requirements are in `Cargo.toml`.
+- **`byteorder` 1.5 / `bincode` 1.3 / `csv` 1.3 / `toml` 0.8** - Little-endian RKDB I/O, binary serialization, delimited exports, and TOML configuration in `src/database/format.rs`, `src/output/`, `src/cli/commands/stats.rs`, and `src/config/manager.rs`.
+- **`flate2` 1.0 (`zlib`, default features off) / `bzip2` 0.4 / `xz2` 0.1** - Extension-selected gzip, bzip2, and xz decoding in `src/io/fastq.rs`; the same decoder family is declared for Python parity in `pyo3/Cargo.toml`.
+- **`tempfile` 3.12** - Production merge temporary directories in `src/database/temp_lifecycle.rs` and no-clobber/atomic report publication in `src/report/mod.rs`, `src/cli/commands/histogram.rs`, and `src/cli/commands/fastq_stats.rs`.
+- **`numpy` >=1.21** - Sole declared Python runtime dependency in `pyo3/pyproject.toml`; the Rust extension itself is built by PyO3/Maturin.
 
 **Infrastructure:**
-- parking_lot 0.12 - locking (`src/config/manager.rs`, `src/memory/efficiency.rs`)
-- byteorder 1.5 + csv 1.3 + walkdir 2.4 + itertools 0.14 + smallvec 1.13 - binary IO, CSV output, input discovery, iterator utilities
-- indicatif 0.17 - progress reporting (`src/database/format.rs`)
-- log 0.4 + env_logger 0.11 - logging (`src/main.rs:13`)
-- Discrepancies: `inquire 0.7` and `chrono 0.4` are declared in `Cargo.toml` but have no usage in `src/` (grep found zero references); `numpy>=1.21` is a declared Python dependency in `pyo3/pyproject.toml` but no numpy usage exists in `pyo3/src/`
-
-**Python binding crate (`pyo3/Cargo.toml`):**
-- pyo3 0.27.2 (note: `build-dependencies` pins `pyo3-build-config = "0.22"`, a version mismatch)
-- Path dependency on root crate; also serde/serde_json/bincode, byteorder, memmap2, anyhow, thiserror, parking_lot, hashbrown, rayon, flate2, bzip2, xz2, log
+- **`smallvec` 1.13 / `itertools` 0.14 / `walkdir` 2.4** - Small-buffer optimization, iterator composition, and recursive file discovery in core/query code and `src/io/discovery.rs`; declared in `Cargo.toml`.
+- **`tdigest` 0.2** - Streaming quantile estimation for database statistics in `src/database/stats.rs`; declared in `Cargo.toml`.
+- **`indicatif` 0.17 / `inquire` 0.7** - CLI progress bars and interactive selection in `src/database/format.rs` and query/command code under `src/cli/`; declared in `Cargo.toml`.
+- **`sha2` 0.10** - SHA-256 input provenance in `src/report/mod.rs`; this is integrity metadata, not encryption or a secret store.
+- **`chrono` 0.4 (`serde`) / `sys-info` 0.9** - Serializable timestamps and host information for metadata/statistics; declared in `Cargo.toml` and used under `src/database/` and `src/core/`.
+- **`log` 0.4 / `env_logger` 0.11** - Library logging facade and CLI logger initialization in `src/main.rs`; `pyo3/Cargo.toml` declares only `log`, not `env_logger`.
+- **Example-only Python libraries** - `pyfastx` and `tqdm` appear in `examples/application/`; Biopython, pandas, NumPy, matplotlib, and seaborn appear in `docs/examples/python/`. Except NumPy, these are not declared runtime dependencies in `pyo3/pyproject.toml`; install them separately only when running the corresponding examples.
 
 ## Configuration
 
 **Environment:**
-- Runtime config file `.rustkmerrc` (TOML), searched in: current directory -> `$HOME/.rustkmerrc` -> `$XDG_CONFIG_HOME/rustkmer/.rustkmerrc` (`src/config/manager.rs:14-18, 211-237`)
-- Environment overrides with `RUSTKMER_` prefix (21 variables): `RUSTKMER_MEMORY_LIMIT`, `RUSTKMER_MMAP_THRESHOLD`, `RUSTKMER_PAGE_SIZE`, `RUSTKMER_ADAPTIVE`, `RUSTKMER_FORCE_MMAP`, `RUSTKMER_DEFAULT_K`, `RUSTKMER_CANONICAL`, `RUSTKMER_THREADS`, `RUSTKMER_HASH_SIZE`, `RUSTKMER_SORT_OUTPUT`, `RUSTKMER_MIN_COUNT`, `RUSTKMER_MAX_COUNT`, `RUSTKMER_PROGRESS`, `RUSTKMER_FORMAT`, `RUSTKMER_TIMESTAMPS`, `RUSTKMER_STATISTICS`, `RUSTKMER_VERBOSE`, `RUSTKMER_QUIET`, `RUSTKMER_LOG_LEVEL`, `RUSTKMER_LOG_FILE`, `RUSTKMER_STRUCTURED` (`src/config/manager.rs:296-395`)
-- Threading: `RUSTKMER_THREADS`, falling back to `RAYON_NUM_THREADS` (`src/cli/commands/count.rs:841-844`, `src/cli/commands/merge.rs:365`)
-- Logging: `RUST_LOG` via env_logger, default filter `info` (`src/main.rs:13`)
-- No `.env` files tracked; `.env`, `.env.*` are gitignored
+- **CLI flags are the primary interface** - Command schemas and defaults live in `src/cli/args.rs`; dispatch lives in `src/main.rs`. No environment variable or configuration file is required.
+- **Logging** - `RUST_LOG` controls `env_logger`, with default filter `info`, in `src/main.rs`. Library code emits through `log` but does not initialize a global logger itself; see `src/lib.rs` and `src/database/format.rs`.
+- **Count threads** - `src/cli/commands/count.rs` resolves `--threads` > `RUSTKMER_THREADS` > `RAYON_NUM_THREADS` > Rayon’s current pool size; malformed or zero environment values fall through.
+- **Merge threads** - `src/cli/commands/merge.rs` uses positive `--num-threads`, otherwise reads `RAYON_NUM_THREADS`; it does not directly read `RUSTKMER_THREADS`.
+- **Python threads** - Pass `threads=` to `PyCounter` in `pyo3/src/counter.rs`; `None` selects available parallelism. Do not assume the CLI’s `RUSTKMER_THREADS` chain configures the binding.
+- **Library-only TOML configuration** - `ConfigManager` in `src/config/manager.rs` searches `./.rustkmerrc`, `$HOME/.rustkmerrc`, then `$XDG_CONFIG_HOME/rustkmer/.rustkmerrc`, merges defaults < file < `RUSTKMER_*` overrides, and validates the result. `src/main.rs` never constructs or loads `ConfigManager`, so these settings do not implicitly configure the CLI.
+- **Supported library override names** - `src/config/manager.rs` reads `RUSTKMER_MEMORY_LIMIT`, `RUSTKMER_MMAP_THRESHOLD`, `RUSTKMER_PAGE_SIZE`, `RUSTKMER_ADAPTIVE`, `RUSTKMER_FORCE_MMAP`, `RUSTKMER_DEFAULT_K`, `RUSTKMER_CANONICAL`, `RUSTKMER_THREADS`, `RUSTKMER_HASH_SIZE`, `RUSTKMER_SORT_OUTPUT`, `RUSTKMER_MIN_COUNT`, `RUSTKMER_MAX_COUNT`, `RUSTKMER_PROGRESS`, `RUSTKMER_FORMAT`, `RUSTKMER_TIMESTAMPS`, `RUSTKMER_STATISTICS`, `RUSTKMER_VERBOSE`, `RUSTKMER_QUIET`, `RUSTKMER_LOG_LEVEL`, `RUSTKMER_LOG_FILE`, and `RUSTKMER_STRUCTURED` only when the library configuration API is invoked.
+- **Build-time Python selection** - Use `PYO3_PYTHON` with PyO3/Maturin and expect `PYO3_BUILD_CONFIG` changes to trigger rebuilds through `pyo3/build.rs`. `PYTHON_LIB_DIR` appears only as a suggestion in comments in `.cargo/config.toml`; that file does not consume it automatically.
+
+A minimal embedding-only `.rustkmerrc` supported by `src/config/manager.rs` is:
+
+```toml
+[kmer_counting]
+default_k = 31
+canonical = true
+threads = 0
+
+[output]
+format = "text"
+verbose = false
+```
 
 **Build:**
-- `Cargo.toml` - release profile: `lto = true`, `codegen-units = 1`, `panic = "abort"`; features `default = []`, `profiling`, `disable-zstd`
-- `.cargo/config.toml` - per-target rustflags stubs for cross-platform Python extension linking (macOS targets, Linux commented examples)
-- `pyo3/build.rs` - emits `cargo:rerun-if-env-changed=PYO3_BUILD_CONFIG`
-- `pyo3/pyproject.toml` - maturin + `[tool.pytest.ini_options]` (coverage threshold 80), black (line-length 88, py311), mypy strict, coverage config
-- `.pydocstylerc` - Google convention docstring linting
-- `.pre-commit-config.yaml` - Python hook file filters point at `^python/.*\.py$`; a `python/` directory does not exist in the repo (stale filter)
+- **Root crate** - `Cargo.toml` defines the `rlib`/binary, dependencies, empty default features, optional `profiling` and `disable-zstd` features, and release `lto = true`, `codegen-units = 1`, `panic = "abort"`. `profiling` gates in-process metrics in `src/core/monitoring.rs`; `disable-zstd` has no live source reference outside its declaration.
+- **Python crate/package** - `pyo3/Cargo.toml` defines the `cdylib`, `extension-module` feature, and optimized release profile; `pyo3/pyproject.toml` defines Maturin, Python metadata, test/coverage, Black, and mypy settings.
+- **Target/linker settings** - `.cargo/config.toml` contains empty rustflags arrays for macOS targets and commented Linux linker examples; Maturin/PyO3 owns normal Python extension linking.
+- **Packaging caveat** - Both `pyo3/Cargo.toml` and `pyo3/pyproject.toml` set `python-source = "."` and `module-name = "pyrustkmer"`, but the expected `pyo3/pyrustkmer/` Python source directory is absent. `.planning/STATE.md` records Maturin refusal for this configuration; repair and exercise the wheel build before treating `.github/workflows/ci.yml` wheel artifacts as usable.
+- **Portable build path** - Prefer Maturin from `pyo3/` over `pyo3/build_with_python.sh` and `scripts/test_current.sh`/`scripts/test_all_envs.sh`: those helpers hard-code `/usr/bin/python3`, user-specific absolute paths, macOS linker flags, or the import name `rustkmer_pyo3`, while `pyo3/src/lib.rs` exports `pyrustkmer`.
 
 ## Platform Requirements
 
 **Development:**
-- Rust 1.80.0+ stable with cargo/rustc (`INSTALL.md`)
-- Python 3.11+ for bindings (`pyo3/pyproject.toml` `requires-python = ">=3.11"`); README/INSTALL state 3.10-3.12 tested, with README also mentioning Python 3.8+ in one place
-- maturin >=1.0,<2.0 for extension builds; conda/uv installation paths documented in `README.md`
-- Optional: pre-commit, MkDocs Material (+ `docs/requirements.txt`, which is referenced by `.github/workflows/docs.yml` but does not exist)
+- Install stable Rust/Cargo, a C compiler and linker for native compression dependencies, and Git; follow `docs/DEVELOPMENT.md` and build with `Cargo.toml`. Linux and macOS are exercised by `.github/workflows/ci.yml`; Windows is mentioned in `README.md` but has no CI coverage.
+- For bindings, install CPython 3.11+ and Maturin >=1,<2 in a virtual environment as declared by `pyo3/pyproject.toml`; select the intended interpreter with `PYO3_PYTHON` when multiple interpreters exist.
+- Provide writable input/output locations and temporary storage. Merge temporary files default to `std::env::temp_dir()` in `src/database/merge_config.rs`; override per operation with `--temp-dir` from `src/cli/args.rs` when capacity or isolation matters.
+- Do not rely on the machine-specific shell helpers in `scripts/` or `pyo3/build_with_python.sh` without adapting their absolute paths and platform flags.
 
 **Production:**
-- Self-contained native binary compiled to `target/release/rustkmer`; README claims Linux, macOS, Windows support
-- Python wheel (`pyrustkmer`) installable via pip; distribution channels documented: crates.io (`cargo install rustkmer`), PyPI/conda-forge/uv in `README.md` and `docs/getting-started/installation.md`
-- CI runs on `ubuntu-latest` and `macos-latest` (`.github/workflows/ci.yml`); no Windows CI
+- Deploy a native `target/release/rustkmer` executable, embed the root `rlib`, or install a `pyrustkmer` wheel built from `pyo3/`; no daemon, HTTP server, container runtime, external database, or cloud service is required by `src/main.rs`, `Cargo.toml`, or `pyo3/Cargo.toml`.
+- Use local filesystem capacity appropriate for FASTA/FASTQ, RKDB, report, and merge-temp data in `src/io/`, `src/database/`, and `src/report/`. No fixed memory/disk minimum is enforced by the manifests.
+- Set `rustkmer merge --max-memory` explicitly for predictable operation. `src/database/merge_config.rs` derives its default from 50% of `/proc/meminfo` on Unix when available and otherwise falls back to 32 GiB; the fallback is not a portability guarantee.
+- The release profiles in `Cargo.toml` and `pyo3/Cargo.toml` favor optimized native artifacts (`lto`, one codegen unit, abort on panic). Distribute a wheel matching the target OS/architecture and CPython ABI rather than treating the extension as pure Python.
 
 ---
 
-*Stack analysis: 2026-10-07*
+*Stack analysis: 2026-12-20*
