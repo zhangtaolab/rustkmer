@@ -273,16 +273,29 @@ impl ExternalSortMerger {
             for chunk_result in stream_iter {
                 let chunk = chunk_result?;
                 for entry in chunk {
-                    let processed_kmer = if self.canonical {
+                    // CR-02: when any input is canonical the output header
+                    // promises canonical k-mers (format.rs:1799, "Mixed
+                    // canonical modes detected - converting all to canonical
+                    // mode"). Canonicalize ONCE and use that value for BOTH
+                    // the bucket prefix AND the written record. The old code
+                    // bucketed by the canonical prefix but WROTE the raw
+                    // k-mer, so the two orientations of one k-mer survived
+                    // the per-bucket dedup as distinct raw keys — a
+                    // mislabeled, double-counted output under canonical=true.
+                    // Canonical shards put both orientations in ONE bucket,
+                    // where the existing per-bucket dedup collapses them
+                    // with summed counts. Pure-raw merges (canonical=false)
+                    // are unchanged: raw bucket, raw write.
+                    let stored = if self.canonical {
                         canonical_kmer_u128(entry.kmer, self.kmer_size).unwrap_or(entry.kmer)
                     } else {
                         entry.kmer
                     };
 
-                    let prefix = self.get_prefix_4mer(processed_kmer);
+                    let prefix = self.get_prefix_4mer(stored);
 
                     if prefix < self.num_buckets {
-                        bucket_buffers[prefix].extend_from_slice(&entry.kmer.to_le_bytes());
+                        bucket_buffers[prefix].extend_from_slice(&stored.to_le_bytes());
                         bucket_buffers[prefix].extend_from_slice(&entry.count.to_le_bytes());
                         file_kmers += 1;
 
