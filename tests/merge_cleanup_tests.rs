@@ -682,3 +682,123 @@ fn prefix_cache_streaming_conserves_multi_batch_shard() {
         "streaming and memory routes must agree on identical inputs"
     );
 }
+
+/// CR-02 regression gate (plan 03-13): a MIXED canonical+raw prefix-cache
+/// merge must store CANONICAL k-mers and collapse the two orientations of one
+/// k-mer into ONE record with the summed count, under a truthful
+/// canonical=true header — exactly what format.rs:1799 promises ("Mixed
+/// canonical modes detected - converting all to canonical mode").
+///
+/// Pre-fix defect: `split_files_by_prefix` bucketed by the CANONICAL prefix
+/// but WROTE the raw k-mer, so S (from the canonical input) and RC(S) (from
+/// the raw input) survived the per-bucket dedup as two distinct raw keys:
+/// the output carried BOTH orientations under a header claiming
+/// canonical=true — mislabeled and double-counted. Observed RED pre-fix:
+/// two records (S,3) and (RC,4) instead of one (CANON,7).
+#[test]
+fn prefix_cache_mixed_canonical_merge_stores_canonical_and_collapses_orientations() {
+    use rustkmer::kmer::encoding::{encode_kmer_bytes_u128, reverse_complement_u128};
+
+    let parent = TempDir::new().unwrap();
+
+    // S and RC(S) built with the PRODUCTION encoders, not hand-computed
+    // constants. S is the lexicographically smaller orientation here; the
+    // assertion documents that rather than hardcoding it.
+    let s = encode_kmer_bytes_u128(b"AAAACCCCGGGGTTTTAAAAA").unwrap();
+    let rc = reverse_complement_u128(s, K as usize);
+    let canon = canonical_kmer_u128(s, K as usize).unwrap();
+    assert_eq!(canon, s.min(rc), "S must be the canonical orientation here");
+    assert_ne!(s, rc, "the two orientations must be distinct keys");
+
+    // Input A: canonical DB holding S. Input B: RAW DB holding RC(S).
+    let db_a = create_database_from_kmers(vec![(s, 3)], K, true, true).unwrap();
+    let db_b = create_database_from_kmers(vec![(rc, 4)], K, false, true).unwrap();
+    let path_a = parent.path().join("mixed_canonical_a.rkdb");
+    let path_b = parent.path().join("mixed_raw_b.rkdb");
+    db_a.write_to_file(&path_a).unwrap();
+    db_b.write_to_file(&path_b).unwrap();
+
+    // Small shards -> per-bucket hashmap; the defect lives in the shared
+    // `split_files_by_prefix`, so it is route-independent.
+    let config = MergeConfig {
+        temp_dir: parent.path().to_path_buf(),
+        use_prefix_cache: true,
+        merge_mode: "auto".to_string(),
+        max_memory_usage: 64 * 1024 * 1024,
+        keep_intermediate: false,
+        ..Default::default()
+    };
+    let out = parent.path().join("mixed_merged.rkdb");
+    let summary = RKDatabase::merge_databases_to_path(&[path_a, path_b], &config, &out)
+        .expect("mixed canonical+raw prefix-cache merge must succeed");
+    assert!(summary.canonical, "the merge advertises canonical output");
+
+    let merged = RKDatabase::from_file_path(&out).unwrap();
+    assert!(
+        merged.header.canonical,
+        "the output header must claim canonical=true (the format.rs:1799 promise)"
+    );
+    // EXACTLY ONE record: the canonical k-mer with the SUMMED count (3+4).
+    assert_eq!(
+        merged.all_kmers().unwrap(),
+        vec![(canon, 7)],
+        "CR-02: both orientations must collapse to ONE canonical record with the summed count"
+    );
+    // total_kmers is the RECORD count (IN-03, locked by 03-16), NOT the sum
+    // of counts: one collapsed record -> 1. The plan text said 7 here, which
+    // contradicts that semantics — see the 03-13 SUMMARY deviation note.
+    assert_eq!(merged.header.total_kmers, 1);
+    assert_eq!(summary.total_kmers, 1);
+}
+
+/// CR-02 control (plan 03-13): a PURE-RAW merge (all inputs canonical=false)
+/// must NOT be forced into canonicalization — both orientations survive as
+/// separate records under canonical=false. This pins the fix to the
+/// advertised canonical output, not a blanket behaviour change. GREEN both
+/// pre-fix and post-fix.
+#[test]
+fn prefix_cache_pure_raw_merge_does_not_force_canonicalization() {
+    use rustkmer::kmer::encoding::{encode_kmer_bytes_u128, reverse_complement_u128};
+
+    let parent = TempDir::new().unwrap();
+    let s = encode_kmer_bytes_u128(b"AAAACCCCGGGGTTTTAAAAA").unwrap();
+    let rc = reverse_complement_u128(s, K as usize);
+    assert_ne!(s, rc, "the two orientations must be distinct keys");
+
+    // BOTH inputs raw: no canonical promise is made, none may be forced.
+    let db_a = create_database_from_kmers(vec![(s, 3)], K, false, true).unwrap();
+    let db_b = create_database_from_kmers(vec![(rc, 4)], K, false, true).unwrap();
+    let path_a = parent.path().join("pure_raw_a.rkdb");
+    let path_b = parent.path().join("pure_raw_b.rkdb");
+    db_a.write_to_file(&path_a).unwrap();
+    db_b.write_to_file(&path_b).unwrap();
+
+    let config = MergeConfig {
+        temp_dir: parent.path().to_path_buf(),
+        use_prefix_cache: true,
+        merge_mode: "auto".to_string(),
+        max_memory_usage: 64 * 1024 * 1024,
+        keep_intermediate: false,
+        ..Default::default()
+    };
+    let out = parent.path().join("pure_raw_merged.rkdb");
+    let summary = RKDatabase::merge_databases_to_path(&[path_a, path_b], &config, &out)
+        .expect("pure-raw prefix-cache merge must succeed");
+    assert!(!summary.canonical, "a pure-raw merge must stay raw");
+
+    let merged = RKDatabase::from_file_path(&out).unwrap();
+    assert!(
+        !merged.header.canonical,
+        "no forced canonicalization on a pure-raw merge"
+    );
+    // BOTH records survive, sorted by key (the output is always sorted).
+    let mut expected = vec![(s, 3u32), (rc, 4u32)];
+    expected.sort_by_key(|(k, _)| *k);
+    assert_eq!(
+        merged.all_kmers().unwrap(),
+        expected,
+        "a pure-raw merge must keep both orientations as distinct records"
+    );
+    assert_eq!(merged.header.total_kmers, 2);
+    assert_eq!(summary.total_kmers, 2);
+}
