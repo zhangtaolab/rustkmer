@@ -398,7 +398,24 @@ pub struct StreamingMergeIterator {
     /// iterator reported a clean, shorter merge. Silent truncation of a merge is
     /// exactly the defect class plan 03-01 found twice (200 k-mers in, 5 out).
     /// Threat T-03-26.
+    ///
+    /// WR-03 (plan 03-16): the error branch returns the first failure
+    /// IMMEDIATELY (reconstructed, because `ProcessingError` is not `Clone`)
+    /// and LEAVES this copy set, so the sticky-termination guard below reports
+    /// the stored first failure once more on the next call and then ends.
+    /// The old branch `.take()`-d this field for the immediate return, which
+    /// made the guard unreachable and let healthy runs keep emitting `Ok`
+    /// after the `Err` — silent truncation of the failed run (T-03-61).
     pending_error: Option<ProcessingError>,
+    /// WR-03 (plan 03-16, threat T-03-61): sticky termination. Set by the
+    /// error branch together with a heap/current-state clear; once set, the
+    /// iterator is FINISHED for good — the guard at the top of `next()`
+    /// reports the stored first failure once and every later call returns
+    /// `None`. No `Ok` record can ever be emitted after an `Err`, for ANY
+    /// consumer (a `?`/`collect::<Result<..>>` consumer aborts at the first
+    /// error; a manual consumer may observe the stored error twice but never
+    /// a record after it).
+    terminated: bool,
 }
 
 impl StreamingMergeIterator {
@@ -414,6 +431,7 @@ impl StreamingMergeIterator {
             current_kmer: None,
             current_count: 0,
             pending_error: None,
+            terminated: false,
         }
     }
 
@@ -425,6 +443,7 @@ impl StreamingMergeIterator {
             current_kmer: None,
             current_count: 0,
             pending_error: None,
+            terminated: false,
         }
     }
 }
@@ -433,15 +452,23 @@ impl Iterator for StreamingMergeIterator {
     type Item = Result<(u128, u32), ProcessingError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Report a refill failure observed on the previous call BEFORE draining
-        // further. The iterator is then finished: the run it belonged to has
-        // already been abandoned mid-drain, so there is no consistent point to
-        // resume from and no partial run may be emitted beside the error.
-        if let Some(err) = self.pending_error.take() {
+        // WR-03 sticky-termination guard (plan 03-16, threat T-03-61): once
+        // the error branch has fired, the iterator is FINISHED — the run the
+        // failure belonged to was abandoned mid-drain, so there is no
+        // consistent point to resume from and no partial run may be emitted
+        // beside the error. The first call after the error reports the stored
+        // FIRST failure once (the immediate return already delivered a
+        // reconstructed copy); every later call returns `None`. No `Ok` can
+        // ever follow an `Err`. Pre-fix this guard keyed on
+        // `pending_error.take()`, but the error branch had already taken the
+        // error for its immediate return, so the guard never fired and the
+        // heap kept draining HEALTHY runs after the failure (the documented
+        // "the iterator is then finished" contract was false on that path).
+        if self.terminated {
+            self.heap.clear();
             self.current_kmer = None;
             self.current_count = 0;
-            self.heap.clear();
-            return Some(Err(err));
+            return self.pending_error.take().map(Err);
         }
 
         while let Some(merge_item) = self.heap.pop() {
@@ -477,26 +504,37 @@ impl Iterator for StreamingMergeIterator {
                     // draining the same run must never mask the one that
                     // explains where the data stopped being trustworthy.
                     //
-                    // The popped `merge_item` is deliberately NOT re-queued and
-                    // the heap / `current_kmer` / `current_count` are left
-                    // untouched, so no k-mer is double-counted if a caller ever
-                    // retries and no partial run is emitted beside the error.
+                    // WR-03 (plan 03-16, threat T-03-61): build the message
+                    // once, store a copy in `pending_error` and LEAVE IT SET,
+                    // then reconstruct the error for the immediate return
+                    // (`ProcessingError` is not `Clone`). The old code
+                    // `.take()`-d `pending_error` here, so the top-of-`next()`
+                    // guard never fired on the following call and the iterator
+                    // resumed draining the HEALTHY runs — `Ok` records after
+                    // the `Err`, silently truncating the failed run.
+                    let msg = format!(
+                        "Failed to read k-mer entry from chunk file '{}': {}",
+                        self._temp_files[merge_item.file_index].display(),
+                        e
+                    );
                     if self.pending_error.is_none() {
-                        self.pending_error = Some(ProcessingError::io_error(format!(
-                            "Failed to read k-mer entry from chunk file '{}': {}",
-                            self._temp_files[merge_item.file_index].display(),
-                            e
-                        )));
+                        self.pending_error = Some(ProcessingError::io_error(msg.clone()));
                     }
+                    // Sticky termination: the iterator is finished for good.
+                    // Clear the heap and the half-accumulated run so no k-mer
+                    // can be emitted after the error and none is double-counted
+                    // if a caller ever retries; the guard above reports the
+                    // stored first failure once, then `None` forever.
+                    self.terminated = true;
+                    self.heap.clear();
+                    self.current_kmer = None;
+                    self.current_count = 0;
                     // Return IMMEDIATELY rather than falling through to the
                     // `match &self.current_kmer` emit arm: falling through
                     // would emit the half-accumulated run AND the error on a
                     // later call — a partial run beside the error, which is the
                     // exact ambiguity this rule exists to prevent.
-                    return Some(Err(self
-                        .pending_error
-                        .take()
-                        .expect("pending_error was just set")));
+                    return Some(Err(ProcessingError::io_error(msg)));
                 }
             }
 
