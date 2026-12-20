@@ -828,15 +828,13 @@ mod tests {
                 result.as_ref().ok()
             );
         }
-        for result in &results {
-            if let Ok((kmer, _)) = result {
-                assert!(
-                    *kmer != 0x2000 && *kmer != 0x3000,
-                    "the healthy run's k-mer {:#x} must never be emitted after the \
-                     read error (WR-03)",
-                    kmer
-                );
-            }
+        for (kmer, _) in results.iter().flatten() {
+            assert!(
+                *kmer != 0x2000 && *kmer != 0x3000,
+                "the healthy run's k-mer {:#x} must never be emitted after the \
+                 read error (WR-03)",
+                kmer
+            );
         }
     }
 
