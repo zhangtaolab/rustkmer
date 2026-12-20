@@ -709,4 +709,156 @@ mod tests {
              k-mer present, including the last"
         );
     }
+
+    /// WR-03 (plan 03-16, threat T-03-61): termination after a read error
+    /// must be STICKY. The error branch used to `.take()` `pending_error`
+    /// for the immediate return, so the top-of-`next()` guard never fired
+    /// on the following call and the iterator resumed draining the HEALTHY
+    /// runs — emitting `Ok` records after the `Err` and silently truncating
+    /// the failed run while the merge appeared to continue.
+    ///
+    /// The damaged "chunk" is a DIRECTORY: on Linux `File::open(dir)`
+    /// succeeds but `KmerEntry::read_from` on it fails with EISDIR
+    /// (`IsADirectory`), NOT `UnexpectedEof` — so it hits the error branch,
+    /// not the normal-end arm (mirrors the directory-shard technique in
+    /// `prefix_cache_merge.rs`'s failed-bucket test). A directory is used
+    /// rather than chmod 000 so the test does not depend on running as a
+    /// non-root user. Platform assumption: Linux directory-read semantics.
+    #[test]
+    fn iterator_emits_no_records_after_a_read_error() {
+        let temp_dir = tempfile::tempdir().unwrap();
+
+        // Healthy run: two records that must NEVER appear after the error.
+        let healthy = temp_dir.path().join("healthy.chunk");
+        let mut bytes = Vec::new();
+        KmerEntry::new(0x2000, 5).write_to(&mut bytes).unwrap();
+        KmerEntry::new(0x3000, 7).write_to(&mut bytes).unwrap();
+        std::fs::write(&healthy, &bytes).unwrap();
+
+        // Damaged run: a directory standing in for a chunk file.
+        let dir_path = temp_dir.path().join("damaged_dir.chunk");
+        std::fs::create_dir(&dir_path).unwrap();
+
+        // The damaged run carries the SMALLEST k-mer: `MergeItem`'s reversed
+        // `Ord` makes the heap a min-heap on kmer, so it pops FIRST and its
+        // refill errors before any healthy record can be emitted.
+        let mut heap = BinaryHeap::new();
+        heap.push(MergeItem {
+            kmer: 0x1000,
+            count: 1,
+            file_index: 0,
+        });
+        heap.push(MergeItem {
+            kmer: 0x2000,
+            count: 5,
+            file_index: 1,
+        });
+
+        let file_readers = vec![
+            BufReader::new(File::open(&dir_path).unwrap()),
+            BufReader::new(File::open(&healthy).unwrap()),
+        ];
+        let temp_files = vec![dir_path.clone(), healthy.clone()];
+        let mut iter = StreamingMergeIterator::new(heap, file_readers, temp_files);
+        let results: Vec<Result<(u128, u32), ProcessingError>> = iter.by_ref().collect();
+
+        // The first result is the read error, naming the damaged path.
+        let first = results
+            .first()
+            .expect("the damaged run must produce a result");
+        let err = first
+            .as_ref()
+            .expect_err("the first-popped damaged run must return Err, not Ok");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&dir_path.display().to_string()),
+            "the error must name the damaged chunk path '{}', got: {}",
+            dir_path.display(),
+            msg
+        );
+
+        // NO `Ok` may appear after the first `Err` — the healthy run's
+        // records must never be emitted post-error (pre-fix they were:
+        // Ok((0x2000, 5)) and Ok((0x3000, 7)) followed the Err).
+        for (i, result) in results.iter().enumerate().skip(1) {
+            assert!(
+                result.is_err(),
+                "no Ok record may be emitted after the first Err (WR-03 sticky \
+                 termination); result {} was Ok({:?}) — the healthy run continued \
+                 after the failed run was silently truncated",
+                i,
+                result.as_ref().ok()
+            );
+        }
+        for result in &results {
+            if let Ok((kmer, _)) = result {
+                assert!(
+                    *kmer != 0x2000 && *kmer != 0x3000,
+                    "the healthy run's k-mer {:#x} must never be emitted after the \
+                     read error (WR-03)",
+                    kmer
+                );
+            }
+        }
+    }
+
+    /// Healthy control for the sticky-termination change: two healthy runs
+    /// merge to ALL their records in k-mer order and then report `None` —
+    /// the termination hardening must not regress valid-input merges.
+    /// Seeded exactly like `merge_sorted_chunks`: each run's FIRST record is
+    /// read from its reader to seed the heap, so the reader sits AFTER the
+    /// head and refill never re-reads it.
+    #[test]
+    fn healthy_iterator_emits_all_records_then_none() {
+        let temp_dir = tempfile::tempdir().unwrap();
+
+        let run_a = temp_dir.path().join("run_a.chunk");
+        let mut bytes_a = Vec::new();
+        KmerEntry::new(0x1000, 1).write_to(&mut bytes_a).unwrap();
+        KmerEntry::new(0x3000, 3).write_to(&mut bytes_a).unwrap();
+        std::fs::write(&run_a, &bytes_a).unwrap();
+
+        let run_b = temp_dir.path().join("run_b.chunk");
+        let mut bytes_b = Vec::new();
+        KmerEntry::new(0x2000, 2).write_to(&mut bytes_b).unwrap();
+        KmerEntry::new(0x4000, 4).write_to(&mut bytes_b).unwrap();
+        std::fs::write(&run_b, &bytes_b).unwrap();
+
+        let mut reader_a = BufReader::new(File::open(&run_a).unwrap());
+        let mut reader_b = BufReader::new(File::open(&run_b).unwrap());
+        let head_a = KmerEntry::read_from(&mut reader_a).unwrap();
+        let head_b = KmerEntry::read_from(&mut reader_b).unwrap();
+        let mut heap = BinaryHeap::new();
+        heap.push(MergeItem {
+            kmer: head_a.kmer,
+            count: head_a.count,
+            file_index: 0,
+        });
+        heap.push(MergeItem {
+            kmer: head_b.kmer,
+            count: head_b.count,
+            file_index: 1,
+        });
+
+        let file_readers = vec![reader_a, reader_b];
+        let temp_files = vec![run_a.clone(), run_b.clone()];
+        let mut iter = StreamingMergeIterator::new(heap, file_readers, temp_files);
+        let merged: Vec<(u128, u32)> = iter
+            .by_ref()
+            .map(|r| r.expect("healthy runs must not produce an error"))
+            .collect();
+        assert_eq!(
+            merged,
+            vec![(0x1000, 1), (0x2000, 2), (0x3000, 3), (0x4000, 4)],
+            "two healthy runs must merge to every record in k-mer order"
+        );
+        assert!(
+            iter.next().is_none(),
+            "a fully drained healthy iterator must report None"
+        );
+        assert!(
+            iter.next().is_none(),
+            "a finished healthy iterator must stay finished"
+        );
+    }
 }
