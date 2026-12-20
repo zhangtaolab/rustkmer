@@ -17,16 +17,16 @@ Requirements for this performance milestone. Each maps to a roadmap phase (trace
 
 ### Bounded Merge
 
-- [ ] **MERGE-01**: Merge defaults to the streaming / external-sort path (not the all-in-memory path), so human-scale merges no longer OOM
-- [ ] **MERGE-02**: Merge respects a memory budget via admission control — it estimates required memory and routes to streaming when the estimate exceeds the budget
-- [ ] **MERGE-03**: A failed or interrupted streaming merge cleans up its temporary shard files (RAII guard) — no silent disk exhaustion
-- [ ] **MERGE-04**: `pyrustkmer`'s `PyDatabase` merge uses the same bounded path as the CLI
+- [x] **MERGE-01**: Merge defaults to the streaming / external-sort path (not the all-in-memory path), so human-scale merges no longer OOM
+- [x] **MERGE-02**: Merge respects a memory budget via admission control — it estimates required memory and routes to streaming when the estimate exceeds the budget
+- [x] **MERGE-03**: A failed or interrupted streaming merge cleans up its temporary shard files (RAII guard) — no silent disk exhaustion
+- [x] **MERGE-04**: `pyrustkmer`'s `PyDatabase` merge uses the same bounded path as the CLI
 
 ### Dense Storage
 
-- [ ] **DENSE-01**: K-mers for k ≤ 32 are stored as `u64` (8 bytes) instead of `u128`, roughly halving counting memory for the common case
-- [ ] **DENSE-02**: Dense storage is transparent to existing readers — current `.rkdb` v2 files and queries keep working (backward/forward compatible); if a format bump turns out to be required, the tradeoff is surfaced as an explicit decision with a migration path before it lands
-- [ ] **DENSE-03**: Canonicalization stays correct under `u64` packing — counts match the `u128` path exactly
+- [x] **DENSE-01**: K-mers for k ≤ 32 are stored as `u64` (8 bytes) instead of `u128`, roughly halving counting memory for the common case
+- [x] **DENSE-02**: Dense storage is transparent to existing readers — current `.rkdb` v2 files and queries keep working (backward/forward compatible); if a format bump turns out to be required, the tradeoff is surfaced as an explicit decision with a migration path before it lands
+- [x] **DENSE-03**: Canonicalization stays correct under `u64` packing — counts match the `u128` path exactly
 
 ### Benchmark / Validation
 
@@ -91,13 +91,13 @@ Explicitly excluded from this milestone. Documented to prevent scope creep.
 | PCOUNT-02 | Phase 2 | Complete |
 | PCOUNT-03 | Phase 2 | Complete |
 | PCOUNT-04 | Phase 2 | Complete |
-| MERGE-01 | Phase 3 | Gaps Found |
-| MERGE-02 | Phase 3 | Gaps Found |
-| MERGE-03 | Phase 3 | Gaps Found |
-| MERGE-04 | Phase 3 | Gaps Found |
-| DENSE-01 | Phase 3 | Gaps Found |
-| DENSE-02 | Phase 3 | Gaps Found |
-| DENSE-03 | Phase 3 | Gaps Found |
+| MERGE-01 | Phase 3 | Complete |
+| MERGE-02 | Phase 3 | Complete |
+| MERGE-03 | Phase 3 | Complete |
+| MERGE-04 | Phase 3 | Complete |
+| DENSE-01 | Phase 3 | Complete |
+| DENSE-02 | Phase 3 | Complete |
+| DENSE-03 | Phase 3 | Complete |
 | BENCH-01 | Phase 4 | Pending |
 | BENCH-02 | Phase 4 | Pending |
 | BENCH-03 | Phase 4 | Pending |

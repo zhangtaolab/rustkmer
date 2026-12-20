@@ -1,0 +1,33 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": "v1.0",
+  "phases": [
+    {
+      "number": "1",
+      "name": "Foundation & Quality",
+      "status": "complete"
+    },
+    {
+      "number": "2",
+      "name": "Parallel Counting",
+      "status": "complete"
+    },
+    {
+      "number": "3",
+      "name": "Memory Safety",
+      "status": "complete"
+    },
+    {
+      "number": "4",
+      "name": "Benchmark & Validation",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step (plan phase 4)",
+    "reason": "Phase 4 of 4 — needs a plan"
+  },
+  "updated_at": "2026-12-20T15:57:30.655Z"
+}
