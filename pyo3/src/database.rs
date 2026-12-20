@@ -1324,9 +1324,13 @@ impl PyDatabase {
     ///
     /// This static method merges multiple k-mer databases into a single output database.
     /// The merge goes through the same bounded core the CLI uses
-    /// (`RKDatabase::merge_databases`): the total k-mer count is read from the
-    /// 42-byte `.rkdb` headers, compared against the memory budget, and the
-    /// merge is routed to the in-memory or the streaming path accordingly.
+    /// (`RKDatabase::merge_databases_to_path`): the total k-mer count is read
+    /// from the 42-byte `.rkdb` headers, compared against the memory budget,
+    /// and the merge is routed to the in-memory or the streaming path
+    /// accordingly. The output file is written AS PART OF the merge — the
+    /// streaming path emits `.rkdb` bytes as records are yielded and the
+    /// prefix-cache path renames its completed output onto the destination —
+    /// so the merged dataset is never held in RAM just to be saved afterwards.
     ///
     /// Args:
     ///     databases: List of database file paths to merge
@@ -1341,7 +1345,8 @@ impl PyDatabase {
     ///         streams.
     ///
     /// Returns:
-    ///     None (the merged database is saved to the specified output path)
+    ///     None (the merged database is written to the specified output path
+    ///     as part of the merge itself)
     ///
     /// Raises:
     ///     PyValueError: If databases list is empty, files don't exist, or
@@ -1432,29 +1437,31 @@ impl PyDatabase {
             ..defaults
         };
 
-        // Call Rust core merge functionality.
+        // Call Rust core merge functionality — the bounded, path-shaped entry
+        // point (CR-02 / G2b), the same one the CLI calls.
         //
-        // This is the same bounded dispatcher the CLI calls, so the header-only
-        // estimator (D-01), the hard route to streaming when over budget
-        // (MERGE-02) and the over-budget `merge_mode="memory"` rejection
-        // (D-02) apply here by inheritance rather than by duplication. The
-        // rejection surfaces as a PyRuntimeError carrying the core's message,
-        // which names both the memory mode and the streaming alternative.
-        let merged_db = RKDatabase::merge_databases(&input_paths, &config).map_err(|e| {
-            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
-                "Merge operation failed: {}",
-                e
-            ))
-        })?;
-
-        // Save merged database to output file
-        let output_path = Path::new(&output);
-        merged_db.write_to_file(output_path).map_err(|e| {
-            PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
-                "Failed to save merged database to {}: {}",
-                output, e
-            ))
-        })?;
+        // The header-only estimator (D-01), the hard route to streaming when
+        // over budget (MERGE-02) and the over-budget `merge_mode="memory"`
+        // rejection (D-02) apply here by inheritance rather than by
+        // duplication. The rejection surfaces as a PyRuntimeError carrying
+        // the core's message, which names both the memory mode and the
+        // streaming alternative.
+        //
+        // The output file is written AS PART OF the merge: the streaming path
+        // emits `.rkdb` bytes as records are yielded, the prefix-cache path
+        // renames its completed output onto the destination. There is no
+        // separate save step and no materialized RKDatabase — the former
+        // `Failed to save merged database to {output}` error path is gone
+        // because a save failure is now a merge failure, surfaced under the
+        // same `Merge operation failed:` prefix.
+        RKDatabase::merge_databases_to_path(&input_paths, &config, Path::new(&output)).map_err(
+            |e| {
+                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
+                    "Merge operation failed: {}",
+                    e
+                ))
+            },
+        )?;
 
         Ok(())
     }

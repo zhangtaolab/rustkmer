@@ -439,33 +439,35 @@ pub fn execute_merge(args: &MergeArgs) -> Result<()> {
         }
     }
 
-    // Perform merge
+    // Perform merge — the bounded, path-shaped entry point (CR-02 / G2b).
+    // The merged `.rkdb` is written straight to args.output as the merge
+    // yields records; no materialized RKDatabase is held in RAM just to be
+    // written back out. The destination is announced BEFORE the merge starts
+    // so the user sees where a long merge is writing (same text as before).
     if args.verbose {
         eprintln!("Starting merge operation...");
     }
 
-    let merged_db = RKDatabase::merge_databases(&args.input, &config)?;
-
-    // Save merged database
     if !args.quiet {
         eprintln!("Saving merged database to: {}", args.output.display());
     }
 
-    merged_db.to_file_path(&args.output)?;
+    let summary = RKDatabase::merge_databases_to_path(&args.input, &config, &args.output)?;
 
-    // Report results
+    // Report results — every label is byte-identical to the pre-change text;
+    // the four values now come from MergeSummary instead of a materialized
+    // database's header.
     let elapsed = start_time.elapsed();
     if !args.quiet {
         eprintln!("Merge completed successfully!");
         eprintln!("  Total input databases: {}", args.input.len());
         eprintln!("  Output database: {}", args.output.display());
-        eprintln!("  K-mer size: {}", merged_db.kmer_size());
-        eprintln!("  Total k-mers: {}", merged_db.total_kmers());
+        eprintln!("  K-mer size: {}", summary.kmer_size);
+        eprintln!("  Total k-mers: {}", summary.total_kmers);
         eprintln!("  Time elapsed: {:.2}s", elapsed.as_secs_f64());
 
-        let info = merged_db.header();
-        eprintln!("  Canonical mode: {}", info.canonical);
-        eprintln!("  Sorted: {}", info.sorted);
+        eprintln!("  Canonical mode: {}", summary.canonical);
+        eprintln!("  Sorted: {}", summary.sorted);
     }
 
     Ok(())
@@ -504,14 +506,32 @@ pub fn parse_memory_size(size_str: &str) -> Result<usize, String> {
         .parse()
         .map_err(|_| format!("Invalid number: {}", number_str))?;
 
+    // WR-05: every unit multiplier is `checked_mul`. The pre-fix plain
+    // `number * 1024 * ...` chains panicked on arithmetic overflow in a debug
+    // build BEFORE the bound checks below ran — and the PyO3 binding calls
+    // this exact function for `max_memory=`, so a Python caller could abort
+    // the host interpreter. Any overflow now maps to the SAME `Err` the
+    // existing ceiling returns, so out-of-range behaviour is unchanged except
+    // that it is an error instead of a panic.
     let bytes = match unit {
-        "B" => number,
-        "KB" => number * 1024,
-        "MB" => number * 1024 * 1024,
-        "GB" => number * 1024 * 1024 * 1024,
-        "TB" => number * 1024 * 1024 * 1024 * 1024,
-        "" => number, // Default to bytes
+        "B" => Some(number),
+        "KB" => number.checked_mul(1024),
+        "MB" => number.checked_mul(1024).and_then(|b| b.checked_mul(1024)),
+        "GB" => number
+            .checked_mul(1024)
+            .and_then(|b| b.checked_mul(1024))
+            .and_then(|b| b.checked_mul(1024)),
+        "TB" => number
+            .checked_mul(1024)
+            .and_then(|b| b.checked_mul(1024))
+            .and_then(|b| b.checked_mul(1024))
+            .and_then(|b| b.checked_mul(1024)),
+        "" => Some(number), // Default to bytes
         _ => return Err(format!("Unknown unit: {}", unit)),
+    };
+    let bytes = match bytes {
+        Some(b) => b,
+        None => return Err("Memory size too large (maximum 1TB)".to_string()),
     };
 
     // Validate reasonable bounds
@@ -622,5 +642,57 @@ mod tests {
         assert_eq!(kmer_map.get(&0x1234), Some(&15)); // 10 + 5
         assert_eq!(kmer_map.get(&0x5678), Some(&20));
         assert_eq!(kmer_map.get(&0x9ABC), Some(&15));
+    }
+
+    /// WR-05: an overflowing size must be an ordinary `Err`, never a panic.
+    ///
+    /// Each of the four inputs below is the REAL overflow boundary for its
+    /// unit — the numeric part parses as `usize`, and its k-fold `* 1024`
+    /// product reaches `usize::MAX + 1` (2^64), so each one actually reaches
+    /// the multiplication it targets. Pre-fix, every one of them panicked on
+    /// arithmetic overflow in a debug build before any bound check ran; the
+    /// PyO3 binding calls this same parser for `max_memory=`, so the panic
+    /// was reachable from Python and could abort the host interpreter.
+    #[test]
+    fn parse_memory_size_rejects_an_overflowing_size_without_panicking() {
+        // KB: numeric part == usize::MAX exactly; the 1st multiply overflows.
+        // MB: 2^44 — 1st multiply fits (2^54), the 2nd reaches 2^64.
+        // GB: 2^34 — first two fit, the 3rd reaches 2^64.
+        // TB: 2^24 — first three fit, the 4th reaches 2^64.
+        for input in [
+            "18446744073709551615KB",
+            "17592186044416MB",
+            "17179869184GB",
+            "16777216TB",
+        ] {
+            let result = parse_memory_size(input);
+            assert!(
+                result.is_err(),
+                "{} must be rejected, got {:?}",
+                input,
+                result
+            );
+            let err = result.unwrap_err();
+            assert!(
+                err.contains("too large"),
+                "{} must map to the existing ceiling error, got: {}",
+                input,
+                err
+            );
+        }
+
+        // The DIFFERENT case, stated separately: a numeric part above
+        // usize::MAX fails earlier, at `.parse::<usize>()`, with a different
+        // message. That path was always safe (no panic) and is unchanged by
+        // the fix — it is NOT a claim that the parser returns "too large".
+        let result = parse_memory_size("99999999999999999999TB");
+        assert!(result.is_err());
+        assert!(
+            result.unwrap_err().contains("Invalid number"),
+            "an over-usize numeric part is rejected by the parser itself"
+        );
+
+        // The fix did not narrow the accepted range.
+        assert_eq!(parse_memory_size("1KB"), Ok(1024));
     }
 }
