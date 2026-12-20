@@ -96,6 +96,42 @@ const STREAMING_BYTES_PER_KMER: u64 = 32;
 /// again O(bucket), not O(N).
 const PREFIX_CACHE_BYTES_PER_KMER: u64 = 32;
 
+/// What a merge produced, as far as the two shipped front-ends report it.
+///
+/// # Why this type exists
+///
+/// The CLI prints four values after a merge and the Python binding returns
+/// nothing at all — and both used to need an entire [`RKDatabase`], and
+/// therefore the entire merged dataset in RAM, resident purely to read four
+/// header fields. The route selected *because* the inputs did not fit was
+/// materializing the whole output to print `Total k-mers: N`.
+///
+/// [`RKDatabase::merge_databases_to_path`] returns this instead, so a production
+/// merge never needs a materialized `RKDatabase` at all.
+///
+/// # What it is NOT
+///
+/// Not a substitute for an [`RKDatabase`]: it holds no entries, cannot be
+/// queried, and carries no per-k-mer counts. It is exactly the header fields the
+/// front-ends report, and nothing else.
+///
+/// [`total_kmers`](Self::total_kmers) carries the RECORD count, the same meaning
+/// as [`DatabaseHeader::total_kmers`] and **not** the sum of counts (IN-03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeSummary {
+    /// k-mer size every input carried, and the output carries.
+    pub kmer_size: usize,
+    /// Number of merged RECORDS written — distinct records, not the sum of
+    /// their `count` fields. The same meaning as [`DatabaseHeader::total_kmers`]
+    /// (IN-03); naming it here would reintroduce the collision that finding
+    /// documented rather than removed.
+    pub total_kmers: u64,
+    /// Whether the merge canonicalized k-mers.
+    pub canonical: bool,
+    /// Whether the output is sorted. The streaming route always is.
+    pub sorted: bool,
+}
+
 /// Database file header containing metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseHeader {
@@ -881,7 +917,7 @@ impl RKDatabase {
     /// The admission-control estimate for one merge route, in bytes.
     ///
     /// This is the single place a route's per-k-mer cost is turned into a
-    /// number. `merge_databases` calls it once, and the result is what the
+    /// number. `resolve_merge_route` calls it once, and the result is what the
     /// budget comparison, the D-02 reject message, and the routing log line all
     /// report — the pre-fix code computed the same quantity in two places with
     /// two literals, which is how they drifted apart.
@@ -917,18 +953,183 @@ impl RKDatabase {
         total_kmers.saturating_mul(per_kmer)
     }
 
+    /// Merge multiple RKDB databases into a new one — MATERIALIZING the result.
+    ///
+    /// # This entry point holds the whole merged dataset in RAM
+    ///
+    /// **`merge_databases` MATERIALIZES.** It returns an [`RKDatabase`], which
+    /// owns a `Vec<KmerEntry>` — one entry per merged record — so calling it
+    /// peaks at roughly the size of the merged output even when the route it
+    /// selects is the streaming one. It exists for library callers that want
+    /// an in-RAM database to query or further transform.
+    ///
+    /// The CLI (`src/cli/commands/merge.rs`) and the Python binding
+    /// (`pyo3/src/database.rs`) call [`Self::merge_databases_to_path`] instead
+    /// and never take this path: a production merge writes its output straight
+    /// to the destination file and never holds the merged dataset in RAM
+    /// (CR-02 / gap G2b).
+    ///
+    /// For the `Streaming` and `PrefixCache` routes this shim delegates to
+    /// `merge_databases_to_path`, writing the merged `.rkdb` into a temp file
+    /// inside a process-unique merge subdir, then reads that file back with
+    /// `from_file_path`. The read-back IS the materialization — the price of
+    /// the `RKDatabase` return contract, not a second merge. The `InMemory`
+    /// route keeps its original accumulator implementation verbatim.
+    ///
+    /// # Arguments
+    /// * `input_paths` - Paths to the input database files
+    /// * `config` - Configuration for the merge operation
+    ///
+    /// # Returns
+    /// A new RKDatabase containing the merged k-mers (fully materialized)
+    ///
+    /// # Errors
+    /// Returns an error if:
+    /// - Any input file cannot be read
+    /// - Databases have incompatible k-mer sizes or canonical modes
     /// - Memory is insufficient for the operation
     pub fn merge_databases(
         input_paths: &[std::path::PathBuf],
         config: &crate::database::MergeConfig,
     ) -> crate::error::ProcessingResult<Self> {
-        // WR-06 / threat T-03-35: hoisted to the TOP of the dispatcher.
-        // `merge_databases_streaming` indexes `input_paths[0]` unconditionally,
-        // so an empty input list panicked with an index-out-of-bounds before
-        // any strategy-specific guard could run. One guard here covers all
-        // three routes; the per-strategy guards are left in place as defence in
-        // depth for any direct private-fn caller (removing them would be an
-        // unrequested behaviour change for callers the plan does not own).
+        // MERGE-03 / WR-06: the orphan sweep + empty-input guard, shared with
+        // `merge_databases_to_path` so no route can skip them.
+        Self::merge_prologue(input_paths, config)?;
+
+        match Self::resolve_merge_route(input_paths, config)? {
+            crate::database::MergeStrategy::InMemory => {
+                Self::merge_databases_inmemory(input_paths, config)
+            }
+            crate::database::MergeStrategy::Streaming
+            | crate::database::MergeStrategy::PrefixCache => {
+                // Materialize via the bounded to-path writer, then read the
+                // result back. The temp file lives inside a process-unique
+                // RAII subdir so two concurrent shim merges sharing a
+                // temp_dir cannot overwrite each other (threat T-03-06's
+                // class), and Drop reclaims it on every exit path.
+                let subdir =
+                    crate::database::temp_lifecycle::create_merge_temp_subdir(&config.temp_dir)
+                        .ok();
+                let temp_result = match subdir.as_ref() {
+                    Some(dir) => dir.path().join("merge_databases_result.rkdb"),
+                    None => {
+                        // Subdir unavailable (e.g. temp_dir does not exist
+                        // yet): fall back to a unique name directly in
+                        // config.temp_dir. The merge itself surfaces the real
+                        // I/O error if the directory is unusable.
+                        static SEQ: std::sync::atomic::AtomicU64 =
+                            std::sync::atomic::AtomicU64::new(0);
+                        let nanos = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos())
+                            .unwrap_or(0);
+                        config.temp_dir.join(format!(
+                            "rustkmer-merge-result-{}-{}-{}.rkdb",
+                            std::process::id(),
+                            nanos,
+                            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        ))
+                    }
+                };
+                let outcome = Self::merge_databases_to_path(input_paths, config, &temp_result)
+                    .and_then(|_| Self::from_file_path(&temp_result));
+                if subdir.is_none() {
+                    // No RAII owner for the fallback name — reclaim it
+                    // ourselves, on success and failure alike.
+                    let _ = std::fs::remove_file(&temp_result);
+                }
+                outcome
+            }
+            // `resolve_merge_route` never returns Hybrid; if it ever does,
+            // honour its definition as the in-memory first resort.
+            crate::database::MergeStrategy::Hybrid => {
+                Self::merge_databases_inmemory(input_paths, config)
+            }
+        }
+    }
+
+    /// Merge multiple RKDB databases straight into `output_path`, WITHOUT
+    /// holding the merged dataset in RAM.
+    ///
+    /// This is the bounded entry point the CLI and the Python binding call
+    /// (CR-02 / gap G2b). It shares [`Self::merge_prologue`] (orphan sweep +
+    /// empty-input guard) and [`Self::resolve_merge_route`] with
+    /// [`Self::merge_databases`], so a budget selects the SAME route on both
+    /// surfaces (threat T-03-39) and every route sweeps (MERGE-03).
+    ///
+    /// Per route:
+    /// - `Streaming` — the merged `.rkdb` is written entry by entry as the
+    ///   external merge yields records; working set is O(chunk_size).
+    /// - `PrefixCache` — the external sort writes a complete `.rkdb` inside
+    ///   the merger's RAII subdir and it is RENAMED onto `output_path`: an
+    ///   O(1) handoff that never reads the merged dataset into RAM.
+    /// - `InMemory` — the existing accumulator runs (only selected when the
+    ///   admission model says the dataset fits), then `to_file_path`.
+    ///
+    /// Returns a [`MergeSummary`] — exactly the header fields the front-ends
+    /// report — instead of an [`RKDatabase`], so nothing needs the merged
+    /// entries resident just to print four values.
+    ///
+    /// # Errors
+    /// Returns an error if any input cannot be read, the inputs are
+    /// incompatible, the budget rejects an explicit `merge_mode="memory"`,
+    /// or the destination cannot be written. An error mid-stream propagates
+    /// rather than yielding a summary, so a truncated file is never reported
+    /// as a successful merge (threat T-03-40).
+    pub fn merge_databases_to_path(
+        input_paths: &[std::path::PathBuf],
+        config: &crate::database::MergeConfig,
+        output_path: &std::path::Path,
+    ) -> crate::error::ProcessingResult<MergeSummary> {
+        Self::merge_prologue(input_paths, config)?;
+
+        match Self::resolve_merge_route(input_paths, config)? {
+            crate::database::MergeStrategy::PrefixCache => {
+                Self::merge_databases_prefix_cache_to_path(input_paths, config, output_path)
+            }
+            crate::database::MergeStrategy::Streaming => {
+                Self::merge_databases_streaming_to_path(input_paths, config, output_path)
+            }
+            crate::database::MergeStrategy::InMemory
+            | crate::database::MergeStrategy::Hybrid => {
+                let merged = Self::merge_databases_inmemory(input_paths, config)?;
+                merged.to_file_path(output_path)?;
+                Ok(MergeSummary {
+                    kmer_size: merged.kmer_size(),
+                    total_kmers: merged.total_kmers(),
+                    canonical: merged.is_canonical(),
+                    sorted: merged.header().sorted,
+                })
+            }
+        }
+    }
+
+    /// The startup work EVERY merge route must run, in one place.
+    ///
+    /// Holds the WR-06 empty-input guard and the MERGE-03 orphan sweep, and
+    /// is called as the FIRST statement of BOTH public entry points
+    /// ([`Self::merge_databases`] and [`Self::merge_databases_to_path`]),
+    /// before route resolution. That shape keeps two properties true at once:
+    ///
+    ///   1. exactly ONE sweep call site in the whole merge subsystem (the
+    ///      03-02 invariant — a source grep can check it), and
+    ///   2. every route sweeps, including the in-memory one, because both
+    ///      entry points reach this prologue before they dispatch.
+    ///
+    /// An earlier shape put the sweep at the top of `merge_databases_to_path`
+    /// alone and left the in-memory route on its old body; that either
+    /// orphaned the in-memory route from orphan reclamation or duplicated the
+    /// sweep. Neither is acceptable, so the prologue is separate from the
+    /// route decision.
+    fn merge_prologue(
+        input_paths: &[std::path::PathBuf],
+        config: &crate::database::MergeConfig,
+    ) -> crate::error::ProcessingResult<()> {
+        // WR-06 / threat T-03-35: the streaming writer indexes
+        // `input_paths[0]` unconditionally, so an empty input list must be
+        // rejected before any route runs. One guard here covers all three
+        // routes; the per-strategy guards stay as defence in depth for any
+        // direct private-fn caller.
         if input_paths.is_empty() {
             return Err(crate::error::ProcessingError::new(
                 "At least one input database is required",
@@ -936,19 +1137,32 @@ impl RKDatabase {
         }
 
         // D-06 / MERGE-03: reclaim temp shards orphaned by a merge that could
-        // not clean up after itself — SIGKILL, `panic = "abort"` (this project's
-        // release profile), `process::exit`, power loss. RAII handles the
-        // unwind cases; this handles the ones where `Drop` never runs.
-        //
-        // This is the single sweep call site for the whole merge subsystem, so
-        // it covers all three strategies. It is deliberately placed BEFORE any
-        // temp shard this merge creates, and is a no-op on a temp_dir that does
-        // not exist yet.
+        // not clean up after itself — SIGKILL, `panic = "abort"` (this
+        // project's release profile), `process::exit`, power loss. RAII
+        // handles the unwind cases; this handles the ones where `Drop` never
+        // runs. Deliberately BEFORE any temp shard this merge creates, and a
+        // no-op on a temp_dir that does not exist yet.
         crate::database::temp_lifecycle::sweep_stale_merge_dirs(
             &config.temp_dir,
             crate::database::temp_lifecycle::DEFAULT_MERGE_TEMP_TTL,
         );
 
+        Ok(())
+    }
+
+    /// Resolve which merge route a config selects — shared by BOTH public
+    /// entry points so a budget cannot select different implementations for
+    /// the to-path and in-RAM forms (threat T-03-39).
+    ///
+    /// This is the route decision `merge_databases` used to make inline,
+    /// extracted unchanged: the `use_prefix_cache` early return, the D-02
+    /// over-budget rejection of `merge_mode="memory"`, the explicit
+    /// `merge_mode="streaming"` override, and the `should_use_streaming`
+    /// hard route under `auto`.
+    fn resolve_merge_route(
+        input_paths: &[std::path::PathBuf],
+        config: &crate::database::MergeConfig,
+    ) -> crate::error::ProcessingResult<crate::database::MergeStrategy> {
         // D-01: header-only estimate. The pre-fix loop called
         // `Self::from_file_path(path)` per input, materializing every entry
         // into RAM just to read `total_kmers` — OOMing during the estimate.
@@ -973,8 +1187,32 @@ impl RKDatabase {
         let estimated_memory =
             Self::estimated_bytes_for_route(crate::database::MergeStrategy::InMemory, total_kmers);
 
-        // Use prefix cache merge if enabled
+        // WR-02 ordering — the prefix-cache early return stays ABOVE the D-02
+        // rejection. That ordering IS finding WR-02: with `use_prefix_cache`,
+        // `merge_mode` selects the PER-BUCKET strategy inside
+        // `ExternalSortMerger` (`prefix_cache_merge.rs`'s per-prefix dispatch:
+        // "streaming" / "memory" / threshold-based auto), NOT the merge route,
+        // so the D-02 over-budget rejection of `merge_mode="memory"` is
+        // unreachable on this path.
+        //
+        // DEFERRAL (recorded, not acted on): actually rejecting
+        // `merge_mode == "memory"` when the route is PrefixCache is a
+        // behaviour change for every existing prefix-cache caller and needs
+        // its own decision. Naming the dual meaning with a `log::warn!` is
+        // the part that can be done without changing outcomes, so that is
+        // what this arm does. Re-ordering the early return below the D-02
+        // rejection would silently change merge outcomes — a gap-closure
+        // plan must not do that.
         if config.use_prefix_cache {
+            if config.merge_mode != "auto" {
+                log::warn!(
+                    "use_prefix_cache=true: merge_mode='{}' selects the PER-BUCKET strategy \
+                     inside ExternalSortMerger (prefix_cache_merge.rs), not the merge route; \
+                     the D-02 over-budget rejection of merge_mode='memory' is unreachable \
+                     with --use-prefix-cache",
+                    config.merge_mode
+                );
+            }
             if config.verbose {
                 log::info!(
                     "DEBUG: Using prefix cache merge for {} k-mers (estimated {} bytes)",
@@ -982,7 +1220,7 @@ impl RKDatabase {
                     estimated_memory
                 );
             }
-            return Self::merge_databases_prefix_cache(input_paths, config);
+            return Ok(crate::database::MergeStrategy::PrefixCache);
         }
 
         let over_budget = estimated_memory > config.max_memory_usage as u64;
@@ -990,7 +1228,9 @@ impl RKDatabase {
         // D-02: an explicit `--merge-mode memory` that cannot fit the budget is
         // REJECTED with an actionable error rather than attempted and left to
         // OOM the process (MERGE-01's "no longer OOM" promise). The in-memory
-        // path itself is retained — this only bounds when it may run.
+        // path itself is retained — this only bounds when it may run. The
+        // message is byte-identical to the pre-extraction text: the PyO3
+        // docstring and `tests/merge_routing_tests.rs` both reference it.
         if config.merge_mode == "memory" && over_budget {
             return Err(crate::error::ProcessingError::new(format!(
                 "merge_mode='memory' rejected: estimated memory ({} bytes for {} k-mers) exceeds \
@@ -1002,43 +1242,44 @@ impl RKDatabase {
 
         // D-01: an explicit `--merge-mode streaming` always streams,
         // regardless of the estimate.
-        let use_streaming = if config.merge_mode == "streaming" {
+        if config.merge_mode == "streaming" {
             if config.verbose {
                 log::info!(
                     "DEBUG: Using streaming merge (explicit merge_mode='streaming') for {} k-mers (estimated {} bytes)",
                     total_kmers,
                     estimated_memory
                 );
-            }
-            true
-        } else {
-            // D-01 hard route (MERGE-02): over budget under 'auto' (or any
-            // other unrecognised mode, which is treated as 'auto') routes
-            // unconditionally to streaming — no warn-and-continue in-memory
-            // fallback. Within budget the existing selection is preserved,
-            // which keeps the small-input in-memory fast path (D-02).
-            let stream = Self::should_use_streaming(estimated_memory, config);
-            if stream {
-                // The first sentence is unchanged so any log-scraping consumer
-                // (and the existing tests) keep working. The per-route figures
-                // are appended because an operator who was just told "you got
-                // streaming" also wants to know what that route costs and what
-                // the in-memory route would have cost.
                 log::info!(
-                    "Routing to streaming merge: estimated {} bytes ({} k-mers) exceeds memory budget {} bytes \
-                     (in-memory {} B/k-mer, streaming {} B/k-mer, prefix-cache {} B/k-mer)",
-                    estimated_memory,
+                    "DEBUG: Using streaming merge for {} k-mers (estimated {} bytes)",
                     total_kmers,
-                    config.max_memory_usage,
-                    INMEMORY_BYTES_PER_KMER,
-                    STREAMING_BYTES_PER_KMER,
-                    PREFIX_CACHE_BYTES_PER_KMER
+                    estimated_memory
                 );
             }
-            stream
-        };
+            return Ok(crate::database::MergeStrategy::Streaming);
+        }
 
-        if use_streaming {
+        // D-01 hard route (MERGE-02): over budget under 'auto' (or any
+        // other unrecognised mode, which is treated as 'auto') routes
+        // unconditionally to streaming — no warn-and-continue in-memory
+        // fallback. Within budget the existing selection is preserved,
+        // which keeps the small-input in-memory fast path (D-02).
+        let stream = Self::should_use_streaming(estimated_memory, config);
+        if stream {
+            // The first sentence is unchanged so any log-scraping consumer
+            // (and the existing tests) keep working. The per-route figures
+            // are appended because an operator who was just told "you got
+            // streaming" also wants to know what that route costs and what
+            // the in-memory route would have cost.
+            log::info!(
+                "Routing to streaming merge: estimated {} bytes ({} k-mers) exceeds memory budget {} bytes \
+                 (in-memory {} B/k-mer, streaming {} B/k-mer, prefix-cache {} B/k-mer)",
+                estimated_memory,
+                total_kmers,
+                config.max_memory_usage,
+                INMEMORY_BYTES_PER_KMER,
+                STREAMING_BYTES_PER_KMER,
+                PREFIX_CACHE_BYTES_PER_KMER
+            );
             if config.verbose {
                 log::info!(
                     "DEBUG: Using streaming merge for {} k-mers (estimated {} bytes)",
@@ -1046,7 +1287,7 @@ impl RKDatabase {
                     estimated_memory
                 );
             }
-            Self::merge_databases_streaming(input_paths, config)
+            Ok(crate::database::MergeStrategy::Streaming)
         } else {
             if config.verbose {
                 log::info!(
@@ -1055,7 +1296,7 @@ impl RKDatabase {
                     estimated_memory
                 );
             }
-            Self::merge_databases_inmemory(input_paths, config)
+            Ok(crate::database::MergeStrategy::InMemory)
         }
     }
 
@@ -1065,19 +1306,41 @@ impl RKDatabase {
     /// 42-byte header itself and multiplying by a second copy of the
     /// per-k-mer constant. Two sites computing the same quantity with two
     /// literals is exactly how they drifted, so the estimate is now computed
-    /// once in [`Self::merge_databases`] and HANDED to this predicate, which is
-    /// a pure comparison over a value it is given. The header reads are not
-    /// lost: they still happen, in `merge_databases`, just once.
+    /// once in [`Self::resolve_merge_route`] and HANDED to this predicate,
+    /// which is a pure comparison over a value it is given. The header reads
+    /// are not lost: they still happen, in `resolve_merge_route`, just once.
     fn should_use_streaming(estimated_memory: u64, config: &crate::database::MergeConfig) -> bool {
         estimated_memory > config.max_memory_usage as u64
     }
 
-    fn merge_databases_streaming(
+    /// The streaming route, writing `.rkdb` bytes to `output_path` as the
+    /// merge yields them (CR-02 / gap G2b — the substantive half).
+    ///
+    /// The pre-fix body drained the whole merged stream into
+    /// `sorted_kmers: Vec<(u128, u32)>` and then called `from_kmer_pairs`,
+    /// which built a THIRD full copy as a `Vec<KmerEntry>` — so the route
+    /// chosen precisely because the inputs did not fit held ~2x the entire
+    /// dataset at peak, strictly worse than the in-memory path it replaced.
+    /// This body consumes the iterator once, writing each `(kmer, count)`
+    /// straight to a `BufWriter`; the only dataset-sized structure is the
+    /// file itself. Working set is O(chunk_size), not O(N).
+    ///
+    /// The header is written twice: a placeholder with zero counts up front
+    /// (the file must be shaped like a `.rkdb` before the first record
+    /// lands), then the real counts seeked back over it once the iterator is
+    /// drained. Every field except the two counts is identical to what
+    /// `from_kmer_pairs(pairs, kmer_size, canonical, true)` produces —
+    /// INCLUDING `file_size: 0`, which every writer on this route has always
+    /// left zero. Populating it while streaming would be a silent on-disk
+    /// format change (DENSE-02) that the golden fixtures would catch only by
+    /// accident.
+    fn merge_databases_streaming_to_path(
         input_paths: &[std::path::PathBuf],
         config: &crate::database::MergeConfig,
-    ) -> crate::error::ProcessingResult<Self> {
-        use crate::database::format::RKDatabase;
+        output_path: &std::path::Path,
+    ) -> crate::error::ProcessingResult<MergeSummary> {
         use crate::database::streaming_merge::ExternalMerger;
+        use std::io::{BufWriter, Seek, SeekFrom, Write};
         use std::time::Instant;
 
         if config.verbose {
@@ -1087,11 +1350,10 @@ impl RKDatabase {
         let start_time = Instant::now();
 
         // G2a / threat T-03-31: this is the OVER-BUDGET path — the one chosen
-        // precisely because the inputs do not fit — and it used to
-        // `from_file_path(&input_paths[0])` (materializing a whole input
-        // database into RAM) purely to read `kmer_size` and `canonical`, two
-        // fields of a 42-byte header. A 42-byte read is all that is needed.
-        let header = RKDatabase::read_header_of(&input_paths[0])?;
+        // precisely because the inputs do not fit — so it reads `kmer_size`
+        // and `canonical` out of the 42-byte header, never a materialized
+        // input database.
+        let header = Self::read_header_of(&input_paths[0])?;
         let kmer_size = header.kmer_size;
         let canonical = header.canonical;
 
@@ -1109,14 +1371,57 @@ impl RKDatabase {
         }
 
         let merge_iter = merger.merge_sorted_chunks()?;
-        let mut sorted_kmers: Vec<(u128, u32)> = Vec::new();
 
+        // Placeholder header — field-for-field what
+        // `from_kmer_pairs(vec![], kmer_size, canonical, true)` produces.
+        let placeholder = DatabaseHeader {
+            magic: *DATABASE_MAGIC,
+            version: DATABASE_VERSION,
+            kmer_size,
+            total_kmers: 0,
+            canonical,
+            sorted: true,
+            data_offset: 42,
+            index_offset: 0,
+            unique_kmers: 0,
+            file_size: 0,
+        };
+
+        // T-03-40: File::create truncates any stale file at the destination,
+        // so a partial output can never be mistaken for a previous merge's.
+        let file = std::fs::File::create(output_path)
+            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
+        let mut writer = BufWriter::new(file);
+        placeholder.write_to(&mut writer)?;
+
+        // THE fix: one entry at a time, straight to the writer. No Vec, no
+        // from_kmer_pairs, no second collection. Any Err propagates
+        // immediately (T-03-40): a truncated file is never reported as a
+        // successful merge.
+        let mut merged_records: u64 = 0;
         for result in merge_iter {
-            match result {
-                Ok((kmer, count)) => sorted_kmers.push((kmer, count)),
-                Err(e) => return Err(e),
-            }
+            let (kmer, count) = result?;
+            KmerEntry::new(kmer, count).write_to(&mut writer)?;
+            merged_records += 1;
         }
+
+        writer.flush()?;
+        drop(writer);
+
+        // Seek back and rewrite the header with the real counts. Everything
+        // else stays identical to the placeholder (`file_size` still 0).
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(output_path)
+            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
+        file.seek(SeekFrom::Start(0))?;
+        let final_header = DatabaseHeader {
+            total_kmers: merged_records,
+            unique_kmers: merged_records,
+            ..placeholder
+        };
+        final_header.write_to(&mut file)?;
+        file.sync_all()?;
 
         if config.verbose {
             let stats = merger.stats();
@@ -1128,9 +1433,15 @@ impl RKDatabase {
             log::info!("  Merge time: {:?}", stats.merge_time);
             log::info!("  Write time: {:?}", stats.write_time);
             log::info!("  Total time: {:?}", start_time.elapsed());
+            log::info!("  Merged records written: {}", merged_records);
         }
 
-        Self::from_kmer_pairs(sorted_kmers, kmer_size, canonical, true)
+        Ok(MergeSummary {
+            kmer_size: kmer_size as usize,
+            total_kmers: merged_records,
+            canonical,
+            sorted: true,
+        })
     }
 
     fn merge_databases_inmemory(
@@ -1270,11 +1581,22 @@ impl RKDatabase {
         Self::from_kmer_pairs(sorted_kmers, kmer_size as u8, canonical, sorted)
     }
 
-    /// Prefix cache merge implementation (memory-efficient with error isolation)
-    fn merge_databases_prefix_cache(
+    /// Prefix cache merge implementation (memory-efficient with error
+    /// isolation), writing the merged `.rkdb` straight to `output_path`.
+    ///
+    /// The handoff is a RENAME, not a read-back (CR-02 / gap G2b): the
+    /// external sort writes a complete `.rkdb` at `temp_output` inside the
+    /// merger's process-unique RAII subdir, and that file is renamed onto
+    /// `output_path` — an O(1) move that never reads the merged dataset into
+    /// RAM. The pre-fix body called `from_file_path(&temp_output)` and
+    /// returned the materialized database, holding the whole output resident
+    /// purely to hand it to a caller that would write it straight back to
+    /// disk.
+    fn merge_databases_prefix_cache_to_path(
         input_paths: &[std::path::PathBuf],
         config: &crate::database::MergeConfig,
-    ) -> crate::error::ProcessingResult<Self> {
+        output_path: &std::path::Path,
+    ) -> crate::error::ProcessingResult<MergeSummary> {
         use crate::database::prefix_cache_merge::ExternalSortMerger;
         use std::time::Instant;
 
@@ -1351,10 +1673,51 @@ impl RKDatabase {
 
         let _elapsed = start_time.elapsed();
 
-        // Read the merged result
-        let result_db = Self::from_file_path(&temp_output)?;
+        // O(1) handoff: rename the completed `.rkdb` onto the destination.
+        // The rename MUST happen here, while `merger` (and the `TempDir` it
+        // owns) is still alive — returning first would let `Drop` reclaim
+        // `temp_output` before anyone could move it.
+        //
+        // EXDEV fallback: `temp_dir` and `output_path` may live on different
+        // filesystems (`--temp-dir` on a fast scratch mount, `-o` elsewhere).
+        // rename(2) cannot cross devices, and the pre-plan
+        // read-back-then-write path worked across them, so a bare rename
+        // would be a regression. `std::fs::copy` streams the bytes with a
+        // bounded buffer — it never holds the dataset in RAM — and the
+        // source is removed afterwards, so both the memory bound and the
+        // no-intermediate-left-behind property survive the fallback.
+        match std::fs::rename(&temp_output, output_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                std::fs::copy(&temp_output, output_path).map_err(|e| {
+                    crate::error::ProcessingError::io_error(format!(
+                        "Failed to copy merged output '{}' to '{}': {}",
+                        temp_output.display(),
+                        output_path.display(),
+                        e
+                    ))
+                })?;
+                let _ = std::fs::remove_file(&temp_output);
+            }
+            Err(e) => {
+                return Err(crate::error::ProcessingError::io_error(format!(
+                    "Failed to move merged output '{}' to '{}': {}",
+                    temp_output.display(),
+                    output_path.display(),
+                    e
+                )));
+            }
+        }
 
-        Ok(result_db)
+        // The summary is read from the WRITTEN header — 42 bytes, not the
+        // merged dataset.
+        let header = Self::read_header_of(output_path)?;
+        Ok(MergeSummary {
+            kmer_size: header.kmer_size as usize,
+            total_kmers: header.total_kmers,
+            canonical: header.canonical,
+            sorted: header.sorted,
+        })
     }
 
     /// The external-sort compatibility rules, over headers rather than
