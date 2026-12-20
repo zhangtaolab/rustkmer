@@ -1489,6 +1489,88 @@ mod tests {
         }
     }
 
+    /// CR-03 (plan 03-14): post-Drop survival gate. The existing
+    /// `failed_bucket_aborts_the_merge_with_err` asserts `shard.exists()`
+    /// while the merger is still ALIVE, so it cannot observe the deletion
+    /// `impl Drop` performs on the default path (`keep_intermediate: false`).
+    /// This test drops the merger FIRST and only then asserts the failed
+    /// bucket's shard and its process-unique subdir still exist — the
+    /// recovery data the Err text promises must survive the merge's exit.
+    /// RED against the pre-fix Drop, which deletes every shard and closes
+    /// the TempDir whenever `keep_intermediate` is false.
+    #[test]
+    fn failed_bucket_shards_survive_drop() {
+        let parent = tempfile::tempdir().unwrap();
+        let input = write_unit_test_input(parent.path(), "input.rkdb", 0, 64);
+
+        let mut merger = ExternalSortMerger::new(
+            vec![input],
+            parent.path().to_path_buf(),
+            1024,
+            1,
+            "memory".to_string(),
+            false, // the DEFAULT public path — no --keep-intermediate
+        )
+        .unwrap();
+        let subdir = merger.merge_temp_subdir_path().unwrap().to_path_buf();
+
+        // Same deterministic bucket-0 failure as the alive-merger test: a
+        // DIRECTORY at the shard path makes bucket "AAAA" fail (directory
+        // metadata len > 0 selects it as non-empty; the read fails).
+        let shard = subdir.join("ext_sort_AAAA_file_000.tmp");
+        std::fs::create_dir(&shard).unwrap();
+
+        let result = merger.merge_prefix_buckets();
+        assert!(result.is_err(), "a failed bucket must abort the merge");
+
+        // Capture the paths, then DROP before asserting — the whole point
+        // of this regression test.
+        drop(merger);
+
+        assert!(
+            shard.exists(),
+            "the failed bucket's shard must survive the merger's Drop for recovery: {}",
+            shard.display()
+        );
+        assert!(
+            subdir.exists(),
+            "the merge temp subdir must survive the merger's Drop when a bucket failed: {}",
+            subdir.display()
+        );
+    }
+
+    /// CR-03 success control (plan 03-14): preservation is scoped to bucket
+    /// FAILURE. After a successful merge the Drop must still remove the
+    /// process-unique subdir (D-06 cleanup intact) — this pins that the fix
+    /// does not leak successful merges. GREEN pre-fix; must stay GREEN.
+    #[test]
+    fn successful_merge_drop_removes_subdir() {
+        let parent = tempfile::tempdir().unwrap();
+        let input_a = write_unit_test_input(parent.path(), "a.rkdb", 0, 100);
+        let input_b = write_unit_test_input(parent.path(), "b.rkdb", 50, 100);
+
+        let mut merger = ExternalSortMerger::new(
+            vec![input_a, input_b],
+            parent.path().to_path_buf(),
+            1024,
+            1,
+            "memory".to_string(),
+            false,
+        )
+        .unwrap();
+        merger.split_files_by_prefix().unwrap();
+        let subdir = merger.merge_temp_subdir_path().unwrap().to_path_buf();
+        merger.merge_prefix_buckets().unwrap();
+
+        drop(merger);
+
+        assert!(
+            !subdir.exists(),
+            "a successful merge's Drop must remove the temp subdir (D-06): {}",
+            subdir.display()
+        );
+    }
+
     /// CR-01 (plan 03-12): the batch reader must carry the partial-record
     /// tail across ~4 MB batches. 250,000 whole records = 5,000,000 bytes,
     /// so the first batch reads 489 x 8192 = 4,005,888 bytes (% 20 = 8) and
