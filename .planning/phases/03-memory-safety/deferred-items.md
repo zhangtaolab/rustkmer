@@ -1,5 +1,28 @@
 # Deferred Items — Phase 03 (Memory Safety)
 
+## Triage 2026-12-20 (orchestrator, verified against code + gates)
+
+Re-examined every deferred item against the post-gap-closure tree (HEAD `35d95af`→`73d4b90`).
+**Five "open" items were already resolved by gap-closure and are now marked accordingly;**
+one blocking gate (rustfmt) was fixed this triage; the rest are explicitly dispositioned.
+
+| # | Item | Verified state | Disposition |
+|---|------|----------------|-------------|
+| 1 | clippy `useless_borrows_in_formatting` (fasta/fastq) | `cargo clippy --all-targets -- -D warnings` exits **0** | **resolved** |
+| 2 | `mod common;` registers 20 extra helper tests | harmless pre-existing convention (golden/round_trip do same) | **waived** (cosmetic) |
+| 3 | `external_sort_merge_output.tmp` loose in temp_dir / fixed-name collision | now written into RAII `merge_temp_subdir_path()`; fail-closed `None` arm (WR-05, `format.rs:1796`) | **resolved** |
+| 4 | `merge_prefix_buckets` returns `Ok` despite `error_count>0` (silent k-mer loss) | now returns `Err` + `preserve_on_failure` (WR-04/CR-03, `prefix_cache_merge.rs:593-627`) | **resolved** |
+| 5 | `cargo fmt --all --check` drift | **8 files / 32 hunks** (gap-closure added drift beyond the original 2) | **fixed** `73d4b90` (98+/98-, formatting-only; 598/0/3 + clippy + fmt all green) |
+| 6 | BLOCKER-1 `KmerKey` 32-byte dense width | `KmerKey` **deleted**; width on concrete `CounterTable` Dense/Wide (03-06, `lib.rs:38`, `table.rs:22`) | **resolved** |
+| 7 | `memory_usage()` modelled estimate, not measurement | still modelled (24 B overhead constant) | **defer → Phase 4 benchmark** |
+| 8 | dense u64 only on `KmerCounter`; merge/read paths still u128 | still u128 elsewhere | **defer → follow-up plan (Phase 4)** |
+| 9 | grep `#[ignore]` matches prose, not attributes | zero real `#[ignore]` in the 5 files; 3 doc-comment hits | **closed** (classify as closed stubs; keep comments) |
+
+**Review findings still open (03-REVIEW-DISPOSITION.md = deferred), decision pending:**
+- **WR-07** (Warning) — hashmap per-bucket route fail-OPEN on damaged shard tail (`prefix_cache_merge.rs:703`), asymmetry with the fixed streaming reader (`:974-980`). Damaged-input only; ≤1 k-mer/shard. Small fix mirrors streaming. **Recommend fix-now** (same data-loss class as CR-01).
+- **IN-06** (Info) — `Drop` close-failure log names parent dir, not subdir (`prefix_cache_merge.rs:1358-1362`). Trivial, zero-risk. **Recommend fix-now or defer.**
+- **IN-07** (Info) — atomic writer no parent-dir fsync after rename (`format.rs:1546/1551`). Consistent with existing route, not a regression. **Recommend defer (Phase 4 hardening).**
+
 ## Deferred Items
 
 - `cargo clippy --all-targets -- -D warnings` fails on 4 pre-existing
@@ -7,7 +30,7 @@
   `src/io/fastq.rs` (lines 153, 215, 342 + one in fasta.rs), introduced by a
   toolchain bump (local rustc 1.99.0; the Phase 1 clippy sweep ran on an
   older toolchain where this lint did not fire).
-  status: open
+  status: resolved (2026-12-20 — `cargo clippy --all-targets -- -D warnings` exits 0, verified)
   **What:** Not caused by plan 03-01 — those files are untouched by this phase's
   merge work. But plan 03-01 Task 2 lists `cargo clippy --all-targets -- -D warnings
   exits 0` as a blocking acceptance criterion, so the gate cannot pass while
@@ -20,7 +43,7 @@
   this test binary. That registers 20 extra `common::*::tests::*` test cases in
   `cargo test --test merge_routing_tests` output (they are the shared module's
   own unit tests, not merge-routing coverage).
-  status: open
+  status: waived (2026-12-20 triage — cosmetic test-count noise; harmless pre-existing convention)
   **What:** Pre-existing convention — `tests/golden_tests.rs` and
   `tests/round_trip_tests.rs` do the same. Harmless (they pass), but it makes
   the per-target test count noisy. Not worth a deviation; a future cleanup could
@@ -33,7 +56,7 @@
   `config.temp_dir.join("external_sort_merge_output.tmp")` — **outside** the
   process-unique `rustkmer-merge-<rand>/` subdir plan 03-02 introduced, and it
   is never removed.
-  status: open
+  status: resolved (2026-12-20 — WR-05: result now written into RAII `merge_temp_subdir_path()` subdir, fail-closed `None` arm; `format.rs:1796-1802`)
   **What:** Found during plan 03-02 while moving every *shard* under the
   subdir. Two consequences, both pre-existing and neither introduced or worsened
   by 03-02:
@@ -57,7 +80,7 @@
 - `ExternalSortMerger::merge_prefix_buckets` logs per-bucket failures and then
   returns `Ok(())` regardless of how many buckets failed
   (`prefix_cache_merge.rs`, the `error_count` block).
-  status: open
+  status: resolved (2026-12-20 — WR-04/CR-03: returns `Err` when `error_count>0` + `preserve_on_failure`; `prefix_cache_merge.rs:593-627`)
   **What:** Found during plan 03-02 while replacing the success-only cleanup
   gate. If any prefix bucket's merge errors, `error_count > 0` is only logged —
   the function still reports success, so `external_sort_merge` continues into
@@ -77,7 +100,7 @@
 - `cargo fmt --all --check` (a Phase 1 CI gate, `.github/workflows/ci.yml:37`)
   still fails on pre-existing rustfmt drift in `src/cli/commands/count.rs` and
   `tests/parallel_count_tests.rs`.
-  status: open
+  status: fixed (2026-12-20, commit 73d4b90 — drift had grown to 8 files/32 hunks; `cargo fmt --all`, formatting-only 98+/98-; fmt gate + 598/0/3 + clippy all green)
   **What:** Carried from plan 03-01, re-confirmed by plan 03-03. Neither file is
   modified by any Phase 3 plan, so per the scope boundary they were left alone.
   Plan 03-03 DID close the third instance: `src/hash/table.rs` had drift and is
@@ -97,7 +120,7 @@
   cannot fail.** (Supersedes the scope of the `memory_usage()` modelled-estimate
   entry below — read that entry's 0.6×/0.818× framing as applying to the
   *model* only; the real footprint is worse than either figure.)
-  status: open
+  status: resolved (2026-12-20 — BLOCKER-1 closed by 03-06: `KmerKey` deleted, width on concrete `CounterTable` Dense/Wide; mutation-proven, RSS ratio 0.5152; see 03-VALIDATION.md)
   **What:** `KmerKey` is an enum with a `u128` variant, so it inherits
   `u128`'s 16-byte alignment and pads to **32 bytes** (measured:
   `size_of::<KmerKey>() == 32`). For the k ≤ 32 case DENSE-01 targets, the real
@@ -126,7 +149,7 @@
   key + 4 B count for k ≤ 32; 24 + 16 + 4 above), and the 24-byte
   `HASH_OVERHEAD_PER_ENTRY` constant is inherited verbatim from the pre-Phase-3
   `len * (24 + 20)` formula.
-  status: open
+  status: deferred (2026-12-20 triage → Phase 4 benchmark: replace modelled estimate with real measurement)
   **What:** The DENSE-01 "roughly half the counting memory" claim is provable
   against the *keyed payload* (20 B → 12 B, a 0.6× ratio, which
   `dense_counter_memory_usage_halved_for_k21` asserts) but NOT against the
@@ -145,7 +168,7 @@
   k-mer structure still uses `u128` — `merge_databases_inmemory`'s
   `HashMapBrown<u128, u32>` accumulator (`src/database/format.rs`), the
   `RKDatabase` read path, and `merge_prefix_buckets`' bucket buffers.
-  status: open
+  status: deferred (2026-12-20 triage → follow-up plan / Phase 4: apply width-selection to merge accumulator + read path, gated by decoded-level differential)
   **What:** Plan 03-03's DENSE-01 scope was the counting hot path
   (`src/hash/table.rs`). An in-memory *merge* of two k=21 databases therefore
   still materializes 16-byte keys, so MERGE-01-scale merges do not yet get the
@@ -169,7 +192,7 @@
   (`merge_routing_tests.rs:43`, `:181`, `golden_sha256_tests.rs:27`) — all
   inside `//!` / `///` doc comments that *describe* the Wave-0 scaffold history
   ("began `#[ignore]`d so the target compiled against the PRE-fix API").
-  status: open
+  status: closed (2026-12-20 triage — zero real `#[ignore]` attributes; 3 doc-comment hits are closed-stub history, keep them; do not un-ignore Phase 1/2 generators)
   **What:** There are **zero** `#[ignore]` attributes in those 5 files. The
   attribute-shaped grep (`grep -rnE '^\s*#\s*\[\s*ignore'`) returns no matches,
   and `cargo test --test <each>` reports `0 ignored` for all five. The only two
