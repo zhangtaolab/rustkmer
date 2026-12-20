@@ -1022,6 +1022,19 @@ impl RKDatabase {
     ) -> crate::error::ProcessingResult<Self> {
         // MERGE-03 / WR-06: the orphan sweep + empty-input guard, shared with
         // `merge_databases_to_path` so no route can skip them.
+        //
+        // IN-04 (plan 03-15): the double `merge_prologue` — here AND inside
+        // `merge_databases_to_path` — is INTENTIONAL redundancy, not an
+        // oversight. This shim's own call is REQUIRED because the InMemory
+        // and Hybrid branches below call `merge_databases_inmemory` directly,
+        // which does not run the prologue; the Streaming/PrefixCache branches
+        // re-guard through `merge_databases_to_path`. The sweep is idempotent
+        // and TTL-gated, so the second run reclaims nothing the first missed.
+        // Dropping this call would orphan the InMemory/Hybrid routes from the
+        // sweep; moving the prologue into `merge_databases_inmemory` instead
+        // would add a second sweep call site, breaking the 03-02
+        // one-call-site invariant. Documented per the review's
+        // "note the redundancy is intentional" resolution — no code change.
         Self::merge_prologue(input_paths, config)?;
 
         match Self::resolve_merge_route(input_paths, config)? {
@@ -1572,7 +1585,6 @@ impl RKDatabase {
         #[allow(unused_assignments)]
         let mut canonical = None;
         let mut sorted = true;
-        let mut _total_input_kmers = 0u64;
 
         // Create progress bar for loading databases
         let progress = if config.verbose && input_paths.len() > 1 {
@@ -1617,7 +1629,6 @@ impl RKDatabase {
             for (kmer, count) in db_kmers {
                 let entry = all_kmers.entry(kmer).or_insert(0);
                 *entry = (*entry).saturating_add(count);
-                _total_input_kmers += count as u64;
             }
 
             sorted = sorted && db.header().sorted;
