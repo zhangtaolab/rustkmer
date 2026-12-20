@@ -257,6 +257,52 @@ fn incompatible_streaming_merge_preserves_destination_and_leaves_no_temp() {
     );
 }
 
+/// WR-02 regression guard at the public API: a streaming merge that fails
+/// mid-input must Err and leave a pre-existing destination's bytes
+/// untouched. The damaged input's body ends mid-record, so `sort_database`'s
+/// iterator errors — a failure that occurs BEFORE the write section even
+/// pre-fix. This guards the whole entry point (admission → sort → atomic
+/// write); the RED gate for the writer itself is the old-behaviour control
+/// in format.rs's in-file `atomic_writer` tests, and the verifier's
+/// RLIMIT_FSIZE=4096 + ignored-SIGXFSZ repro (03-VERIFICATION.md §gaps
+/// WR-02) is the public-API red evidence.
+#[test]
+fn streaming_to_path_failure_preserves_pre_existing_output() {
+    let dir = TempDir::new().unwrap();
+    let good = write_input(dir.path(), "good.rkdb", K, true, 8);
+    // A valid DB whose body is truncated mid-record: the header still
+    // declares 4 records, but only 1.5 records' worth of bytes remain.
+    let damaged = write_input(dir.path(), "damaged.rkdb", K, true, 4);
+    let full_len = std::fs::metadata(&damaged).unwrap().len();
+    assert!(full_len > 42 + 30, "premise: the fixture must have a body");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&damaged)
+        .unwrap()
+        .set_len(42 + 30) // header + one record + half a record
+        .unwrap();
+
+    let out = dir.path().join("pre_existing.rkdb");
+    std::fs::write(&out, SENTINEL).unwrap();
+
+    let result = RKDatabase::merge_databases_to_path(
+        &[good, damaged],
+        &route_config(dir.path(), "streaming", false),
+        &out,
+    );
+    assert!(result.is_err(), "a damaged input must fail the merge");
+    assert_eq!(
+        std::fs::read(&out).unwrap(),
+        SENTINEL,
+        "WR-02: a failed streaming merge must preserve the pre-existing output"
+    );
+    assert!(
+        merge_scratch(dir.path()).is_empty(),
+        "a failed merge must leave no scratch behind: {:?}",
+        merge_scratch(dir.path())
+    );
+}
+
 /// Policy boundary: the prefix-cache route DELIBERATELY allows mixed
 /// canonical modes (the CLI's advertised --use-prefix-cache path). After
 /// 03-13 the orientations collapse: a k-mer and its reverse complement merge

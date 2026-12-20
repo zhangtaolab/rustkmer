@@ -1423,8 +1423,13 @@ impl RKDatabase {
             file_size: 0,
         };
 
-        // T-03-40: File::create truncates any stale file at the destination,
-        // so a partial output can never be mistaken for a previous merge's.
+        // WR-02 (plan 03-15) replaces the old T-03-40 truncation rationale:
+        // `File::create` up front did prevent confusion with a PREVIOUS
+        // merge's output, but it destroyed any pre-existing destination and
+        // left a partial NEW file whose placeholder header (total_kmers=0)
+        // read as a valid EMPTY database on mid-merge failure. The atomic
+        // temp+rename writer makes failure fail-closed: the destination is
+        // untouched unless the whole merge succeeds.
         let merged_records =
             Self::write_streaming_output_atomic(output_path, placeholder, merge_iter)?;
 
@@ -1449,11 +1454,33 @@ impl RKDatabase {
         })
     }
 
-    /// RED CONTROL (plan 03-15 Task 2, temporary): replicates the OLD inline
-    /// write sequence — `File::create(output_path)` truncation, placeholder
-    /// header, record loop, seek-back final header, `sync_all` — so the
-    /// atomic-writer unit tests can observe the pre-fix destination
-    /// destruction. The GREEN step replaces this body with temp+rename.
+    /// Write the streaming merge output ATOMICALLY (WR-02, plan 03-15).
+    ///
+    /// The records land in a `tempfile` created in the DESTINATION'S OWN
+    /// directory, and only after the final header is written and `sync_all`-ed
+    /// does `persist()` rename it onto `output_path`. Consequences:
+    ///
+    /// - A mid-stream `Err` (iterator failure, I/O error, disk full) drops the
+    ///   `NamedTempFile`, whose RAII deletes the temp file. The destination is
+    ///   never created or truncated: a pre-existing file keeps its bytes and
+    ///   an absent destination stays absent. The pre-fix `File::create`
+    ///   truncation left a partial file whose placeholder header
+    ///   (`total_kmers=0`) read as a VALID EMPTY database — fail-open and
+    ///   misleading (threat T-03-59 / T-03-60).
+    /// - Same-directory temp ⇒ the rename is atomic and cannot hit EXDEV
+    ///   (no cross-device copy fallback needed, unlike the prefix-cache
+    ///   route's temp_dir-based intermediate).
+    /// - `sync_all` BEFORE the rename means a crash after the rename still
+    ///   finds a complete file, not a zero-length one.
+    /// - Least privilege: `NamedTempFile` creates 0600 and `persist` keeps
+    ///   those permissions, so the output is 0600 rather than the
+    ///   umask-dependent 0644 of the old `File::create` (intentional,
+    ///   recorded in the plan's reversibility note).
+    ///
+    /// The header is written twice — placeholder with zero counts, then the
+    /// real counts seeked back over it — exactly as the inline sequence did,
+    /// so successful output stays byte-identical (`file_size: 0` included,
+    /// DENSE-02). Returns the number of records written.
     fn write_streaming_output_atomic(
         output_path: &std::path::Path,
         placeholder: DatabaseHeader,
@@ -1461,11 +1488,27 @@ impl RKDatabase {
     ) -> crate::error::ProcessingResult<u64> {
         use std::io::{BufWriter, Seek, SeekFrom, Write};
 
-        let file = std::fs::File::create(output_path)
-            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
-        let mut writer = BufWriter::new(file);
+        let parent = output_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let tmp = tempfile::Builder::new()
+            .prefix(".rustkmer-merge-out-")
+            .tempfile_in(parent)
+            .map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to create temp output in '{}': {}",
+                    parent.display(),
+                    e
+                ))
+            })?;
+
+        let mut writer = BufWriter::new(tmp.reopen()?);
         placeholder.write_to(&mut writer)?;
 
+        // One entry at a time, straight to the writer. No Vec, no
+        // from_kmer_pairs, no second collection (the CR-02 / G2b invariant).
+        // Any Err propagates immediately and the temp file's RAII reclaims it.
         let mut n: u64 = 0;
         for r in records {
             let (kmer, count) = r?;
@@ -1474,12 +1517,12 @@ impl RKDatabase {
         }
 
         writer.flush()?;
-        drop(writer);
-
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(output_path)
+        let mut file = writer
+            .into_inner()
             .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
+
+        // Seek back and rewrite the header with the real counts. Everything
+        // else stays identical to the placeholder (`file_size` still 0).
         file.seek(SeekFrom::Start(0))?;
         let final_header = DatabaseHeader {
             total_kmers: n,
@@ -1488,7 +1531,17 @@ impl RKDatabase {
         };
         final_header.write_to(&mut file)?;
         file.sync_all()?;
+        drop(file);
 
+        // The ONLY moment the destination is touched: an atomic same-dir
+        // rename of the fully-written, synced temp file.
+        tmp.persist(output_path).map_err(|e| {
+            crate::error::ProcessingError::io_error(format!(
+                "Failed to move merged output to '{}': {}",
+                output_path.display(),
+                e
+            ))
+        })?;
         Ok(n)
     }
 
