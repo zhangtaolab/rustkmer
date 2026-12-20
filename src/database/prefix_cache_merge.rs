@@ -922,6 +922,10 @@ impl ExternalSortMerger {
         // case (that is merged_records_recorded's job).
         let mut buckets_seen: std::collections::BTreeSet<usize> =
             std::collections::BTreeSet::new();
+        // WR-08: ONE fixed-size block, reused for every bucket — the same
+        // RECORD_SIZE * 100_000 convention as the final write below, so no
+        // allocation ever scales with the size of the largest bucket.
+        let mut block = vec![0u8; RECORD_SIZE * 100_000];
 
         for prefix in 0..self.num_buckets {
             let dna = Self::prefix_to_dna(prefix);
@@ -943,11 +947,26 @@ impl ExternalSortMerger {
                 total_kmers_in_files += kmers_in_file;
 
                 let mut input_file = File::open(&prefix_file)?;
-                let mut buffer = Vec::new();
-                input_file.read_to_end(&mut buffer)?;
-
-                temp_file.write_all(&buffer)?;
-                data_size += buffer.len() as u64;
+                // WR-08: copy in fixed-size blocks instead of read_to_end, so
+                // peak memory is one block rather than the largest bucket.
+                // data_size accumulates the bytes ACTUALLY written — the
+                // integrity comparison and the file_size header derive from it.
+                loop {
+                    match input_file.read(&mut block) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            temp_file.write_all(&block[..n])?;
+                            data_size += n as u64;
+                        }
+                        Err(e) => {
+                            return Err(crate::error::ProcessingError::new(format!(
+                                "Failed to read merged bucket {}: {}",
+                                prefix_file.display(),
+                                e
+                            )));
+                        }
+                    }
+                }
 
                 if !self.keep_intermediate {
                     let _ = std::fs::remove_file(&prefix_file);
@@ -1026,13 +1045,13 @@ impl ExternalSortMerger {
                 recorded, total_kmers, self.num_buckets
             )));
         }
-        if &buckets_seen != &*declared {
+        if buckets_seen != *declared {
             let missing: Vec<usize> = declared.difference(&buckets_seen).copied().collect();
             return Err(crate::error::ProcessingError::new(format!(
                 "Merge integrity check failed: bucket phase merged prefixes {:?} \
                  whose merged files the concatenation never consumed (missing from disk). \
                  Declared {:?}, consumed {:?}.",
-                missing, &*declared, &buckets_seen
+                missing, *declared, buckets_seen
             )));
         }
 

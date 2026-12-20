@@ -22,7 +22,9 @@
 //!    `cargo test` uses).
 //! 2. **The startup sweep** ([`sweep_stale_merge_dirs`]) is the real defense
 //!    against abort/SIGKILL/power loss: on the *next* merge, any
-//!    `rustkmer-merge-*` directory older than a generous TTL is removed.
+//!    `rustkmer-merge-*` directory older than a generous TTL is removed, as
+//!    are loose `rustkmer_sort_*.chunk` / `rustkmer_merge_*.chunk` files the
+//!    streaming path leaves directly in `temp_dir` (MERGE-03's other half).
 //!
 //! ## Naming contract
 //!
@@ -49,6 +51,24 @@ pub const MERGE_TEMP_PREFIX: &str = "rustkmer-merge-";
 /// Random bytes — not the PID — are what make two *concurrent* merges unable to
 /// collide, and what keep a reboot's PID reuse from resurrecting a name.
 const MERGE_TEMP_RAND_BYTES: usize = 8;
+
+/// Filename prefix of the streaming path's loose sort chunks.
+///
+/// `TempFileManager::create_temp_file` (`streaming_merge.rs`) writes
+/// `rustkmer_<operation>_<pid>_<micros>_<id>.chunk` with
+/// `prefix = format!("rustkmer_{}_{}", operation, std::process::id())` and
+/// `operation = "sort"` — i.e. `rustkmer_sort_<pid>_...`. This constant must
+/// stay EQUAL to that writer format: the sweep selects by it, so drift
+/// silently disables reclamation (the same load-bearing contract as
+/// [`MERGE_TEMP_PREFIX`]).
+pub const SORT_CHUNK_PREFIX: &str = "rustkmer_sort_";
+
+/// Same contract as [`SORT_CHUNK_PREFIX`] for a merge-operation chunk prefix
+/// (`operation = "merge"` in the writer's format).
+pub const MERGE_CHUNK_PREFIX: &str = "rustkmer_merge_";
+
+/// Suffix every `TempFileManager` chunk file carries.
+pub const CHUNK_SUFFIX: &str = ".chunk";
 
 /// Default orphan TTL for [`sweep_stale_merge_dirs`]: 7 days.
 ///
@@ -88,11 +108,19 @@ pub fn create_merge_temp_subdir(parent: &Path) -> ProcessingResult<TempDir> {
 
 /// Remove orphaned `rustkmer-merge-*` directories left behind by a merge that
 /// could not clean up after itself (SIGKILL, `panic = "abort"`,
-/// `std::process::exit`, power loss).
+/// `std::process::exit`, power loss), plus the loose
+/// `rustkmer_sort_*.chunk` / `rustkmer_merge_*.chunk` files the streaming path
+/// leaves directly in `temp_dir`.
 ///
 /// A directory is an orphan candidate when **both** hold:
 ///   1. its file name starts with [`MERGE_TEMP_PREFIX`], and
 ///   2. its mtime is strictly older than `SystemTime::now() - ttl`.
+///
+/// A loose chunk file is an orphan candidate under the same TTL gate when its
+/// name starts with [`SORT_CHUNK_PREFIX`] or [`MERGE_CHUNK_PREFIX`] and ends
+/// with [`CHUNK_SUFFIX`]. Both branches refuse symlinks via `entry.file_type()`
+/// and leave fresh entries alone, so a merge running RIGHT NOW is never
+/// corrupted by the sweep.
 ///
 /// Every failure mode is swallowed and, where informative, logged — a stale
 /// sweep must never be able to abort the merge that triggered it. In particular
@@ -120,13 +148,74 @@ pub fn sweep_stale_merge_dirs(temp_dir: &Path, ttl: Duration) {
         }
     };
 
+    let mut stale_chunks = 0usize;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if !name.to_string_lossy().starts_with(MERGE_TEMP_PREFIX) {
+        let name_lossy = name.to_string_lossy();
+        let path = entry.path();
+
+        // Loose streaming chunks (`rustkmer_sort_*.chunk` /
+        // `rustkmer_merge_*.chunk`): a SIGKILLed / `panic = "abort"`ed
+        // streaming merge leaves these LOOSE in temp_dir, where the
+        // directory branch below cannot reach them (MERGE-03's remaining
+        // half). Same TTL gate and same symlink refusal as that branch.
+        if (name_lossy.starts_with(SORT_CHUNK_PREFIX)
+            || name_lossy.starts_with(MERGE_CHUNK_PREFIX))
+            && name_lossy.ends_with(CHUNK_SUFFIX)
+        {
+            // `file_type()` does not follow symlinks: a planted symlink
+            // carrying our prefix is NOT ours to delete — refuse it rather
+            // than deleting whatever it points at (T-03-07's scope,
+            // extended to this branch).
+            match entry.file_type() {
+                Ok(ft) if ft.is_file() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    log::warn!(
+                        "Stale merge temp sweep: cannot stat '{}': {}",
+                        path.display(),
+                        e
+                    );
+                    continue;
+                }
+            }
+
+            let mtime = match entry.metadata().and_then(|m| m.modified()) {
+                Ok(mtime) => mtime,
+                Err(e) => {
+                    log::warn!(
+                        "Stale merge temp sweep: cannot read mtime of '{}': {}",
+                        path.display(),
+                        e
+                    );
+                    continue;
+                }
+            };
+
+            if mtime >= cutoff {
+                // A fresh chunk may belong to a merge running RIGHT NOW;
+                // deleting it would corrupt that merge (T-03-46).
+                continue;
+            }
+
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    stale_chunks += 1;
+                    log::info!("Swept stale merge chunk file: {}", path.display());
+                }
+                Err(e) => log::warn!(
+                    "Failed to sweep stale merge chunk file '{}': {}",
+                    path.display(),
+                    e
+                ),
+            }
             continue;
         }
 
-        let path = entry.path();
+        if !name_lossy.starts_with(MERGE_TEMP_PREFIX) {
+            continue;
+        }
+
         // `entry.metadata()` follows symlinks; `file_type()` does not. A symlink
         // carrying our prefix is NOT ours to recurse into — refuse it rather
         // than deleting whatever it points at.
@@ -169,5 +258,16 @@ pub fn sweep_stale_merge_dirs(temp_dir: &Path, ttl: Duration) {
                 e
             ),
         }
+    }
+
+    // A sweep that silently deletes is indistinguishable from a sweep that
+    // does not run: name how many loose chunk files were reclaimed, matching
+    // the directory branch's logging style.
+    if stale_chunks > 0 {
+        log::info!(
+            "Swept {} stale loose merge chunk file(s) from {}",
+            stale_chunks,
+            temp_dir.display()
+        );
     }
 }
