@@ -59,6 +59,14 @@ pub struct ExternalSortMerger {
     pub num_threads: usize,
     pub merge_mode: String,
     pub keep_intermediate: bool,
+    /// CR-03 (plan 03-14): set when `merge_prefix_buckets` returns `Err`
+    /// (error_count > 0). `Drop` consults it so the failed buckets' shards —
+    /// the recovery data the preservation log and the Err text promise —
+    /// survive the merge's exit on the DEFAULT public path, not only under
+    /// `--keep-intermediate`. Scoped to bucket failures only: split/
+    /// concatenate failures keep the D-06 cleanup, with the startup TTL
+    /// sweep as the backstop (see the set-site comment).
+    preserve_on_failure: bool,
     /// D-06: the process-unique `rustkmer-merge-<rand>/` directory that owns
     /// every shard this merge writes.
     ///
@@ -159,6 +167,7 @@ impl ExternalSortMerger {
             num_threads,
             merge_mode,
             keep_intermediate,
+            preserve_on_failure: false,
             merge_temp_subdir: Some(merge_temp_subdir),
             shard_paths: Vec::new(),
             merged_records_recorded: std::sync::atomic::AtomicU64::new(0),
@@ -592,6 +601,21 @@ impl ExternalSortMerger {
             // cleanup-only scope. The failed buckets' shards were preserved
             // above and their paths logged, so the lost k-mers stay
             // recoverable.
+            //
+            // CR-03 (plan 03-14): make that preservation promise TRUE on the
+            // default path. Without this flag, `Drop` deletes every shard
+            // and closes the TempDir the moment this Err propagates out of
+            // the public to-path route (`?` drops the merger at function
+            // exit) — the recovery data the log and the Err text promise
+            // would be destroyed one line later. `Drop` now `keep()`-s the
+            // subdir when this flag is set, exactly like --keep-intermediate.
+            //
+            // Scope decision: ONLY the bucket-failure promise sets this flag.
+            // Split/concatenate failures keep the D-06 delete-on-exit cleanup
+            // (their artifacts are not the promised recovery shards); the
+            // startup TTL sweep is the backstop for any leak, and it already
+            // bounds the accumulation of kept dirs (threat T-03-05 accepted).
+            self.preserve_on_failure = true;
             return Err(crate::error::ProcessingError::new(format!(
                 "Prefix bucket merge failed: {} of {} non-empty buckets failed. \
                  Their shard files are preserved under '{}' (paths logged above) \
@@ -1297,17 +1321,29 @@ impl ExternalSortMerger {
 /// [`crate::database::temp_lifecycle::sweep_stale_merge_dirs`] exists.
 impl Drop for ExternalSortMerger {
     fn drop(&mut self) {
-        if self.keep_intermediate {
+        // CR-03 (plan 03-14): the keep branch fires for --keep-intermediate
+        // OR for a failed bucket merge (preserve_on_failure). The delete
+        // branch below runs only when NEITHER flag is set, so the shards the
+        // preservation log / Err text promise survive the default-path exit.
+        if self.keep_intermediate || self.preserve_on_failure {
             // `keep()` disarms the TempDir's cleanup and hands the path back, so
             // the shards survive for inspection. This leak is the documented
             // meaning of `--keep-intermediate`; the next merge's sweep will
-            // eventually reclaim it (threat T-03-05).
+            // eventually reclaim it (threat T-03-05). The same mechanism bounds
+            // the CR-03 preservation accumulation (threat T-03-56).
             if let Some(dir) = self.merge_temp_subdir.take() {
                 let path = dir.keep();
-                log::info!(
-                    "Keeping merge temp dir (--keep-intermediate): {}",
-                    path.display()
-                );
+                if self.keep_intermediate {
+                    log::info!(
+                        "Keeping merge temp dir (--keep-intermediate): {}",
+                        path.display()
+                    );
+                } else {
+                    log::info!(
+                        "Keeping merge temp dir: failed-bucket shards preserved for recovery: {}",
+                        path.display()
+                    );
+                }
             }
             return;
         }
