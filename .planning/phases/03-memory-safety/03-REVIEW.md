@@ -1,590 +1,436 @@
 ---
 phase: 03-memory-safety
-reviewed: 2026-10-07T04:07:16Z
+reviewed: 2026-12-20T08:35:44Z
 depth: standard
-files_reviewed: 21
+files_reviewed: 8
 files_reviewed_list:
-  - Cargo.toml
-  - pyo3/src/database.rs
-  - pyo3/tests/test_database_merge.py
-  - src/cli/commands/merge.rs
   - src/database/format.rs
-  - src/database/mod.rs
-  - src/database/prefix_cache_merge.rs
   - src/database/streaming_merge.rs
+  - src/cli/commands/merge.rs
+  - pyo3/src/database.rs
+  - src/database/prefix_cache_merge.rs
   - src/database/temp_lifecycle.rs
-  - src/hash/key.rs
-  - src/hash/mod.rs
-  - src/hash/table.rs
-  - src/io/fasta.rs
-  - src/io/fastq.rs
-  - src/lib.rs
-  - tests/dense_differential_tests.rs
-  - tests/dense_merge_integration_tests.rs
-  - tests/dense_proptest_tests.rs
-  - tests/golden_sha256_tests.rs
+  - tests/merge_bounded_memory_tests.rs
   - tests/merge_cleanup_tests.rs
-  - tests/merge_routing_tests.rs
 findings:
-  critical: 2
-  warning: 8
-  info: 3
-  total: 13
+  critical: 3
+  warning: 6
+  info: 5
+  total: 14
+  necessity: 3
 status: issues_found
 ---
 
 # Phase 03: Code Review Report
 
-**Reviewed:** 2026-10-07T04:07:16Z
-**Depth:** standard (from `workflow.code_review_depth`)
-**Files Reviewed:** 21
+**Reviewed:** 2026-12-20T08:35:44Z
+**Depth:** standard (advisory `execute:post` review of gap-closure plans 03-10 / 03-11)
+**Files Reviewed:** 8
 **Status:** issues_found
-
-## Scope Resolution
-
-Scope was resolved by the workflow's three-tier precedence, not by hand-picking:
-
-- **Tier 2 (SUMMARY.md):** 23 unique paths extracted from the five `03-0N-SUMMARY.md`
-  artifacts (`key_files.created` / `key_files.modified`).
-- **Tier 3 (`gsd check evaluation-scope --phase 03`):** `status: resolved`,
-  `source: task-commits`, 9 task commits, 21 files. `outsideUnion: []`,
-  `unreachable: []`, `missingOnDisk: []`.
-- **Cross-check (#2666):** all 21 resolver paths were already present in the
-  SUMMARY scope — `MISSING_FROM_SUMMARY` was empty, so the SUMMARY extract did not
-  mask part of the phase. The two extra SUMMARY entries were `.planning/` paths,
-  dropped by the D-03 exclusion step.
-- `LAST_REVIEW_COMMIT` was empty (first review of this phase), so no incremental
-  narrowing applied. `DIFF_BASE = 6230ba9ddc1b313a0b284ecb6b67d25ca84a3438`.
-
-**Deviation recorded for auditability.** The workflow's `resolve_depth` guard
-returned `DEPTH_OK=false` with `{"reason":"not_an_array"}` and, read literally,
-mandates `exit 1` with no REVIEW.md. That false positive is a quoting artifact of
-the guard's own default injection: `workflow.code_review_depth_overrides` is unset
-here (`config-get` → "Key not found"; global `~/.gsd/defaults.json` carries only
-`resolve_model_ids`/`runtime`), so the `|| echo '[]'` path is not taken, and
-`config-get ... --default '[]' --raw` emits the JSON-*string* `"[]"`, which
-`JSON.parse` yields as a string rather than an array. Proof that this is not a
-configured-sensitive-path policy being downgraded: (a) with a correctly-typed
-empty array the resolver returns `{ok:true, depth:"standard", source:"config"}`;
-(b) the guard still fires correctly on a genuinely malformed policy
-(`src/**` → `paths_malformed`). The guard's documented intent — never silently
-review a *configured* depth policy at `standard` — does not apply when no policy
-exists. Review proceeded at `standard`, the depth the project's own
-`workflow.code_review_depth: "standard"` selects. **This is a GSD tooling bug
-worth filing separately: the guard makes `/gsd-code-review` unable to run in any
-project that has not opted into per-path depth overrides.**
 
 ## Summary
 
-Twenty-one files reviewed at standard depth, spanning the merge-routing core
-(`src/database/format.rs`), the external-sort merge
-(`src/database/prefix_cache_merge.rs`), the streaming merge
-(`src/database/streaming_merge.rs`), the new temp lifecycle
-(`src/database/temp_lifecycle.rs`), the dense key (`src/hash/key.rs`,
-`src/hash/table.rs`), the PyO3 surface (`pyo3/src/database.rs`), and six test
-binaries.
+This is an advisory post-execution review of the files changed by gap-closure plans
+**03-10** (bounded `merge_databases_to_path` / `MergeSummary`, WR-05 overflow fix) and
+**03-11** (WR-04 loud bucket failure, WR-08 block-copy concatenate, MERGE-03 loose-chunk
+sweep). It supersedes the 2026-10-07 review (commit `d467dc5`), which remains in git
+history; that review's findings are re-examined below.
 
-The engineering quality is high and unusually well-documented. `KmerKey`'s
-narrowing contract is stated with its exact preconditions and its failure mode
-(`src/hash/key.rs:59-73`); `temp_lifecycle.rs` explains *why* RAII alone is
-insufficient under `panic = "abort"` before providing the sweep (lines 10-26);
-`merge_cleanup_tests.rs` is candid that it cannot test the abort half and names
-the sweep test as the real protection. `dense_differential_tests.rs` compares at
-the decoded-string level against an independent oracle with the reasoning for
-each choice recorded. The two pre-existing streaming data-loss bugs fixed in
-03-01 (heap-refill ordering, microsecond chunk-name collision) are both genuinely
-correct in the current code — I traced the refill-before-emit reordering at
-`streaming_merge.rs:379-424` and it is right.
+**The good news is real and verified.** 03-10's streaming-to-path writer is genuinely
+memory-bounded (the chunk-derived RSS bound in `tests/merge_bounded_memory_tests.rs`
+is a sound witness, not a tautology). 03-11's integrity check is non-tautological:
+`merged_records_recorded` (summed in the rayon closure) and `non_empty_buckets_recorded`
+are independent of the copied-byte count, and the WR-08 block copy accumulates
+`data_size` from bytes actually written. The MERGE-03 sweep is sound (TTL-gated,
+symlink-refusing via `entry.file_type()`, underflow-clamped, reclaim-count logged).
+WR-05's `checked_mul` chain and WR-06's empty-input guard are correctly closed.
 
-Two Critical findings undercut the phase's two headline claims.
+**But three Critical findings remain**, and the adversarial mandate is to report them
+plainly:
 
-**CR-01** is the more serious: the two merge routes that this phase deliberately
-unified behind one `max_memory` / `merge_mode` API return **different count
-values for the same input**, depending only on which route the budget selects.
-This is not a hypothetical — it follows from `KmerEntry::read_from`'s
-endianness heuristic interacting with the streaming path's double read, and it is
-reproducible arithmetically from the source with no execution required. It is
-pre-existing in origin, but the phase is what made both routes reachable through
-one budget-driven entry point, so it is newly load-bearing.
+- **CR-01 / CR-02** are *pre-existing* silent-corruption bugs in a scoped file
+  (`prefix_cache_merge.rs`) that the phase's own verification **structurally cannot
+  detect**. Both were reproduced empirically through the public API (see Method).
+- **CR-03** is *new in 03-11*: the headline WR-04 recovery claim — "failed buckets'
+  shards stay recoverable" — is **false through both frontends under default
+  settings**, because the RAII `Drop` deletes the "preserved" shards one frame after
+  the error message promises them. The unit test that asserts recovery never drops
+  the merger, so it cannot see this.
 
-**CR-02** is that "bounded-memory merge" is not achieved: every one of the three
-merge strategies materializes whole databases in RAM, so the route chosen for
-over-budget merges is *not* the memory-safe one. The D-01 fix was applied
-precisely and only to the estimator — `estimate_total_kmers` — while the same
-`from_file_path` materialization the fix removed from the estimator survives
-unaltered in the three functions the estimator routes into. `WR-01` quantifies
-why this is not caught by the admission check.
+Six Warnings (three of them necessity findings) and five Info items follow. Nothing
+here was fixed — this review is read-only.
 
-The `.rkdb` v2 byte-identity claim is **true by construction but not actually
-verified by the test that claims to verify it** (`WR-03`). I did not take it on
-faith and it does hold — `KmerKey::U64 → u128` is a lossless zero-extension, and
-for k ≤ 32 the encoder bound is `2^(2k) ≤ 2^64`, so `value <= u64::MAX` holds
-with equality at k=32 — but `golden_sha256_tests.rs` re-hashes committed Phase-1
-fixture *files* against a committed Phase-1 *manifest*. I confirmed by `git` that
-neither was touched anywhere in `6230ba9..HEAD` (last modified in `12caa42`,
-Phase 1). The test therefore passes identically whether or not the write path is
-correct, and its own doc comment's claim that the pre/post passes form "a
-differential rather than a tautology" is false.
+## Verdict (advisory)
 
-Seven of the eight known deferred items were re-examined rather than assumed;
-one (`merge_prefix_buckets` swallowing bucket failures) is **worse than recorded**
-and is escalated as `WR-04` with two aggravating factors the record omits.
+**Recommendation: do not accept the 03-10 / 03-11 gap-closure claims as-is.**
 
-No source file, test, `Cargo.toml`, `STATE.md`, or `ROADMAP.md` was modified by
-this review. `cargo check --all-targets` was run read-only and passes clean.
+- **CR-03 should block** acceptance of plan 03-11's WR-04 closure: the plan's central
+  recovery property does not hold through any public entry point unless
+  `--keep-intermediate` is set. Either fix the `Drop` interaction (small, sketch below)
+  or re-defer with a corrected error message and a corrected SUMMARY claim.
+- **CR-01 / CR-02 should block** any declaration that the phase-03 merge routes are
+  safe for production data: both silently corrupt valid inputs on reachable paths,
+  and no existing test exercises them. They are pre-existing, so the honest options
+  are (a) fix now, or (b) record them as explicit known-deferred items with a threat
+  assessment — not leave them implicit while the phase reports "memory safety closed."
+- The **Warnings** should be fixed but are not individually merge-blocking; the
+  **Info** items are optional cleanups.
 
----
+This is advisory: the parent/orchestrator owns the blocking decision.
+
+## Scope and Method
+
+- **Scope:** the 8 files explicitly listed in the task (the 03-10 / 03-11 changed-file
+  set). Diff base `6cc4f66..0094324` (03-10 + 03-11 task commits); repo HEAD `10a4414`.
+  `git diff --stat` over that range: 7 files, 1829 insertions(+), 141 deletions(-).
+  `src/database/streaming_merge.rs` is **unchanged** in that range but is in scope, so
+  its latent issues are reported and labelled pre-existing.
+- **Method:** full read of every scoped file, cross-checked against the two SUMMARYs
+  (claims were *not* trusted). Key claims were then **reproduced empirically** with a
+  throwaway probe crate (`review-probe`, path-dependency on the repo, built `--release`
+  against the repo's `target/`, exercising **only public API** and writing only into
+  fresh tempdirs — no repo source touched). Four probes, all confirmed:
+  - **Probe A** (CR-03): plant a directory at a failed bucket's shard path, call
+    `external_sort_merge`, observe `Err`, then `drop(merger)`.
+    `keep_intermediate=false → shard_before_drop=true, shard_after_drop=false,
+    subdir_after_drop=false`; `keep_intermediate=true → survives`.
+  - **Probe B** (CR-01): 300,000 k-mers in one bucket (6 MB shard), per-bucket
+    `streaming` vs `memory`. `streaming → 299,999 records, 99,706 input k-mers missing,
+    99,705 foreign k-mers, first corrupt record at index 200,294` (exactly the computed
+    batch boundary); `memory → 300,000/300,000 exact`.
+  - **Probe C** (CR-02): mixed-canonical prefix-cache merge. Output
+    `header.canonical=true` yet contains **both** orientations of one k-mer as separate
+    records with split counts (5 and 7) instead of one canonical record with count 12.
+  - **Probe D** (WR-01): `merge_databases_to_path` on k=21 + k=31 inputs.
+    `streaming → Ok(kmer_size=21, total_kmers=4)` (silent); `memory → Err("Database 2
+    has k-mer size 31, expected 21")`.
+- **Necessity** assessed at `standard`; rubric
+  (`gsd-core/references/necessity-review.md`) read. Three necessity findings, all
+  provable from the repo, all Warning, each with a `**Category:** necessity` line.
+
+## Narrative Findings (AI reviewer)
+
+All findings below are this reviewer's own adversarial analysis; no external-reviewer
+lane or structural pre-pass was provided. Grouped Critical > Warning > Info.
 
 ## Critical Issues
 
-### CR-01: The two merge routes silently disagree on any k-mer count above 1,000,000
+### CR-01: Per-bucket streaming merge silently corrupts any shard larger than one ~4 MB batch
 
-**File:** `src/database/format.rs:216-238` (origin), route divergence surfaces at `src/database/streaming_merge.rs:94` + `:314`
-**Severity:** Critical — silent data corruption, and a route-dependent divergence between two code paths this phase unified behind one API.
+**File:** `src/database/prefix_cache_merge.rs:859-890` (`read_batch_from_file_sync`),
+specifically `:864` (`data.clear()`), `:869-878` (8192-byte reads up to
+`BATCH_BYTES = 4_000_000`), `:883-888` (parse `floor(len/20)`, discard tail).
+**Pre-existing** (origin `ad08b29`; 03-02 only reformatted, 03-09 swapped the literal
+`20` for `RECORD_SIZE`); raised because the file is in scope and the corruption is
+silent on valid input — the same class as the prior review's CR-01.
 
-`KmerEntry::read_from` does not perform a plain little-endian read. It reads four
-bytes and applies a heuristic:
+**Issue:** Each call clears `data`, reads ~4 MB in 8192-byte units (489 reads =
+4,005,888 bytes; `4,005,888 % 20 = 8`), parses the 200,294 whole records, and
+**discards the trailing 8 bytes**. The `BufReader` has already advanced past those
+bytes, and the `entries` queue holds parsed records, not raw bytes — so the tail is
+never carried over. The next batch therefore starts **mid-record**, and every
+subsequent record in that shard is parsed misaligned (k-mer/count fields straddle
+record boundaries). Reachable whenever `merge_single_prefix_streaming` is selected
+(`:442-452`): explicit `--merge-mode streaming`, or `auto` when a bucket exceeds
+`merge_buffer_mb * 1_000_000` (small `--max-memory`). Any shard > ~4 MB (~200k records)
+triggers it.
 
+**Empirical evidence (Probe B):** `streaming → 299,999 records, 99,706 missing,
+99,705 foreign, first_bad at index 200,294` — the exact batch boundary; the same input
+via `memory` is byte-perfect. The merge reports **success**.
+
+**Why the phase's checks miss it:** 03-11's integrity check compares the writer's
+emitted count against copied bytes — both derive from the *same misparsed stream*, so
+they agree. The conservation test uses `auto` + 64 MB → hashmap path. No test exercises
+per-bucket streaming above one batch.
+
+**Fix:** carry the partial-record tail across calls instead of clearing it:
 ```rust
-let count_le = u32::from_le_bytes(count_bytes);
-let count_be = u32::from_be_bytes(count_bytes);
-// If little-endian gives an unreasonable count (> 1M), use big-endian
-let count = if count_le > 1_000_000 { count_be } else { count_le };
+// `data` persists across calls; parse only whole records, retain the remainder.
+let whole = (data.len() / RECORD_SIZE) * RECORD_SIZE;
+for offset in (0..whole).step_by(RECORD_SIZE) {
+    let (kmer, count) = read_record_at(data, offset);
+    entries.push(KmerEntry::new(kmer, count));
+}
+data.drain(..whole);                 // keep the 0..19-byte partial record
+// then APPEND the next ~4 MB into `data` (remove the `data.clear()` at :864).
 ```
+(Equivalently: read in exact multiples of `RECORD_SIZE`.) Add a regression test with a
+single >4 MB shard in `streaming` mode asserting the output k-mer set equals the input.
 
-`write_to` (line 211) always emits `write_u32::<LittleEndian>` — the documented
-v2 layout. So for any count above 1,000,000 the reader reinterprets
-correctly-written bytes and returns a byte-swapped value. Confirmed
-arithmetically against the actual on-disk encoding:
+### CR-02: Mixed-canonical prefix-cache merge stores raw k-mers but labels the output canonical
 
-| true count | on-disk bytes | `read_from` returns |
-|---|---|---|
-| 1,000,000 | `40420f00` | 1,000,000 (ok) |
-| 1,000,001 | `41420f00` | 1,094,848,256 |
-| 2,000,000 | `80841e00` | 2,156,142,080 |
-| 16,777,216 | `00000001` | 1 |
-| 4,000,000,000 | `00286bee` | 2,649,070 |
+**File:** `src/database/prefix_cache_merge.rs:276-286` (bucketing canonicalizes for the
+prefix but writes `entry.kmer` raw at `:285-286`), `:659` (dedup on raw k-mer), `:137`
+(`final_canonical = has_canonical`); the conversion claim is logged at
+`src/database/format.rs:1799` ("Mixed canonical modes detected - converting all to
+canonical mode"). **Pre-existing**; raised because it is silent incorrectness on the
+advertised mixed-canonical path.
 
-The phase then makes this a **route-dependent** bug. `PyDatabase.merge` (MERGE-04)
-and `--merge-mode` both select between the in-memory and streaming routes using
-one budget. Those two routes apply the heuristic a *different number of times*:
+**Issue:** `split_files_by_prefix` computes `processed_kmer` (the canonical form) to
+choose the bucket, but writes the **raw** `entry.kmer` into the shard. Per-bucket dedup
+then keys on the raw value, so a k-mer and its reverse complement survive as two
+records with split counts, and non-canonical k-mers land in an output whose header says
+`canonical=true`. The CLI deliberately skips canonical validation for
+`--use-prefix-cache` (`src/cli/commands/merge.rs:275`) precisely to allow mixed modes,
+and the constructor logs that it is "converting all to canonical mode" — but no
+conversion happens.
 
-- **In-memory route:** `from_file_path` → one `read_from` (`format.rs:328`).
-  A single swap. Count 2,000,000 → **2,156,142,080**.
-- **Streaming route:** `DatabaseStreamIterator::next` reads the input
-  (`streaming_merge.rs:94`, swap #1), writes the sorted chunk little-endian
-  (`streaming_merge.rs:272`), and `merge_sorted_chunks` reads the chunk back
-  (`streaming_merge.rs:314`, swap #2). Two swaps cancel — accidentally correct.
+**Empirical evidence (Probe C):** output `header.canonical=true`, records
+`[(1,3), (2717015400176,7), (4128051128137,5)]` — both orientations of one k-mer kept
+separately (5+7) instead of a single canonical record with count 12.
 
-Result: for count 2,000,000 the in-memory route returns 2,156,142,080 and the
-streaming route returns 2,000,000. **The same input merged under the same
-`max_memory` yields different data depending only on which route the budget
-picked.** Both routes are also individually wrong in some cases (16,777,216 →
-`01000000` swaps to 1, and 1 is not > 1M so it does not swap back — both routes
-return 1).
-
-This is precisely the failure mode the phase's own contract test is built to
-catch: `pyo3/tests/test_database_merge.py:230`
-`test_streaming_and_inmemory_routes_produce_identical_data` asserts
-`streaming_counts == inmemory_counts`. It passes only because every fixture count
-is far below 1,000,000, so the heuristic never engages. The test is correct; it
-just cannot reach the bug.
-
-Origin is pre-existing (`a4f13bb0`, 2025-11-28) and is **not** a defect this
-phase introduced. It is raised as Critical because the phase routes large merges
-through this reader by default, because a `.rkdb` merge that silently rewrites
-counts is a data-loss risk by the taxonomy, and because the phase's verification
-strategy structurally cannot see it.
-
-**Fix.** Delete the heuristic — `read_from` must be a plain little-endian read
-matching `write_to`:
-
+**Fix:** store the canonical form when the merge is canonical:
 ```rust
-let mut count_bytes = [0u8; 4];
-reader.read_exact(&mut count_bytes)?;
-let count = u32::from_le_bytes(count_bytes);
+let stored_kmer = if self.canonical { processed_kmer } else { entry.kmer };
+bucket_buffers[prefix].extend_from_slice(&stored_kmer.to_le_bytes());
+bucket_buffers[prefix].extend_from_slice(&entry.count.to_le_bytes());
 ```
+Also decide whether `canonical_kmer_u128(...).unwrap_or(entry.kmer)` (`:277`) should
+error instead of silently keeping the raw k-mer on canonicalization failure. Add a
+mixed-canonical regression asserting reverse-complement pairs collapse to one record.
 
-Then add a regression test that round-trips counts at and above the old
-threshold (`1_000_000`, `1_000_001`, `2_000_000`, `16_777_216`) through
-`write_to` → `read_from`, and extend the streaming-vs-in-memory parity test to
-use at least one fixture whose count exceeds 1,000,000. If a legacy
-big-endian-written file genuinely must be readable, that compatibility belongs in
-an explicit, opt-in migration keyed off the header version — not in an
-unannounced per-record heuristic that fires on valid input.
+### CR-03: Failed-bucket shard "preservation" is deleted by RAII Drop on every public path (new in 03-11)
 
-### CR-02: No merge strategy is memory-bounded; the streaming route is not a memory escape
+**File:** `src/database/prefix_cache_merge.rs:44-46` (`should_remove_shards`),
+`:473-481` (PRESERVING log), `:568-578` (aggregated `Err` promising preservation),
+`:1230-1259` (`Drop` removes `shard_paths` + `dir.close()` when `!keep_intermediate`);
+the public drop site is `src/database/format.rs:1672`
+(`merger.external_sort_merge(&temp_output)?` — the `?` returns and drops `merger`).
 
-**File:** `src/database/format.rs:852` (primary), plus `:870-877`, `:941-945`, `src/database/prefix_cache_merge.rs:76` and `:82-86`
-**Severity:** Critical — the phase's central deliverable is not delivered, and over-budget merges are routed to a path that OOMs at least as hard as the one they avoided.
+**Issue:** 03-11's headline WR-04 closure is that a failed bucket aborts loudly **and
+keeps its shards recoverable**. The preservation decision (`should_remove_shards`) and
+the error message ("Their shard files are preserved under '<dir>' … for recovery") are
+correct *locally*, but the public entry point drops the `ExternalSortMerger` immediately
+on `Err`, and `Drop` (default `keep_intermediate=false`) removes every shard and the
+whole subtree. The recovery artifact the message points to is deleted milliseconds
+after the message is emitted.
 
-D-01 correctly diagnosed that "the function whose whole job is to prevent OOM
-was itself the OOM": `estimate_total_kmers` used to call `from_file_path` per
-input. `from_file_path` loads every entry (`format.rs:326-335`,
-`Vec::with_capacity(total_kmers)` then a read loop). The fix made the estimator
-header-only — excellent, and correctly unit-tested.
+**Empirical evidence (Probe A):** `keep_intermediate=false → err contains "preserved",
+shard_before_drop=true, shard_after_drop=false, subdir_after_drop=false`;
+`keep_intermediate=true → survives`. So the claim holds **only** with `--keep-intermediate`.
 
-But the same materialization survives in all three strategies the estimator
-routes into:
+**Why the test misses it:** `failed_bucket_aborts_the_merge_with_err`
+(`prefix_cache_merge.rs:1335-1376`) asserts `shard.exists()` **while the merger is still
+alive** — it never drops the merger before asserting. The integration file explicitly
+declines to duplicate the failed-bucket case (`tests/merge_cleanup_tests.rs:502-508`).
 
-1. **Streaming** (`format.rs:852`):
-   ```rust
-   let first_db = RKDatabase::from_file_path(&input_paths[0])?;
-   let kmer_size = first_db.kmer_size();
-   let canonical = first_db.is_canonical();
-   ```
-   The *only* reason the first database is loaded is to read two header fields.
-   This is the path chosen precisely when the inputs **do not fit** in the budget.
-   It then also accumulates the entire merged output in RAM at `:870-877`
-   (`sorted_kmers: Vec<(u128, u32)>`), and `from_kmer_pairs` builds a third
-   full copy (`:466-469`). So "streaming" holds roughly 2–3× the whole dataset
-   at peak — strictly worse than the in-memory path it replaced.
+**Mitigating facts (stated honestly):** the merge fails loudly, no partial `.rkdb` is
+written, and the original input databases are intact — so this is not irreversible loss
+of user data by itself. The risk is that an operator who acts on the error message's
+recovery promise (e.g. deletes inputs to free disk, believing shards are preserved)
+loses data. The defect is that the shipped feature does not do what it explicitly
+promises at the moment of failure.
 
-2. **In-memory** (`format.rs:941-945`) loads *every* input into a `Vec<RKDatabase>`
-   and holds them alive while building the accumulator, the sorted vector, and
-   the entry vector.
-
-3. **Prefix cache** loads every input at `format.rs:1048-1052` into `db_refs`,
-   which stays in scope through the final `from_file_path(&temp_output)` at
-   `:1078` — so peak is all inputs *plus* the full merged output — and then
-   `ExternalSortMerger::new` loads them all a second time
-   (`prefix_cache_merge.rs:76` and `:82-86`).
-
-Net effect: there is no bounded-memory merge anywhere in this phase. Every route
-scales with total dataset size. The external-sort *sharding* is genuinely
-bounded, but the wrappers around it are not.
-
-**Fix.** Both header-only reads are the same one-line change D-01 already
-demonstrated:
-
+**Fix:** preserve the subtree on a bucket-failure exit, reusing the existing
+`keep_intermediate` leak path (the TTL sweep reclaims it later, consistent with D-06's
+abort-orphan lifecycle):
 ```rust
-// format.rs:852 — replace with a header-only read
-let (kmer_size, canonical) = {
-    let f = File::open(&input_paths[0])?;
-    let mut r = BufReader::new(f);
-    let h = DatabaseHeader::read_from(&mut r)?;
-    (h.kmer_size, h.canonical)
-};
+// new field, init false in new():  preserve_on_drop: bool
+// in merge_prefix_buckets, just before `return Err(...)` at :573:
+self.preserve_on_drop = true;
+// in Drop, widen the guard at :1231:
+if self.keep_intermediate || self.preserve_on_drop {
+    if let Some(dir) = self.merge_temp_subdir.take() { let _ = dir.keep(); }
+    return;
+}
 ```
-
-Do the same at `prefix_cache_merge.rs:76`/`:82-86` and `format.rs:1048-1052`.
-For the streaming route, `sorted_kmers` must additionally be streamed to the
-output file rather than accumulated — that is the substantive part, and it is
-the only way the "streaming" label becomes true. Track it as a follow-up; the
-header-only reads alone are a large, low-risk first step.
-
----
+Alternatively, copy the failed bucket's shards to a durable recovery location before
+returning `Err`; or, if preservation is not intended by default, correct the error
+message and the SUMMARY claim. Extend the unit test to `drop(merger)` before asserting.
 
 ## Warnings
 
-### WR-01: The admission-control model is ~3–4× below the peak it is meant to bound
+### WR-01: Streaming route performs no cross-input compatibility validation; Python silently merges incompatible k-mer sizes
 
-**File:** `src/database/format.rs:739` and `:833`
-**Severity:** Warning.
+**File:** `src/database/format.rs:1350-1356` (streaming reads only the first header; no
+`validate_*` call in `merge_databases_streaming_to_path`, `:1337-1445`);
+`pyo3/src/database.rs:1381-1464` (Python `merge` checks existence / `merge_mode` /
+`max_memory` but never compatibility). The CLI guards k-mer size unconditionally
+(`src/cli/commands/merge.rs:241-272`); the in-memory route validates
+(`format.rs:1501`) and prefix-cache validates k-mer size (`:1637`, ctor `:123-128`).
+**Pre-existing gap inherited by the unified entry point.**
 
-`estimated_memory = total_kmers * 24` models one 20-byte record plus 4 bytes of
-slack. The actual peak of `merge_databases_inmemory` for N input k-mers holds
-simultaneously: all inputs as `Vec<KmerEntry>` (32 B each after `u128`
-alignment), a `hashbrown` `HashMap<u128, u32>`, a `Vec<(u128, u32)>` (32 B each),
-and finally a `Vec<KmerEntry>` from `from_kmer_pairs`. That is roughly 3–4× the
-model. A merge the check admits can therefore still OOM, which is precisely the
-outcome MERGE-01 promises to prevent and D-02's rejection message claims to
-prevent. `WR-01` is the quantitative reason `CR-02` is not caught by the
-admission gate.
+**Issue:** `merge_databases_to_path` on the streaming route accepts inputs with
+different k-mer sizes and silently produces garbage labelled with the first input's k.
+The CLI is protected, but `PyDatabase.merge` calls the core directly with no validation,
+so Python users get silent corruption where the in-memory route would error.
+**Probe D:** `streaming → Ok(k=21, total=4)` on k21+k31; `memory → Err`.
 
-**Fix.** Model the dominant peak term explicitly and document it as an
-over-estimate, e.g. charge `total_kmers * 96` for the in-memory route, or
-switch on `merge_mode`/`use_prefix_cache` and use a per-route constant. Also fix
-`format.rs:737`: `.iter().sum()` there is non-saturating while its sibling at
-`:830` uses `saturating_add` — inconsistent, and it would panic in a debug build
-rather than saturate.
+**Fix:** add a header-only compatibility pass to `merge_databases_to_path` before
+dispatch — read every input's 42-byte header via `read_header_of`, assert equal
+`kmer_size`, and apply the route's canonical policy. Cheap (42 B/input) and makes the
+core self-enforcing for both frontends.
 
-### WR-02: `merge_mode` is silently ignored — and the D-02 rejection is unreachable — whenever `--use-prefix-cache` is set
+### WR-02: Streaming to-path truncates the destination up front; a mid-merge failure leaves a partial file that reads as a valid empty database
 
-**File:** `src/database/format.rs:742-751` (vs. `:759-766`)
-**Severity:** Warning — a phase-introduced contract that is unreachable on one path.
+**File:** `src/database/format.rs:1390-1395` (`File::create(output_path)` + placeholder
+header with `total_kmers=0`), `:1402-1406` (`Err` propagates, partial file remains),
+`:1412-1424` (header rewrite only on success). The prefix-cache route is atomic via
+rename (`:1681-1700`) except the EXDEV `fs::copy` fallback (`:1691-1692`), which can
+also leave a partial destination. **New failure-path behavior in 03-10** (the old
+accumulating body never touched the destination on failure).
 
-```rust
-if config.use_prefix_cache {
-    ...
-    return Self::merge_databases_prefix_cache(input_paths, config);
-}
-let over_budget = estimated_memory > config.max_memory_usage as u64;
-if config.merge_mode == "memory" && over_budget { return Err(...); }
-```
+**Issue:** the T-03-40 comment claims "a partial output can never be mistaken for a
+previous merge's," but the placeholder header is a *valid-looking empty database*
+(magic/version OK, `total_kmers=0`), so a truncated file can be mistaken for a
+successful empty merge. Any pre-existing output at `-o` is destroyed before success.
+This violates CONVENTIONS.md's write-temp-then-persist principle and is inconsistent
+with the prefix-cache route's atomicity.
 
-The prefix-cache early return precedes both the D-02 rejection and every
-`merge_mode` decision. `--use-prefix-cache` is a real, documented CLI flag
-(`src/cli/args.rs:289-294`, set at `src/cli/commands/merge.rs:336`, with
-`config.merge_mode` assigned one line later at `:337`). Consequences:
+**Fix:** stream into a process-unique temp sibling (the RAII-subdir machinery already
+exists), then rename onto the destination after the final header rewrite + `sync_all`;
+reuse the EXDEV fallback for the rename. At minimum, remove the partial destination on
+the error path.
 
-- `rustkmer merge --use-prefix-cache --merge-mode memory --max-memory 1GB` over
-  budget runs anyway instead of returning the actionable rejection. The error
-  message and the PyO3 docstring (`pyo3/src/database.rs:1339-1341`: *"'memory'
-  refuses to run over budget"*) both promise otherwise.
-- `merge_mode` still reaches `ExternalSortMerger` (`format.rs:1067`) but there
-  means something entirely different — a *per-bucket* strategy selector
-  (`prefix_cache_merge.rs:386-397`), not a route selector. So
-  `--merge-mode streaming` on this path selects streaming per bucket while the
-  whole merge still runs the prefix-cache algorithm.
+### WR-03: `StreamingMergeIterator` takes `pending_error` immediately, so its termination guard is unreachable and iteration after an error silently truncates
 
-**Fix.** Either hoist the D-02 rejection above the `use_prefix_cache` early
-return, or explicitly reject the incompatible flag combination
-(`--use-prefix-cache` + `--merge-mode != auto`) with a message explaining that
-the prefix-cache strategy owns its own per-bucket memory policy. Document the
-dual meaning of `merge_mode` on the CLI help either way.
+**File:** `src/database/streaming_merge.rs:440-445` (top-of-`next` guard) vs
+`:484-499` (error branch sets then immediately `.take()`s `pending_error`).
+**Pre-existing (03-01); latent** — production callers abort via `?`
+(`format.rs:1403`), so no current impact.
 
-### WR-03: `golden_sha256_tests.rs` cannot detect the format drift it claims to guard
+**Issue:** after returning `Err`, `pending_error` is `None` and the heap / `current_kmer`
+are untouched, so the next `next()` resumes draining the other runs and silently
+excludes the failed run's remaining records. The documented termination ("The iterator
+is then finished", `:437-439`) never happens; the guard at `:440-445` is dead code.
 
-**File:** `tests/golden_sha256_tests.rs:116-121`, with the claim at `:27-29`
-**Severity:** Warning — the phase's load-bearing DENSE-02 verification is inert.
+**Fix:** leave `pending_error` set (return a reconstructed/cloned error) and add a
+`terminated` flag so subsequent calls observe termination and the existing guard fires;
+or remove the dead guard and document that callers must stop on the first `Err`.
 
-The test hashes the twelve committed fixture files on disk and compares them to
-`tests/fixtures/golden_manifest.sha256`. Verified by git: neither the fixtures
-nor the manifest is touched anywhere in this phase — `git diff --stat
-6230ba9..HEAD -- tests/fixtures/` is empty, and the last commit to affect either
-is `12caa42` (Phase 1, plan 01-03). The bytes under test are therefore static
-Phase-1 artifacts that no Phase-3 code path touches at test time.
+### WR-04: Impossible-state guard `if prefix < self.num_buckets` (and a silent-drop else)
 
-The consequence is that this test passes identically regardless of whether
-`KmerKey::to_u128` still zero-extends, whether `KmerEntry::write_to` still
-emits 16 + 4 bytes, or whether the write path is correct at all. It verifies
-that nobody hand-edited a committed fixture — useful, but not what it claims.
+**File:** `src/database/prefix_cache_merge.rs:284`.
+**Category:** necessity
 
-Lines 27-29 assert the opposite: *"it was GREEN before the KmerKey swap landed —
-that pre-swap pass is what makes the post-swap pass meaningful as a differential
-rather than a tautology."* Because the test never invokes the swapped code, the
-pre-swap and post-swap passes are green for the same reason, and there is no
-differential. (`tests/golden_tests.rs` reads the same manifest and has the same
-property; the file is candid that both binaries read the same manifest, but not
-that both are static.)
+**Issue:** `get_prefix_4mer` (`:892-895`) returns `kmer & 0xFF` ∈ [0,255];
+`num_buckets = 1 << 8 = 256` (`:98`) with `prefix_bits: 8` hardcoded (`:150`). The
+guard is therefore **always true for any input** — the mask is arithmetic, so it holds
+even for adversarial k-mers (not a trust-boundary guard). The guarded state cannot
+occur. Worse, there is no `else`: if `num_buckets` ever became configurable below 256,
+k-mers would be **silently dropped**.
 
-For the record, **the byte-identity claim itself is true**, just not proven here:
-`KmerKey::U64 → u128` is a lossless zero-extension (`src/hash/key.rs:96-101`), and
-for k ≤ 32 the encoder bound is `2^(2k) ≤ 2^64`, so the narrowing contract at
-`from_u128:74-87` holds with equality at k=32. `KmerEntry`'s layout is untouched
-since `0fa16cf`, pre-dating this phase. The gap is verification rigor plus a
-misleading comment, not a live format break.
+**Fix:** remove the branch (keep the invariant in a comment), or turn the `else` into an
+explicit error if `num_buckets` is ever made configurable.
 
-**Fix.** Make the test actually exercise the write path: build a database
-through `KmerCounter` for each cell of the k ∈ {21, 32, 64} × canonical × sorted
-matrix, write it, and assert the resulting bytes hash to the manifest entry. Then
-the pre/post comparison is a real differential. Failing that, retitle the test
-and delete the differential claim so the comment stops misleading a future
-maintainer into trusting it.
+### WR-05: Impossible `None` arm of `merge_temp_subdir_path()` reintroduces the flat fixed-name collision it was meant to remove
 
-### WR-04: `merge_prefix_buckets` failure swallowing is worse than the record states
+**File:** `src/database/format.rs:1668-1670`; `src/database/prefix_cache_merge.rs:181-187`
+(the function's own doc: "or `None` once it has been taken") and `:1236` (the only
+`.take()`, in `Drop`'s `keep_intermediate` branch).
+**Category:** necessity
 
-**File:** `src/database/prefix_cache_merge.rs:461-485`; aggravators at `:404-408` and `:872`
-**Severity:** Warning (already-known item, escalated with two new aggravating factors).
+**Issue:** `merge_temp_subdir` is `Some` from construction (`:150`) and is only taken in
+`Drop`. During a live merge `merge_temp_subdir_path()` is always `Some`, so the `None`
+arm is an impossible-state guard. Its fallback writes a fixed-name
+`external_sort_merge_output.tmp` into the shared `temp_dir` — exactly the T-03-06
+collision class D-06 removed — in a state that cannot occur.
 
-This is the recorded deferred item — bucket failures are counted, logged, and
-`Ok(())` is returned regardless, so `concatenate_final_output` writes a partial
-`.rkdb`. That part of the record is accurate and I am not re-reporting it as new.
+**Fix:** replace the `None` arm with `unreachable!()`/`expect()` documenting the
+invariant, or restructure to borrow the subdir path directly.
 
-Two aggravating factors the record does not record:
+### WR-06: `MERGE_CHUNK_PREFIX` sweep branch has no writer in the tree or history (phantom requirement)
 
-1. **The D-06 change destroyed the recovery data first.** Lines 399-408
-   deliberately moved shard deletion off the success branch so it also runs on
-   failure ("this is only a peak-disk optimization, so it runs on the failure path
-   too"). For a *failed* bucket that now deletes the bucket's shard files before
-   the error is swallowed at `:485`. There is no longer any on-disk artifact from
-   which the lost k-mers could be recovered or the bucket retried. The phase
-   improved peak-disk behaviour and, in the same edit, closed the last recovery
-   path for the silent-loss case. The two changes interact badly.
+**File:** `src/database/temp_lifecycle.rs:66-68` (`MERGE_CHUNK_PREFIX`) and `:162-163`
+(sweep branch); module doc claims at `:26-27` and `:112-113`.
+**Category:** necessity
 
-2. **The existing integrity check is itself a tautology, so it gives false
-   assurance.** Lines 871-874:
-   ```rust
-   // Check for duplicates
-   if total_kmers != total_kmers_in_files {
-       log::warn!("   ⚠️  Warning: data size mismatch! Possible duplicates or loss");
-   }
-   ```
-   `total_kmers` is `data_size / RECORD_SIZE` (`:860`) where `data_size` sums the
-   buffers of the merged bucket files (`:835`); `total_kmers_in_files` sums
-   `file_size / RECORD_SIZE` over those *same* merged bucket files (`:827-828`).
-   The two are computed from identical inputs, so the comparison can never
-   differ. A bucket that failed simply has no merged file (or an empty one, which
-   is skipped at `:821-825`), and both counters exclude it identically. The check
-   named "Possible duplicates or loss" cannot detect loss.
+**Issue:** the doc asserts the streaming path leaves both `rustkmer_sort_*.chunk` and
+`rustkmer_merge_*.chunk` files, but the only production `TempFileManager::new` call uses
+`operation="sort"` (`src/database/streaming_merge.rs:266`); the only other is `"test"`
+(`:581`, test-only). `git log --all -S '"merge"' -- src/database/streaming_merge.rs` is
+empty — a `"merge"` operation never existed. The sweep branch guards against orphans
+that cannot occur (generality without instantiation).
 
-**Fix.** Return `Err` when `error_count > 0` (the record's suggestion is correct),
-and delete the `total_kmers != total_kmers_in_files` check rather than leaving a
-warning that can never fire. If a real integrity signal is wanted, compare the
-concatenated record count against the sum of the *bucket-phase* counts recorded
-before phase 2 discards the shards — which requires not deleting shards on the
-failure path.
-
-### WR-05: `parse_memory_size` overflows before it validates, and is now reachable from Python
-
-**File:** `src/cli/commands/merge.rs:507-525`
-**Severity:** Warning.
-
-The unit multipliers are applied before the range check:
-
-```rust
-let bytes = match unit {
-    "TB" => number * 1024 * 1024 * 1024 * 1024,
-    ...
-};
-if bytes < 1024 { return Err("Memory size too small (minimum 1KB)".to_string()); }
-if bytes > 1024 * 1024 * 1024 * 1024 { return Err("Memory size too large (maximum 1TB)".to_string()); }
-```
-
-Verified by compilation with and without overflow checks (this repo's
-`[profile.release]` sets `panic = "abort"` and leaves `overflow-checks` off):
-
-- **dev / `cargo test` profile** (`overflow-checks=on`): `--max-memory 99999999TB`
-  panics with `attempt to multiply with overflow`, exit 101.
-- **release** (`overflow-checks=off`): the multiply wraps silently. For
-  `16777217TB` and `17179869185GB` the wrapped value is exactly 2^40, which
-  **passes** the 1 TB upper bound that the same function advertises. The cap is
-  defeated by the very input it exists to reject.
-
-Inputs this large are unrealistic, which bounds the impact — but 03-05 made this
-function `pub` and routed arbitrary Python strings through it
-(`pyo3/src/database.rs:1411`), where an unhandled panic aborts the host
-interpreter rather than a short-lived CLI.
-
-**Fix.** Use checked arithmetic and map the overflow to the existing
-"Memory size too large" error:
-
-```rust
-let bytes = number.checked_mul(mult).ok_or_else(|| {
-    format!("Memory size too large: {} {}", number_str, unit)
-})?;
-```
-
-### WR-06: `merge_databases_streaming` indexes `input_paths[0]` with no empty guard
-
-**File:** `src/database/format.rs:852`
-**Severity:** Warning (latent).
-
-`merge_databases` is a public library API. Its three strategies disagree on
-empty input: `merge_databases_inmemory` validates explicitly (`:905-909`) and
-`merge_databases_prefix_cache` does too (`:1041-1045`), but
-`merge_databases_streaming` reaches `&input_paths[0]` immediately and panics
-with an index-out-of-bounds. A library consumer calling
-`RKDatabase::merge_databases(&[], &config)` gets a panic rather than the
-`Err("At least one input database is required")` the sibling paths return.
-
-I confirmed both shipped front-ends guard this (`src/cli/commands/merge.rs:145`
-rejects `len() < 2`; `pyo3/src/database.rs:1377` rejects an empty list), so it is
-not reachable through the CLI or the Python API today. That is why this is a
-Warning and not a Critical — but the guard belongs at the top of
-`merge_databases` itself, where it protects all three strategies at once.
-
-### WR-07: `MergeConfig::use_streaming` is a dead, silently-ignored public field
-
-**File:** `src/database/merge_config.rs:15-16`; never read in `src/database/format.rs`
-**Severity:** Warning.
-
-The field is documented `/// Force streaming mode` and is `pub`, but a
-repo-wide search shows it is only ever *written* (its `Default` and test
-fixtures) — `merge_databases` decides routing purely from `config.merge_mode`
-(`:770`) and `should_use_streaming` (`:823`). A library consumer who sets
-`use_streaming = true` gets silently different behavior than they asked for,
-with no diagnostic. Either honor it (treat `use_streaming || merge_mode ==
-"streaming"`) or delete it; a public knob that does nothing is worse than no
-knob.
-
-### WR-08: `concatenate_final_output` loads each entire merged bucket into memory
-
-**File:** `src/database/prefix_cache_merge.rs:831-832`
-**Severity:** Warning.
-
-```rust
-let mut buffer = Vec::new();
-input_file.read_to_end(&mut buffer)?;
-```
-
-Each merged prefix bucket is read wholly into RAM before being appended. Peak is
-therefore bounded by the *largest single bucket*, not by the merge buffer. With
-256 buckets (`num_buckets = 1 << 8`, `:74`) a merge whose k-mers concentrate in
-few prefixes produces very large individual buckets, so this is unbounded in
-practice on the path advertised as "memory-efficient". Copying in fixed-size
-blocks — the same `RECORD_SIZE * 100_000` pattern already used at `:909` — would
-keep it bounded.
-
----
+**Fix:** drop the `MERGE_CHUNK_PREFIX` constant + branch half and correct the module
+doc, or explicitly document it as forward-looking for a planned writer. Low harm, but
+the doc claim is currently false.
 
 ## Info
 
-### IN-01: A 1 GB floor silently overrides a smaller `--max-memory` on the prefix-cache path
+### IN-01: Dead, non-saturating accumulator `_total_input_kmers`
 
-**File:** `src/database/format.rs:1056` and `:1065`
-`merge_buffer_mb = config.max_memory_usage / 1024 / 1024` is then passed as
-`merge_buffer_mb.max(1024)` ("At least 1GB buffer"). That value is the per-bucket
-threshold at `prefix_cache_merge.rs:391-396`, so a user who sets
-`--max-memory 256MB` still gets up to 1 GB loaded per bucket via
-`merge_single_prefix_hashmap`. The floor may be deliberate; if so it deserves a
-comment explaining the tradeoff, since it reads as an oversight next to a
-memory-budget flag.
+**File:** `src/database/format.rs:1474`, `:1519`.
+**Issue:** accumulated with `+= count as u64` but never read; non-saturating (a
+debug-overflow panic is theoretically reachable with crafted counts summing past 2^64,
+while other routes use `saturating_add`). Pre-existing, unchanged.
+**Fix:** remove the accumulator, or use `saturating_add` for consistency.
 
-### IN-02: The `deferred-items.md` clippy entry is stale
+### IN-02: Misleading floor log "(set by the user's max_memory budget)"
 
-**File:** `.planning/phases/03-memory-safety/deferred-items.md:5-16`
-The entry records 4 `clippy::useless_borrows_in_formatting` errors in
-`src/io/{fasta,fastq}.rs` as `status: open`. Commit `fc8da65` fixed exactly those
-(`&self.file_path` → `self.file_path` at `fasta.rs:56`, `fastq.rs:153`, `:215`,
-`:342`), so the status field is stale and the entry is closed in substance. Worth
-correcting so the disposition step does not re-open a fixed item.
+**File:** `src/database/format.rs:1626-1632`.
+**Issue:** the log says the per-bucket buffer floor is "set by the user's max_memory
+budget," but the floor is the constant `PREFIX_CACHE_MIN_BUFFER_MB` (`:36`), not
+user-set; the budget sets the pre-floor value.
+**Fix:** reword to "(constant floor; the user's max_memory budget sets the pre-floor value)".
 
-### IN-03: `total_kmers` carries two different meanings across the codebase
+### IN-03: RSS measurement validity depends on an unenforced `--test-threads=1`
 
-**File:** `src/database/format.rs:478` vs. `src/database/index.rs:98`
-`from_kmer_pairs` sets the header's `total_kmers` to `entries.len()` (the number
-of records), while `DatabaseIndex` and the metadata/stats path treat
-`total_kmers` as the sum of counts. `pyo3/tests/test_database_merge.py:182`
-correctly asserts `stats.total_kmers == EXPECTED_UNIQUE`, i.e. the record-count
-reading. Pre-existing and not exercised incorrectly by this phase, but the name
-carries two incompatible meanings in one binary format and will mislead a future
-change to `estimate_total_kmers`.
+**File:** `tests/merge_bounded_memory_tests.rs:49-54`, `:292-396`.
+**Issue:** `VmRSS` is process-global; the test's doc requires `--test-threads=1` but
+nothing enforces it. `cargo test`'s default parallelism lets sibling tests' allocations
+contaminate the 6.4 MB peak bound → flake risk. (Test-reliability note, permitted by the
+contract.)
+**Fix:** isolate the measurement in its own test binary, or add a shared serial guard.
 
----
+### IN-04: Redundant double `merge_prologue` in the `merge_databases` shim
 
-## Known Deferred Items — Re-Examination
+**File:** `src/database/format.rs:991-1049` → `:1079-1124`.
+**Issue:** the shim calls `merge_prologue`, then delegates to `merge_databases_to_path`
+which calls it again — two orphan sweeps + two empty guards per shim merge, and the
+shim creates its own RAII subdir in addition to the merger's. Documented as harmless
+(TTL protects fresh dirs); the second sweep cannot reclaim anything the first did not.
+**Fix:** drop the shim's own prologue (to-path re-guards), or note the redundancy is
+intentional.
 
-Recorded in `deferred-items.md` / `WINDOWS.md`; not re-reported as new findings.
+### IN-05: Per-bucket count accumulation is non-saturating, unlike the other routes
 
-| # | Item | Verdict |
+**File:** `src/database/prefix_cache_merge.rs:659` (`*kmer_counts.entry(kmer).or_insert(0)
++= count`) and `:788` (`current_count += top.count`, `current_count: u32` at `:781`).
+**Issue:** the in-memory route (`format.rs:1518`) and the streaming iterator
+(`streaming_merge.rs:509`) use `saturating_add`, but the per-bucket paths use plain `+=`
+on `u32`. A single k-mer whose summed count exceeds `u32::MAX` would wrap (release) or
+panic (debug) here while other routes saturate — a cross-route divergence at an extreme
+threshold (~4.29e9 observations of one k-mer). Pre-existing, unchanged by 03-11.
+**Fix:** use `saturating_add` in both per-bucket paths for consistency.
+
+## Prior Findings — Re-Examination
+
+Re-examined against current source (prior review `d467dc5`, 2026-10-07):
+
+| Prior ID | Status now | Evidence |
 |---|---|---|
-| a | `merge_prefix_buckets` swallows bucket failures | **Worse than recorded** — escalated to `WR-04`. The D-06 edit deleted failed buckets' shards before the error was swallowed (`:404-408`), and the integrity check at `:872` is itself a tautology. |
-| b | `external_sort_merge_output.tmp` outside the subdir, never deleted | Confirmed accurate. `format.rs:1072` writes it to the shared `temp_dir` with a fixed name and `:1078` reads it back with no delete. Adjacent finding not in the record: `merge_databases_prefix_cache` holds every input database in `db_refs` (`:1048-1052`) through that final read, so peak is all-inputs-plus-full-output — folded into `CR-02`. |
-| c | `rustkmer_sort_*.chunk` loose in `temp_dir`, not swept | Confirmed accurate and correctly scoped by the 03-04 narrowing note. `sweep_stale_merge_dirs` selects on `rustkmer-merge-` directories only (`temp_lifecycle.rs:125`) and `TempFileManager` writes into `config.temp_dir` (`streaming_merge.rs:254`). Normal-path RAII cleanup is fine; only the sweep gap is open. |
-| d | Dense width only in `KmerCounter` | Confirmed accurate. `merge_databases_inmemory` uses `HashMapBrown<u128, u32>` (`format.rs:912`) and the `RKDatabase` read path is `Vec<KmerEntry>`. Correctly scoped as out of 03-03's DENSE-01 scope; it is also a contributing cause of `CR-02`'s peak. |
-| e | `cargo fmt --all --check` pre-existing drift | Not re-verified this run (outside review scope); consistent with the record's file list. |
-| f | `pyo3/pyproject.toml` `python-source` blocks `maturin` | Not re-verified this run; consistent with the record. |
-| g | `--cov-fail-under=80` makes every `pyo3` pytest run exit 1 | Not re-verified this run; consistent with the record. |
+| CR-01 (endianness heuristic) | **Closed** (03-07, pre-this-scope) | `read_from` is plain LE, `format.rs:381-389`; regression test `:1974-1993` pins counts ≥ 1M. |
+| CR-02 (no bounded route) | **Substantive half closed** by 03-10 | Streaming writer `format.rs:1337-1445` is O(chunk); chunk-derived RSS bound test; header-only reads; prefix-cache rename handoff. Residual: `merge_databases` shim materializes by documented design. |
+| WR-01 (admission model ~3–4× low) | **Addressed** | `INMEMORY_BYTES_PER_KMER = 96` (`format.rs:81`) with documented `32N+64U..32N+68U` band, pinned by `merge_routing_tests`. |
+| WR-02 (`merge_mode` ignored under prefix-cache) | **Deferred, now surfaced** | `log::warn!` `format.rs:1207-1215` + deferral comment `:1190-1206`. D-02 re-ordering still open (acknowledged). |
+| WR-03 (golden sha256 drift) | **Not re-examined** | `tests/golden_sha256_tests.rs` outside this scope. |
+| WR-04 (bucket failure swallowing) | **Swallowing closed; recovery broken** | Loud `Err` `prefix_cache_merge.rs:568-578`, but preservation defeated by Drop → **CR-03**. |
+| WR-05 (`parse_memory_size` overflow) | **Closed** | `checked_mul` `merge.rs:516-535`; boundary tests `:656-697`. |
+| WR-06 (empty-input guard) | **Closed** | `merge_prologue` `format.rs:1124-1145`, first statement of both entry points. |
+| WR-07 (`use_streaming` dead field) | **Addressed by documentation** | `merge_config.rs:14-31` "ACCEPTED AND IGNORED" with retention rationale. |
+| WR-08 (whole-bucket read) | **Closed** | 2 MB block copy `prefix_cache_merge.rs:928`, `:950-969`; `data_size` from bytes written. |
+| IN-01 (1 GB floor) | **Closed** | `PREFIX_CACHE_MIN_BUFFER_MB = 1` `format.rs:36` (residual wording → IN-02). |
+| IN-02 (stale clippy entry) | Out of source scope | Planning artifact. |
+| IN-03 (`total_kmers` two meanings) | **Carried** | Unchanged by 03-10/03-11; `MergeSummary.total_kmers` is record count. |
 
 ## Deliberately Not Raised
 
-- **`KmerCounter::merge`'s overflow-poisoning and non-concurrent-`merge` contracts**
-  (`table.rs:395-432`) — both are documented at the definition site with the
-  reasoning and a recommended recovery. Flagging documented, intentional API
-  contracts as warnings would be noise, not signal.
-- **Clippy/rustfmt style drift and the `mod common;` test-count noise** — recorded
-  as deferred items (e) and the 03-04 stub-grep entry; not code-quality defects.
-- **`merge_databases_inmemory`'s `HashMap<u128, u32>` not using `KmerKey`** — this
-  is known item (d). I mention it only as a contributing factor to `CR-02`, not as
-  an independent finding, to avoid double-counting a documented deferral.
-- **The streaming merge's silent `if let Ok(next_entry)` at
-  `streaming_merge.rs:394`** — a corrupt chunk *is* silently truncated rather than
-  erroring. This is a real latent issue, but it is pre-existing, unchanged in
-  structure by the refill reordering, and strictly less severe than `CR-01`
-  (which corrupts data on a normal path rather than only on a damaged input).
-  Recorded here rather than as a numbered finding so the count stays honest.
-- **`unwrap()` in the phase's own tests** — the agent contract excludes test-file
-  issues unless they affect reliability, and these are self-contained fixtures.
-  The tests are, on inspection, unusually well-built: `over_budget_config`
-  (`dense_merge_integration_tests.rs:422`) derives its budget from the production
-  estimator rather than hard-coding one, and `assert_route` (`:402`) proves the
-  route was actually taken — which is precisely the vacuous-test trap the 03-04
-  deferred note records having been found and fixed.
+- **Per-bucket hashmap `read_to_end`** (whole shard into RAM): performance, explicitly
+  out of WR-08 scope in 03-11; not a correctness issue.
+- **Chinese comments** in `prefix_cache_merge.rs`: the CJK gate (`tests/cjk_check.rs`)
+  excludes comments.
+- **`unwrap()` in test files:** excluded by the reviewer contract.
+- **`Hybrid` match arms** in `merge_databases` / `to_path`: required by enum
+  exhaustiveness, not cargo-cult.
+- **Python `merge` accepting a single input** (CLI requires ≥ 2): degenerate but valid;
+  the core handles it.
+- **`resolve_depth` `not_an_array` tooling deviation** noted in the prior review: a GSD
+  bug, not a source issue; depth was supplied as `standard` by the task.
 
 ---
 
-_Reviewed: 2026-10-07T04:07:16Z_
-_Reviewer: the agent (gsd-code-reviewer)_
+_Reviewed: 2026-12-20T08:35:44Z_
+_Reviewer: gsd-code-reviewer (advisory execute:post)_
 _Depth: standard_
