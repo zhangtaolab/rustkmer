@@ -615,26 +615,33 @@ print("OK: no wall-clock regression > 10%")
 | A6 | Upstream prior benchmark numbers (494.19 s / 55.22 GiB etc.) | Existing Assets Audit | Different planning lineage; not locally reproducible. Use only for expectations, not as a result. |
 | A7 | rustkmer `--size` initial capacity behaves comparably to Jellyfish `-s` for fairness | Fair methodology | DashMap auto-grows; exact growth semantics not deeply verified — set both large to avoid spill on either side. |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Exact CI baseline storage location/format**
+> All four open questions are RESOLVED — each recommendation below was adopted by the plan set
+> (checker-confirmed). Marked inline per #1602 so no undecided choice reaches the executor.
+
+1. **Exact CI baseline storage location/format** — (RESOLVED)
    - What we know: D-04 leaves baseline storage to discretion; scaffold used `target/criterion/baseline/`.
    - What's unclear: commit a small synthetic baseline JSON vs generate-per-run on the base branch.
    - Recommendation: commit a versioned `scripts/bench/baselines/ci-synthetic.json` (deterministic synthetic), regenerate intentionally when a perf change is expected; gate PRs against it.
+   - **RESOLVED:** adopted in 04-01 — committed `scripts/bench/baselines/ci-synthetic.json`; gate PRs against it.
 
-2. **Whether to gate peak-memory regression or only report it**
+2. **Whether to gate peak-memory regression or only report it** — (RESOLVED)
    - What we know: D-04 says peak-memory regression "should also be reportable"; wall-clock is the gate.
    - Recommendation: report peak RSS always; gate wall-clock at ~10%; optionally gate peak RSS at a looser threshold (e.g., 20%) once baseline noise is characterized.
+   - **RESOLVED:** adopted in 04-01 — peak RSS always reported; wall-clock gated ~10%; optional `--gate-memory` looser threshold.
 
-3. **rustkmer `--size` growth semantics vs Jellyfish `-s`**
+3. **rustkmer `--size` growth semantics vs Jellyfish `-s`** — (RESOLVED)
    - What we know: rustkmer uses DashMap (auto-growing); Jellyfish `-s` too small spills to disk.
    - What's unclear: whether rustkmer ever spills; exact initial-capacity effect on timing.
    - Recommendation: set both large enough to hold all distinct k-mers; document the chosen sizes in the report.
+   - **RESOLVED:** adopted in 04-04 PROTOCOL.md — both tools sized to avoid spill; chosen sizes documented in the report.
 
-4. **CRR1936095 full file set on the data-equipped machine**
+4. **CRR1936095 full file set on the data-equipped machine** — (RESOLVED)
    - What we know: PROJECT.md records two R1 split parts (~5.2 GB) on the Mac.
    - What's unclear: whether R2 / additional parts exist there; the milestone names the full dataset.
    - Recommendation: the comparison script records exactly which files are present + checksums before running; the verdict notes the input scope.
+   - **RESOLVED:** adopted in 04-04 — `compare_jellyfish.py` records file presence + checksums + `input_scope`; verdict guarded so a CRR1936095 match/beat is emitted only when that dataset is actually measured.
 
 ## Environment Availability
 

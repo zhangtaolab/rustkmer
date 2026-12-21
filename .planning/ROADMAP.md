@@ -132,14 +132,15 @@ Plans:
   3. The benchmark reports peak memory alongside wall-clock — memory wins (not just speed) are visible and validated
   4. The harness degrades gracefully to a slice or synthetic input on machines without the full CRR1936095 dataset — CI can run without the full 5.2 GB data
 
-**Plans**: TBD
+**Plans**: 5 (tracer-first, 4 waves; planning complete 2026-12-21)
 
 Plans:
 
-- [ ] 04-01: Build reproducible benchmark harness with wall-clock and peak memory measurement
-- [ ] 04-02: Implement fair comparison methodology against Jellyfish2 (cold cache, matched settings)
-- [ ] 04-03: Add graceful degradation for CI environments without full CRR1936095 dataset
-- [ ] 04-04: Run milestone validation on CRR1936095 and generate performance report
+- [ ] 04-01: Tracer — synthetic count → JSON/Markdown report → regression gate (wall-clock + peak memory); stable measurement core + gate script (BENCH-01/03/04)
+- [ ] 04-02: Merge workload + CLI end-to-end peak memory (closes Phase 3 deferred BENCH-03); two-workload baseline (BENCH-01/03)
+- [ ] 04-03: Real SRR3265401 count+merge (MD5 integrity + conservation) + graceful degradation/slice for CI (BENCH-01/03/04)
+- [ ] 04-04: Jellyfish2 fair-comparison protocol + availability-detecting compare script; **CRR1936095 milestone verdict structurally DEFERRED to a data-equipped machine** (D-01 — no CRR1936095/Jellyfish2 on this host; yeast runs are methodology_validation only) (BENCH-02/03)
+- [ ] 04-05: Make the CI performance gate real — repair performance-regression.yml (remove all-skip guards), wire harness + gate, README (BENCH-01/04)
 
 ## Progress
 
@@ -151,4 +152,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Foundation & Quality | 4/4 | Complete    | 2026-07-01 |
 | 2. Parallel Counting | 5/5 | Complete    | 2026-07-01 |
 | 3. Memory Safety | 16/16 | Complete    | 2026-12-20 |
-| 4. Benchmark & Validation | 0/4 | Not started | - |
+| 4. Benchmark & Validation | 0/5 | Planned | - |
