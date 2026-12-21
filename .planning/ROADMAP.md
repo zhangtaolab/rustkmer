@@ -138,7 +138,7 @@ Plans:
 
 - [x] 04-01: Tracer — synthetic count → JSON/Markdown report → regression gate (wall-clock + peak memory); stable measurement core + gate script (BENCH-01/03/04)
 - [x] 04-02: Merge workload + CLI end-to-end peak memory (closes Phase 3 deferred BENCH-03); two-workload baseline (BENCH-01/03)
-- [ ] 04-03: Real SRR3265401 count+merge (MD5 integrity + conservation) + graceful degradation/slice for CI (BENCH-01/03/04)
+- [x] 04-03: Real SRR3265401 count+merge (MD5 integrity + conservation) + graceful degradation/slice for CI (BENCH-01/03/04)
 - [x] 04-04: Jellyfish2 fair-comparison protocol + availability-detecting compare script; **CRR1936095 milestone verdict structurally DEFERRED to a data-equipped machine** (D-01 — no CRR1936095/Jellyfish2 on this host; yeast runs are methodology_validation only) (BENCH-02/03)
 - [ ] 04-05: Make the CI performance gate real — repair performance-regression.yml (remove all-skip guards), wire harness + gate, README (BENCH-01/04)
 
@@ -152,4 +152,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Foundation & Quality | 4/4 | Complete    | 2026-07-01 |
 | 2. Parallel Counting | 5/5 | Complete    | 2026-07-01 |
 | 3. Memory Safety | 16/16 | Complete    | 2026-12-20 |
-| 4. Benchmark & Validation | 3/5 | In Progress | - |
+| 4. Benchmark & Validation | 4/5 | In Progress | - |
