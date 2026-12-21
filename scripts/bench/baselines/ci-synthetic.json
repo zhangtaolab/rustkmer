@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "git_sha": "d7a204ea08efdae688496f368577831ce73dd798",
+  "git_sha": "f4c588d292a5d178cfa38a1abb911070aad555cd",
   "build_profile": "release",
   "rustc_version": "rustc 1.99.0 (b940084d7 2026-09-28)",
   "host": {
@@ -9,7 +9,7 @@
     "os": "Linux"
   },
   "threads": 2,
-  "generated_utc": "2026-12-21T09:11:16Z",
+  "generated_utc": "2026-12-21T09:18:42Z",
   "workloads": [
     {
       "name": "count.synthetic.k31.canonical",
@@ -19,26 +19,26 @@
       "sorted": true,
       "repeats": 5,
       "wall_clock_s": {
-        "median": 0.05,
-        "min": 0.05,
+        "median": 0.04,
+        "min": 0.04,
         "max": 0.05,
         "samples": [
-          0.05,
-          0.05,
-          0.05,
+          0.04,
+          0.04,
+          0.04,
           0.05,
           0.05
         ]
       },
       "peak_rss_kb": {
-        "median": 16884,
-        "max": 16976,
+        "median": 16796,
+        "max": 17140,
         "samples": [
-          16840,
-          16952,
-          16976,
-          16704,
-          16884
+          16608,
+          17096,
+          17140,
+          16796,
+          16568
         ]
       },
       "exit_status": 0,
@@ -52,6 +52,56 @@
         "cold-cache evict (posix_fadvise DONTNEED, no root) before each repeat; one CLI process at a time",
         "peak RSS from GNU time %M (kernel ru_maxrss), end-to-end incl. in-process gzip decompression",
         "raw time logs: /home/forrest/Github/rustkmer/target/benchmarks/logs/count.synthetic.k31.canonical"
+      ]
+    },
+    {
+      "name": "merge.synthetic.k31",
+      "input": "synthetic",
+      "inputs": [
+        "m1.rkdb",
+        "m2.rkdb"
+      ],
+      "k": 31,
+      "canonical": true,
+      "sorted": true,
+      "repeats": 5,
+      "wall_clock_s": {
+        "median": 0.04,
+        "min": 0.03,
+        "max": 0.04,
+        "samples": [
+          0.04,
+          0.04,
+          0.04,
+          0.03,
+          0.03
+        ]
+      },
+      "peak_rss_kb": {
+        "median": 38080,
+        "max": 38092,
+        "samples": [
+          38092,
+          38088,
+          37972,
+          38028,
+          38080
+        ]
+      },
+      "exit_status": 0,
+      "output_validation": {
+        "total_kmers": 280000,
+        "unique_kmers": 140000,
+        "max_count": 2
+      },
+      "notes": [
+        "END-TO-END CLI merge peak (GNU time %M, kernel ru_maxrss) \u2014 NOT the bounded library core peak: src/cli/commands/merge.rs materializes whole inputs BEFORE the bounded core \u2014 :165 reference_db, :177/:242 per-input validation loops, :396 --check-compatibility Vec \u2014 then merge_databases_to_path runs at :455 (the chunk-bounded core proven by tests/merge_bounded_memory_tests.rs VmRSS+poll, Phase 3)",
+        "Phase 3 deferred BENCH-03/D-07 observation (03-VERIFICATION.md:76-88): net end-to-end CLI peak ~2x the largest input at real-data scale; on tiny synthetic fixtures the effect is small \u2014 the ~2x claim is a real-data-scale observation for 04-03, NOT asserted as a gate here",
+        "observed merge peak vs count peak on this run: merge median=38080KB (RESEARCH probe: 38080 > 16792 KB on synthetic)",
+        "conservation: merge(per-mate) == count(both mates): total_kmers=280000, unique_kmers=140000, max_count=2 (each mate: 140000 observations at count 1; R2 = revcomp(R1))",
+        "fixture prep: each mate counted separately (m1.rkdb/m2.rkdb) at the same k/canonical/threads/size as the count workload; threads matched via --num-threads (merge has no --threads flag)",
+        "cold-cache evict of m1.rkdb + m2.rkdb (posix_fadvise DONTNEED, no root) before each repeat; one CLI process at a time",
+        "raw time logs: /home/forrest/Github/rustkmer/target/benchmarks/logs/merge.synthetic.k31"
       ]
     }
   ]
