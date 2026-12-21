@@ -149,6 +149,9 @@ def _read_fastq_gz(path):
 
 def self_check():
     """Regenerate at defaults; prove byte-determinism + conservation counts."""
+    # WR-01: tempfile requires the parent to exist; target/ is absent on a
+    # fresh clone before the first cargo build.
+    (REPO_ROOT / "target").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="gen_synthetic_selfcheck_",
                                      dir=REPO_ROOT / "target") as tmp:
         tmp = Path(tmp)

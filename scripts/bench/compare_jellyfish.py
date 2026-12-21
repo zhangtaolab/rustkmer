@@ -301,7 +301,9 @@ def jellyfish_argv(jf_size, generators_path, out_jf, threads, n_gen=2):
 
 
 def generators_lines(inputs):
-    return [f"gunzip -c {p}" for p in inputs]
+    # WR-03: jellyfish executes generator lines via the shell — quote paths
+    # (spaces/metacharacters), same as decompressed_size above.
+    return [f"gunzip -c {shlex_quote(str(p))}" for p in inputs]
 
 
 def _display_rustkmer_cmd(inputs, out_db, rk_size, threads):
