@@ -545,20 +545,17 @@ impl KmerCounter {
     /// denominator; the shift is intentional and documented here so callers
     /// comparing pre/post stats on saturating inputs are not surprised.
     pub fn get_filtering_stats(&self, filter: &Option<CountFilter>) -> FilteringResult {
-        let all_kmers = self.get_all_counts();
+        // Human-scale fix: compute the entry counts by STREAMING iteration
+        // (`filtered_entry_count`, O(1) extra memory) instead of materializing
+        // `get_all_counts()` — a `Vec<(u128, u32)>` that is 32 B/entry (~72 GiB
+        // at 2.27B distinct) and OOM'd CRR1936095 AFTER the database write.
+        // Only the counts are needed here, never the materialized pairs.
         let total_before = self.total_kmers.load(std::sync::atomic::Ordering::Relaxed);
-        let unique_before = all_kmers.len() as u64;
+        let unique_before = self.filtered_entry_count(&None);
 
         match filter {
             Some(f) => {
-                let kept_after = all_kmers
-                    .iter()
-                    .filter(|(_, count)| {
-                        let count_u64 = *count as u64;
-                        f.passes(count_u64)
-                    })
-                    .count() as u64;
-
+                let kept_after = self.filtered_entry_count(filter);
                 FilteringResult::new(total_before, unique_before, kept_after, f.clone())
             }
             None => FilteringResult::new(
