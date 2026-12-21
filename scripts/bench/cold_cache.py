@@ -26,7 +26,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def evict(paths):
     """Evict each file's pages from the page cache (no root required)."""
     for p in paths:
-        fd = os.open(str(p), os.O_RDONLY)
+        try:
+            fd = os.open(str(p), os.O_RDONLY)
+        except FileNotFoundError:
+            # Output databases may not exist yet on the first repeat; skipping
+            # a missing file is a no-op (human-scale cold-cache fix).
+            continue
         try:
             # Flush first so DONTNEED can drop clean pages.
             os.fsync(fd)

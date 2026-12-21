@@ -393,7 +393,7 @@ def dry_run(scope, inputs, args):
           + f" | jellyfish count -m {K} -s {jf_size} -t {args.threads} "
           + f"-C /dev/fd/0 -o {out_jf}' 2> time_jellyfish.log")
     print()
-    print("# 5) cold-cache evict inputs before EACH repeat "
+    print("# 5) cold-cache evict inputs+outputs before EACH repeat "
           "(posix_fadvise DONTNEED, no root — stable core):")
     print("python3 scripts/bench/cold_cache.py "
           + " ".join(str(p) for p in shown))
@@ -581,10 +581,17 @@ def run_comparison(scope, inputs, args, jf_path):
     jf_argv = jellyfish_argv(jf_size, generators, out_jf, args.threads)
 
     print(f"rustkmer: {' '.join(rk_argv)}", flush=True)
-    rk_stats = run_repeated(rk_argv, args.repeats, inputs,
+    # Human-scale cold-cache fix: evict the OUTPUT database too, not just the
+    # inputs. A ~45 GiB out.rkdb left resident in page cache + the next repeat's
+    # upfront with_capacity(3B) DashMap (~56 GiB) exceeds the 100 GiB scope cap
+    # -> OOM at repeat-2 startup. Evicting outputs before each run keeps the
+    # cgroup footprint bounded (CRR1936095 read-1, 2.27B distinct).
+    rk_cold = list(inputs) + [out_rkdb]
+    rk_stats = run_repeated(rk_argv, args.repeats, rk_cold,
                             log_root / "count.rustkmer")
     print(f"jellyfish: {' '.join(jf_argv)}", flush=True)
-    jf_stats = run_jellyfish_repeated(jf_argv, args.repeats, inputs,
+    jf_cold = list(inputs) + [out_rkdb, out_jf]
+    jf_stats = run_jellyfish_repeated(jf_argv, args.repeats, jf_cold,
                                       log_root / "count.jellyfish")
 
     # (e) validation: terminology mapping + exact counts + set equality.
