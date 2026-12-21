@@ -22,7 +22,8 @@ Requirements: **BENCH-01** (reproducible harness, wall-clock + peak memory, CI r
 ### Benchmark strategy & dependencies
 - **D-01:** BENCH-02 strategy — build the harness and **lock the fair-comparison protocol now**; CI runs on synthetic/slice input (BENCH-04). The **full CRR1936095 + Jellyfish2 comparison executes on a data-equipped machine per the documented protocol**; do NOT download the 5.2 GB dataset or build Jellyfish2 on this machine as part of the phase. The protocol + a runnable comparison script (that detects data/tool availability and degrades gracefully) are the deliverables; the actual full-dataset verdict is recorded when run elsewhere. — **Reversibility:** reversible — protocol/script are local artifacts; acquiring data later is additive.
 - **D-05:** Jellyfish2 acquisition is a **documented protocol** (build from source, github.com/gmarcais/Jellyfish, pin a version/commit, record `jellyfish --version`), not a phase task on this host. The comparison script must detect absence and skip-with-notice (BENCH-04).
-- **D-06:** CRR1936095 acquisition is a **documented protocol** (ENA/SRA source, ~5.2 GB, record checksum + decompressed size), deferred to a data-equipped machine. Provide a slice/synthetic fallback for local/CI runs.
+- **D-06:** CRR1936095 (the BENCH-02 milestone human-scale dataset) is NOT present; its acquisition remains a **documented protocol** (ENA/SRA source, ~5.2 GB, record checksum + decompressed size), deferred to a data-equipped machine. Provide a slice/synthetic fallback for CI.
+- **D-09 (user-provided local data):** A **real local dataset IS available** and the user authorized its use: `data/SRR3265401/input/SRR3265401_1.fastq.gz` + `SRR3265401_2.fastq.gz` (Saccharomyces cerevisiae, paired-end). Use the **clean published files only** — the `.part* / .tail* / .assembling / .attempt / .prefix` siblings are bad download fragments and MUST NOT be used. Verified: R1 421,392,234 B MD5 `184b0c1a30be5270561a1e35ddb3088b`; R2 419,670,791 B MD5 `1b505170772b66c6bca6b774734ca069`; 13,075,986 reads / 1,278,223,010 bases / 885,923,194 valid k-mer windows / 36,843,075 distinct k-mers at k=31. The harness benchmarks **counting + merge wall-clock + peak memory on this real data** (BENCH-01/03), using the documented settings k=31, canonical, 8 threads (see REPORT). **Caveat:** SRR3265401 is yeast (~12 Mb genome), NOT the human-scale CRR1936095 — it validates the harness/methodology and gives real-data measurements, but does NOT by itself satisfy the BENCH-02 milestone SC (which names CRR1936095). The data dir is gitignored (`.gitignore:237` `/data/SRR3265401/`): reference it by path, never commit it; CI uses a small slice or synthetic input (BENCH-04). The fair-comparison script MAY exercise its methodology on SRR3265401 when Jellyfish2 is present, while the official CRR1936095 verdict stays deferred (D-01).
 
 ### Harness technology & measurement
 - **D-02:** Harness technology — a **custom end-to-end harness** that wraps the rustkmer CLI (`count`, `merge`) and measures **wall-clock + peak RSS via `/usr/bin/time -v`** (present on this host), emitting a **JSON + Markdown report**. criterion 0.5 (already a dev-dep, Cargo.toml:101) MAY be used for optional in-process micro-benches, but the end-to-end CLI harness is primary because it captures peak memory and the real CLI path. — **Reversibility:** reversible — harness is additive tooling.
@@ -58,6 +59,10 @@ Requirements: **BENCH-01** (reproducible harness, wall-clock + peak memory, CI r
 - `tests/merge_bounded_memory_tests.rs` — `/proc/self/status` VmHWM RSS sampling + SERIAL mutex pattern (proven peak-memory measurement).
 - `tests/dense_memory_tests.rs` — stored-representation memory ratio observation.
 
+### Local benchmark data (user-provided, verified)
+- `data/SRR3265401/REPORT.zh-CN.md` — dataset provenance + integrity (ENA MD5s), exact `rustkmer count --k 31 --canonical --threads 8 --size 100000000 --format binary` command, and conservation figures (reads/bases/valid-windows/distinct). Read before designing the real-data benchmark.
+- `data/SRR3265401/input/SRR3265401_1.fastq.gz`, `SRR3265401_2.fastq.gz` — the clean verified inputs (gitignored; reference by path). Ignore `.part*/.tail*/.assembling/.attempt/.prefix` fragments.
+
 ### Phase 3 carry-over
 - `.planning/phases/03-memory-safety/03-VERIFICATION.md` §deferred — CLI merge validation materializes whole inputs (`src/cli/commands/merge.rs` :165/:177/:242/:396) before the bounded merge; end-to-end CLI peak ~2x largest input. Phase 4 BENCH-03 must measure this end-to-end peak.
 - `src/cli/commands/merge.rs`, `src/cli/commands/count.rs` — the CLI entry points the harness wraps.
@@ -82,7 +87,8 @@ Requirements: **BENCH-01** (reproducible harness, wall-clock + peak memory, CI r
 - No `benches/` directory exists yet; criterion bench harness would need creating if used.
 
 ### Environment facts (verified)
-- Jellyfish2: NOT on PATH. CRR1936095 dataset: NOT present. `benches/`: absent. The four perf scripts: all MISSING. `python_cli_comparison` bench: commented out.
+- Jellyfish2: NOT on PATH. CRR1936095 (BENCH-02 milestone human-scale dataset): NOT present. `benches/`: absent. The four perf scripts: all MISSING. `python_cli_comparison` bench: commented out.
+- **Real local data PRESENT (user-authorized):** `data/SRR3265401/input/SRR3265401_{1,2}.fastq.gz` (yeast paired-end, verified MD5, k=31; ~800 MB compressed / ~3 GB decompressed; gitignored). Use clean files only; CI fallback = slice/synthetic. `/usr/bin/time` present.
 </code_context>
 
 <specifics>
