@@ -20,6 +20,8 @@ Count, query, and merge k-mers at genome scale within practical memory — fast 
 - ✓ Memory-mapped reads and streaming / prefix-cache external-sort merge for large databases — existing
 - ✓ `u128` k-mer encoding (k ≤ 64), canonicalization (`min(kmer, revcomp)`) — existing
 - ✓ Fuzzy matching (wildcard expansion + Hamming-distance mutation) and sorted-prefix lookup — existing
+- ✓ Reproducible benchmark harness (`scripts/bench/`) measuring count + merge wall-clock AND peak RSS, real-data MD5 integrity + exact conservation, graceful degradation (slice/synthetic), and a real CI regression gate (`performance-regression.yml`) — Phase 4 (BENCH-01/03/04)
+- ✓ Jellyfish2 fair-comparison methodology (`scripts/bench/PROTOCOL.md`) + availability-detecting compare harness with a structural verdict guard — Phase 4 (BENCH-02 methodology; the CRR1936095 match/beat verdict is deferred D-01, not yet measured)
 
 ### Active
 
@@ -55,6 +57,8 @@ Count, query, and merge k-mers at genome scale within practical memory — fast 
 
 **Shared core.** Both entry points depend on the same `rustkmer` library crate; the PyO3 crate (`pyo3/`) wraps `rustkmer::hash`, `rustkmer::io`, `rustkmer::kmer`, `rustkmer::database`. Core-layer wins flow to both surfaces automatically.
 
+**Phase 3 (Memory Safety) + Phase 4 (Benchmark & Validation) shipped (2026-12-20/21).** Merge now defaults to the bounded streaming/external-sort path with memory-budget admission control + RAII shard cleanup (MERGE-01..04); dense `u64` storage for k ≤ 32 halves counting memory transparently (DENSE-01..03); pyo3 refreshed to 0.30.1. Phase 4 delivered the reproducible benchmark harness (`scripts/bench/`: count+merge wall-clock + peak RSS, real-data MD5 integrity + exact conservation, slice/synthetic degradation), the Jellyfish2 fair-comparison methodology + availability-detecting compare harness with a structural verdict guard, and a **real** CI performance-regression gate (skip guards removed). Verified: UAT 10/10 pass, SECURITY 9/9 CLOSED, full suite 598/0/3. **The CRR1936095 match/beat verdict (BENCH-02/SC2) is deferred (D-01)** to a data-equipped machine — jellyfish is absent here and CRR1936095 is on the user's Mac; the methodology + harness are ready, the verdict is not measured and not claimed achieved. Real-scale yeast (SRR3265401) merge peak RSS is an observation (≈8× the count peak), not a gate.
+
 **Benchmark dataset (real, human-scale).** Real Illumina WGS data is available locally at `/Users/forrest/Data/data/illumina/CRR1936095_r1.fq.gz.split/`: `CRR1936095` is a GSA-human human WGS sample, NovaSeq 150 bp paired-end, currently two split parts of read 1 (`part_001`, `part_006`, ~5.2 GB gzipped total; valid standard gzip). This sits outside the repo and is **not** committed — the benchmark harness references the path and degrades gracefully to smaller slices / synthetic inputs on machines without the data. Use it as the primary performance target; synthetic inputs fill in for CI matrix and edge cases.
 
 ## Constraints
@@ -75,7 +79,9 @@ Count, query, and merge k-mers at genome scale within practical memory — fast 
 | Performance (not features, not broad tech debt) is this milestone's focus | Counting + merging at human scale is memory-bound; the user wants competitiveness with reference tools | — Pending |
 | Both CLI and Python are first-class surfaces | A single Rust core serves both; core-layer wins flow to both, and the user serves both audiences equally | — Pending |
 | Breaking format/API changes are deferred to the point of decision | User prefers to preserve compatibility and weigh tradeoffs only when a concrete change demands it | — Pending |
-| Reference comparator (KMC vs Jellyfish vs both) is pinned during requirements | Choice determines whether to optimize for memory-efficiency or raw speed, shaping the whole roadmap | — Pending |
+| Reference comparator (KMC vs Jellyfish vs both) is pinned during requirements | Choice determines whether to optimize for memory-efficiency or raw speed, shaping the whole roadmap | ✓ Jellyfish2 v2.3.1 pinned (Phase 4); KMC3 deferred to v2 (BENCH-V2-01) |
+| CRR1936095 match/beat verdict deferred to a data-equipped machine (D-01/D-06/D-09) | jellyfish absent on the Linux host + CRR1936095 is GSA-human controlled access on the user's Mac; methodology + harness + structural verdict guard delivered in Phase 4, verdict not measured — not claimed achieved | ✓ Deferred (Phase 4); tracked in 04-UAT.md test 11 |
+| CI performance gate made real (D-08) | the prior performance-regression.yml all-skipped on every PR; removed skip guards + wired the harness + gate (>10% wall-clock regression fails; peak RSS observation-not-gate) | ✓ Shipped (Phase 4); local rehearsal rc 0, live GitHub run waived by user |
 
 ## Evolution
 
@@ -95,4 +101,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-07-01 after Phase 2 (Parallel Counting) completion*
+*Last updated: 2026-12-21 after Phase 4 (Benchmark & Validation) completion — executable scope verified (UAT 10/10 pass); CRR1936095 match/beat verdict deferred D-01*

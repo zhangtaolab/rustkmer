@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Foundation & Quality** - Establish CI protection, consolidate format logic, and clean library I/O (completed 2026-07-01)
 - [x] **Phase 2: Parallel Counting** - Implement lock-free concurrent counting for multi-core speedup (completed 2026-07-01)
 - [x] **Phase 3: Memory Safety** - Bounded merge routing and dense k-mer storage (completed 2026-12-20)
-- [ ] **Phase 4: Benchmark & Validation** - Reproducible harness and Jellyfish2 comparison on CRR1936095
+- [x] **Phase 4: Benchmark & Validation** - Reproducible harness and Jellyfish2 comparison on CRR1936095 (completed 2026-12-21)
 
 ## Phase Details
 
@@ -132,6 +132,8 @@ Plans:
   3. The benchmark reports peak memory alongside wall-clock — memory wins (not just speed) are visible and validated
   4. The harness degrades gracefully to a slice or synthetic input on machines without the full CRR1936095 dataset — CI can run without the full 5.2 GB data
 
+**Verification (2026-12-21)**: executable scope VERIFIED — UAT 10/10 pass, 0 issues (`04-UAT.md`); SECURITY 9/9 CLOSED, VALIDATION validated, REVIEW 0 critical (WR-01/03 fixed, WR-02/04 deferred). SC1/SC3/SC4 achieved; **SC2 (CRR1936095 match/beat verdict) DEFERRED D-01** to a data-equipped machine — methodology + harness delivered, verdict not measured (not claimed achieved). Live GitHub CI run waived by user; gate verified by local rehearsal (rc 0).
+
 **Plans**: 5 (tracer-first, 4 waves; planning complete 2026-12-21)
 
 Plans:
@@ -152,4 +154,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Foundation & Quality | 4/4 | Complete    | 2026-07-01 |
 | 2. Parallel Counting | 5/5 | Complete    | 2026-07-01 |
 | 3. Memory Safety | 16/16 | Complete    | 2026-12-20 |
-| 4. Benchmark & Validation | 5/5 | In Progress | - |
+| 4. Benchmark & Validation | 5/5 | Complete    | 2026-12-21 |

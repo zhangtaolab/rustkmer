@@ -30,10 +30,10 @@ Requirements for this performance milestone. Each maps to a roadmap phase (trace
 
 ### Benchmark / Validation
 
-- [ ] **BENCH-01**: A reproducible benchmark harness measures counting and merge wall-clock time and peak memory, runnable in CI as a regression gate
-- [ ] **BENCH-02**: rustkmer matches or beats **Jellyfish2** on counting speed on the CRR1936095 human-scale dataset, under fair methodology (cold cache, decompression counted, matched k / canonicalization / input settings)
-- [ ] **BENCH-03**: The benchmark reports peak memory alongside wall-clock, so memory wins (not just speed) are visible
-- [ ] **BENCH-04**: The harness degrades gracefully to a slice or synthetic input on machines without the full CRR1936095 dataset, so CI can still run
+- [x] **BENCH-01**: A reproducible benchmark harness measures counting and merge wall-clock time and peak memory, runnable in CI as a regression gate
+- [ ] **BENCH-02**: rustkmer matches or beats **Jellyfish2** on counting speed on the CRR1936095 human-scale dataset, under fair methodology (cold cache, decompression counted, matched k / canonicalization / input settings) — **DEFERRED VERDICT (D-01/D-06/D-09):** the fair methodology (`PROTOCOL.md`) + comparison harness (`compare_jellyfish.py`) + structural verdict guard were delivered and verified in Phase 4, but the CRR1936095 match/beat verdict itself is **not measured** (jellyfish absent on this host; CRR1936095 is GSA-human controlled access on the user's Mac). Deferred to a data-equipped machine; see `04-UAT.md` test 11 + `04-VERIFICATION.md` SC2. Not claimed achieved.
+- [x] **BENCH-03**: The benchmark reports peak memory alongside wall-clock, so memory wins (not just speed) are visible
+- [x] **BENCH-04**: The harness degrades gracefully to a slice or synthetic input on machines without the full CRR1936095 dataset, so CI can still run
 
 ### Foundation / Quality
 
@@ -98,16 +98,17 @@ Explicitly excluded from this milestone. Documented to prevent scope creep.
 | DENSE-01 | Phase 3 | Complete |
 | DENSE-02 | Phase 3 | Complete |
 | DENSE-03 | Phase 3 | Complete |
-| BENCH-01 | Phase 4 | Pending |
-| BENCH-02 | Phase 4 | Pending |
-| BENCH-03 | Phase 4 | Pending |
-| BENCH-04 | Phase 4 | Pending |
+| BENCH-01 | Phase 4 | Complete |
+| BENCH-02 | Phase 4 | Deferred (verdict) — methodology/harness complete; CRR1936095 match/beat deferred D-01 |
+| BENCH-03 | Phase 4 | Complete |
+| BENCH-04 | Phase 4 | Complete |
 
 **Coverage:**
 
 - v1 requirements: 19 total
 - Mapped to phases: 19
 - Unmapped: 0 ✓
+- Complete: 18 — **BENCH-02 verdict deferred (D-01)**: methodology + harness delivered/verified in Phase 4; the CRR1936095 match/beat verdict awaits a data-equipped machine (not claimed achieved)
 
 ---
 *Requirements defined: 2026-06-30*
