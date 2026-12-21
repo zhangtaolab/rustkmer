@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "git_sha": "d7a204ea08efdae688496f368577831ce73dd798",
+  "build_profile": "release",
+  "rustc_version": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "host": {
+    "nproc": 20,
+    "ram_gb": 121.6,
+    "os": "Linux"
+  },
+  "threads": 2,
+  "generated_utc": "2026-12-21T09:11:16Z",
+  "workloads": [
+    {
+      "name": "count.synthetic.k31.canonical",
+      "input": "synthetic",
+      "k": 31,
+      "canonical": true,
+      "sorted": true,
+      "repeats": 5,
+      "wall_clock_s": {
+        "median": 0.05,
+        "min": 0.05,
+        "max": 0.05,
+        "samples": [
+          0.05,
+          0.05,
+          0.05,
+          0.05,
+          0.05
+        ]
+      },
+      "peak_rss_kb": {
+        "median": 16884,
+        "max": 16976,
+        "samples": [
+          16840,
+          16952,
+          16976,
+          16704,
+          16884
+        ]
+      },
+      "exit_status": 0,
+      "output_validation": {
+        "total_kmers": 280000,
+        "unique_kmers": 140000
+      },
+      "notes": [
+        "fixture: 2000 paired reads x 100 bp, seed 42, gzip mtime=0 (byte-deterministic); R2 = revcomp(R1)",
+        "every canonical k-mer observed exactly twice (count-2 spectrum)",
+        "cold-cache evict (posix_fadvise DONTNEED, no root) before each repeat; one CLI process at a time",
+        "peak RSS from GNU time %M (kernel ru_maxrss), end-to-end incl. in-process gzip decompression",
+        "raw time logs: /home/forrest/Github/rustkmer/target/benchmarks/logs/count.synthetic.k31.canonical"
+      ]
+    }
+  ]
+}
