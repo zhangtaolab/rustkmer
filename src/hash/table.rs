@@ -411,6 +411,119 @@ impl KmerCounter {
         }
     }
 
+    /// Count entries passing `filter` WITHOUT materializing them.
+    ///
+    /// Human-scale header sizing: the legacy write path called
+    /// `get_filtered_kmers().len()`, which first built a full `Vec<(u128,u32)>`
+    /// just to learn the count. This iterates and counts in O(1) extra memory.
+    pub fn filtered_entry_count(&self, filter: &Option<CountFilter>) -> u64 {
+        let passes = |count: u32| -> bool {
+            match filter {
+                Some(f) => f.passes(count as u64),
+                None => true,
+            }
+        };
+        match &self.table {
+            CounterTable::Dense(map) => {
+                map.iter().filter(|r| passes(*r.value())).count() as u64
+            }
+            CounterTable::Wide(map) => {
+                map.iter().filter(|r| passes(*r.value())).count() as u64
+            }
+        }
+    }
+
+    /// Memory-bounded entry iteration for database writing (human-scale fix).
+    ///
+    /// The legacy `get_filtered_kmers()` materializes a `Vec<(u128, u32)>` —
+    /// **32 bytes per entry** because `u128` forces 16-byte alignment — which
+    /// at human scale (billions of distinct k-mers) piles a second full copy of
+    /// the data on top of the live DashMap and OOMs (CRR1936095 read-1: 2.27B
+    /// entries ≈ 72 GiB Vec + DashMap > 121 GiB physical RAM). This streams
+    /// entries through a callback instead:
+    ///   * unsorted — iterate the DashMap directly, no intermediate collection;
+    ///   * sorted — collect only native-width keys (`u64` dense / `u128` wide),
+    ///     sort them, then look up each count. Peak extra memory is one key
+    ///     array (8 B/entry dense ≈ 18 GiB at 2.27B), not a 32 B/entry pair array.
+    ///
+    /// Byte-identity (D-03 / DENSE-02): dense `u64` keys zero-extend to `u128`
+    /// losslessly, and ascending native-key order equals ascending `u128` order
+    /// (keys are unique, so stable vs unstable sort is immaterial). The emitted
+    /// `(u128, u32)` stream is therefore identical to the legacy
+    /// `get_filtered_kmers() + sort_by_key` path — golden tests stay green.
+    pub fn for_each_entry<F>(
+        &self,
+        filter: &Option<CountFilter>,
+        sorted: bool,
+        mut emit: F,
+    ) -> ProcessingResult<u64>
+    where
+        F: FnMut(u128, u32) -> ProcessingResult<()>,
+    {
+        let mut written: u64 = 0;
+        match &self.table {
+            CounterTable::Dense(map) => {
+                if sorted {
+                    let mut keys: Vec<u64> = match filter {
+                        Some(f) => map
+                            .iter()
+                            .filter(|r| f.passes(*r.value() as u64))
+                            .map(|r| *r.key())
+                            .collect(),
+                        None => map.iter().map(|r| *r.key()).collect(),
+                    };
+                    keys.sort_unstable();
+                    for k in keys {
+                        let count = map.get(&k).map(|r| *r.value()).unwrap_or(0);
+                        emit(k as u128, count)?;
+                        written += 1;
+                    }
+                } else {
+                    for r in map.iter() {
+                        let count = *r.value();
+                        if let Some(f) = filter {
+                            if !f.passes(count as u64) {
+                                continue;
+                            }
+                        }
+                        emit(*r.key() as u128, count)?;
+                        written += 1;
+                    }
+                }
+            }
+            CounterTable::Wide(map) => {
+                if sorted {
+                    let mut keys: Vec<u128> = match filter {
+                        Some(f) => map
+                            .iter()
+                            .filter(|r| f.passes(*r.value() as u64))
+                            .map(|r| *r.key())
+                            .collect(),
+                        None => map.iter().map(|r| *r.key()).collect(),
+                    };
+                    keys.sort_unstable();
+                    for k in keys {
+                        let count = map.get(&k).map(|r| *r.value()).unwrap_or(0);
+                        emit(k, count)?;
+                        written += 1;
+                    }
+                } else {
+                    for r in map.iter() {
+                        let count = *r.value();
+                        if let Some(f) = filter {
+                            if !f.passes(count as u64) {
+                                continue;
+                            }
+                        }
+                        emit(*r.key(), count)?;
+                        written += 1;
+                    }
+                }
+            }
+        }
+        Ok(written)
+    }
+
     /// Get filtering statistics
     ///
     /// # Arguments

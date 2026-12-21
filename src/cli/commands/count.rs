@@ -698,15 +698,14 @@ fn output_binary_format(
         eprintln!("Writing results in RKDB database format...");
     }
 
-    let mut kmers = counter.get_filtered_kmers(filter);
-    let kmer_count = kmers.len();
+    // Human-scale memory fix: size the header by counting in O(1) extra memory
+    // and stream entries via `for_each_entry` (keys-only sort), instead of
+    // materializing a full `Vec<(u128,u32)>` (32 B/entry) on top of the live
+    // DashMap — which OOMs at billions of distinct k-mers (CRR1936095 read-1).
+    let kmer_count = counter.filtered_entry_count(filter);
 
-    // Sort k-mers if requested (required for binary search)
-    if sort {
-        if !quiet {
-            eprintln!("Sorting {} k-mers...", kmer_count);
-        }
-        kmers.sort_by_key(|(a, _)| *a);
+    if sort && !quiet {
+        eprintln!("Sorting {} k-mers...", kmer_count);
     }
 
     let file = std::fs::File::create(output_path)
@@ -752,12 +751,15 @@ fn output_binary_format(
     // (format.rs:201: u128 LE kmer + u32 LE count). This replaces the previous
     // inline raw-byte entry loop so there is exactly one .rkdb entry writer in
     // the codebase. Byte-identity is verified by tests/golden_tests.rs (P3).
-    for (kmer, count) in kmers {
+    // `for_each_entry` streams (keys-only sort) so peak write memory is one
+    // native-width key array, not a full 32 B/entry pair copy of the table.
+    let written = counter.for_each_entry(filter, sort, |kmer, count| -> ProcessingResult<()> {
         KmerEntry::new(kmer, count).write_to(&mut writer)?;
-    }
+        Ok(())
+    })?;
 
     if !quiet {
-        eprintln!("Completed writing {} k-mers in RKDB format", kmer_count);
+        eprintln!("Completed writing {} k-mers in RKDB format", written);
     }
 
     Ok(())
