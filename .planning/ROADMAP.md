@@ -130,9 +130,9 @@ Plans:
   1. A reproducible benchmark harness measures counting and merge wall-clock time and peak memory — runnable in CI as a regression gate
   2. **Milestone success criterion:** rustkmer matches or beats Jellyfish2 on counting speed on the CRR1936095 human-scale dataset under fair methodology (cold cache, decompression counted, matched k/canonicalization/input settings)
   3. The benchmark reports peak memory alongside wall-clock — memory wins (not just speed) are visible and validated
-  4. The harness degrades gracefully to a slice or synthetic input on machines without the full CRR1936095 dataset — CI can run without the full 5.2 GB data
+  4. The harness degrades gracefully to a slice or synthetic input on machines without the full CRR1936095 dataset — CI can run without the full ~15.6 GiB data
 
-**Verification (2026-12-21)**: executable scope VERIFIED — UAT 10/10 pass, 0 issues (`04-UAT.md`); SECURITY 9/9 CLOSED, VALIDATION validated, REVIEW 0 critical (WR-01/03 fixed, WR-02/04 deferred). SC1/SC3/SC4 achieved; **SC2 (CRR1936095 match/beat verdict) DEFERRED D-01** to a data-equipped machine — methodology + harness delivered, verdict not measured (not claimed achieved). Live GitHub CI run waived by user; gate verified by local rehearsal (rc 0).
+**Verification (2026-12-21)**: executable scope VERIFIED — UAT 10/10 pass, 0 issues (`04-UAT.md`); SECURITY 9/9 CLOSED, VALIDATION validated, REVIEW 0 critical (WR-01/03 fixed, WR-02/04 deferred). SC1/SC3/SC4 achieved; **SC2 (CRR1936095 match/beat verdict) now MEASURED on this host = `slower`** — rustkmer 3.0352× wall / 1.879× peak RSS vs jellyfish 2.3.1 (R1-only, 6 parts; count_validation pass, decoded_set_equality deferred WR-04); the match/beat criterion is NOT met → BENCH-02/SC2 remain open (counting-throughput optimization candidate). Three human-scale OOM fixes required to complete the run (`691a3d2`/`03d6626`/`d3f3b06`). Live GitHub CI run waived by user; gate verified by local rehearsal (rc 0).
 
 **Plans**: 5 (tracer-first, 4 waves; planning complete 2026-12-21)
 

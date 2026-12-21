@@ -4,10 +4,10 @@ milestone: v1.0
 current_phase: 04
 status: completed
 stopped_at: Phase 04 complete — all phases complete
-last_updated: "2026-12-21T11:43:02.494Z"
+last_updated: "2026-12-21T21:39:20.000Z"
 last_activity: 2026-12-21
-last_activity_desc: Phase 04 complete
-state_head: 7b795be78b31d9e8447a1ca22a0b91060fac14aa
+last_activity_desc: BENCH-02 CRR1936095 human-scale verdict measured (slower)
+state_head: 31ef7fd1640e3c01f86d9495e7e838215b1431c4
 progress:
   total_phases: 4
   completed_phases: 4
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-06-30)
 Phase: 04 (complete)
 Plan: 5/5 complete
 Total Plans in Phase: 5
-Status: Phase 4 verified + complete — UAT 10/10 pass, 0 issues; SECURITY 9/9 CLOSED; full suite 598/0/3. All 4 phases executed. BENCH-02 CRR1936095 match/beat verdict DEFERRED D-01 (methodology/harness delivered, verdict not measured).
+Status: Phase 4 verified + complete — UAT 10/10 pass, 0 issues; SECURITY 9/9 CLOSED; full suite 598/0/3. All 4 phases executed. BENCH-02 CRR1936095 verdict now MEASURED on this host = `slower` (rustkmer 3.0352× slower, 1.879× peak RSS vs jellyfish 2.3.1; criterion match/beat NOT met → BENCH-02 stays open).
 Last activity: 2026-12-21 — Phase 04 verified (agent-driven UAT) + complete
 
 Progress: [██████████] 4/4 phases complete (plan counters 16/9 stale — milestone v1.0 heading mismatch #3354/#3642, left at stored values)
@@ -215,4 +215,5 @@ Items acknowledged and carried forward from previous milestone close:
 
 Last session: 2026-12-21T11:43:02.494Z
 Stopped at: Phase 04 verified (agent-driven UAT — 10/10 pass, 0 issues) + complete; verification canonicalized human_needed→passed (#4663, UAT predicate passed). BENCH-02 CRR1936095 match/beat verdict DEFERRED D-01 (methodology/harness delivered, verdict not measured; tracked 04-UAT.md test 11 + Deferred Follow-Ups). GitHub CI live run waived by user — gate verified by local rehearsal rc 0. All 4 phases executed. Next: milestone close pending the BENCH-02 verdict on a data-equipped machine OR explicit acceptance of the deferral. Post-UAT (user 「用本地已有的数据」): installed jellyfish v2.3.1 user-level (pinned tarball 1151250 bytes) + ran the REAL yeast comparison on clean SRR3265401 — rustkmer 96.31s/3.78GB vs jellyfish 128.47s/3.99GB = 1.33× faster + 5.35% less peak RSS, count_validation + decoded_set_equality pass (36843075 pairs), verdict methodology_validation (NOT CRR milestone). Fixed mem-budget lowercase-8g bug exposed by the first real run (d8b642f). Report: target/benchmarks/jellyfish-compare/report.json (gitignored).
+Post-UAT CRR milestone (user 「那么你就去下载 CRR1936095」→ replaced by local path /home/forrest/Data/tmp/CRR1936095_r1.fq.gz.split, 6 R1 parts ~15.6GiB): ran the FULL human-scale comparison on this host. Verdict `slower` — rustkmer wall median 2735.79s / peak RSS 84.9GiB vs jellyfish 901.34s / 45.2GiB (wall ratio 3.0352, RSS ratio 1.879); count_validation pass (total 24827078404 / unique 2268474698 agree both tools); decoded_set_equality deferred WR-04; R1-only coverage (R2 absent). The yeast 1.33× win does NOT generalize to human scale. Three OOM fixes were needed to finish (each found via journalctl + live cgroup memory.stat monitoring, NOT systemd's unreliable 'memory peak'): (1) 691a3d2 write-streaming — output_binary_format materialized Vec<(u128,u32)> 32B/entry ~72GiB; now keys-only Vec<u64> + streaming callback (golden 34/34 byte-identical). (2) 03d6626 cold-cache evict OUTPUT databases between repeats (residual 45GiB rkdb cache + upfront with_capacity(3B) DashMap OOM'd repeat 2); evict skips missing files. (3) d3f3b06 get_filtering_stats streams entry counts — it called get_all_counts() (72GiB Vec) post-write even with filter=None. Real memory profile: counting anon stable 68GiB, sorted-write keys +17GiB=85GiB peak (fits 100G scope). Hermes background jobs are hard-capped at 4GiB (gateway/systemd_scope.py _WORKER_MEMORY_MAX_CAP_BYTES); >4GiB benchmarks MUST run in a self-made `systemd-run --user --scope -p MemoryMax=100G` (escape verified). Coverage-note placeholder fixed 31ef7fd. Report: target/benchmarks/jellyfish-compare-crr/report.{json,md} (git SHA d3f3b06, gitignored). BENCH-02 criterion (match/beat) NOT met → stays open; candidate for a counting-throughput optimization phase. Next: user decision — accept the negative human-scale result, or open an optimization phase (DashMap counting throughput is the bottleneck vs jellyfish's lock-free hash).
 Resume file: None
