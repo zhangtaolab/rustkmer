@@ -66,7 +66,7 @@ from report import build_report, render_markdown, write_reports
 K = 31
 DEFAULT_THREADS = 8
 DEFAULT_REPEATS = 5
-DEFAULT_MEM_BUDGET = "8g"          # jellyfish mem budget -> -s size
+DEFAULT_MEM_BUDGET = "8G"          # jellyfish mem budget -> -s size (2.3.1 --mem wants UPPERCASE suffix or bytes; lowercase '8g' is rejected)
 JF_PROTOCOL_DEFAULT_SIZE = "1G"    # PROTOCOL §2b default (8g budget example)
 YEAST_RK_SIZE = 100_000_000        # REPORT.zh-CN.md:63-67 (36.8M distinct)
 CRR_RK_SIZE = 3_000_000_000        # human-scale starting point (~2.5-3B)
@@ -435,8 +435,13 @@ def run_jellyfish_repeated(argv, repeats, cold_paths, log_dir):
 
 def jellyfish_mem_size(mem_budget):
     """Size -s via the official estimator (never guess; PROTOCOL §3)."""
+    # jellyfish 2.3.1's --mem parser accepts plain bytes or an UPPERCASE
+    # binary suffix (K/M/G/T); a lowercase '8g' is rejected as "Invalid
+    # uint64_t". Normalize a trailing lowercase suffix so '8g' also works.
+    budget = re.sub(r"([kmgtp])$", lambda m: m.group(1).upper(),
+                    str(mem_budget).strip())
     proc = subprocess.run(["jellyfish", "mem", "-m", str(K),
-                           "--mem", mem_budget],
+                           "--mem", budget],
                           capture_output=True, text=True, check=True)
     m = re.search(r"\d+", proc.stdout)
     if not m:
