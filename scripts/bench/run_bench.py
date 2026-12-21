@@ -17,8 +17,12 @@ merge.real.SRR3265401.k31 with EXACT conservation validation
 REAL-SCALE end-to-end merge peak observation (D-07), and report-real.json
 (SEPARATE from the synthetic CI report/baseline). Absent data degrades to
 the synthetic gate with a NOTICE (BENCH-04); --data-root overrides the
-input root for that proof. D-09 caveat: SRR3265401 is yeast (~12 Mb),
-methodology-validation only — NOT the BENCH-02 CRR1936095 milestone.
+input root for that proof. --slice N counts an extension-correct real-data
+subset (count.slice, self-consistency vs an independent Python re-count);
+--integrity-self-test proves corrupt != absent with wrong-MD5 fixtures
+under target/ (real files never touched). D-09 caveat: SRR3265401 is yeast
+(~12 Mb), methodology-validation only — NOT the BENCH-02 CRR1936095
+milestone.
 
 Pipeline: cargo build --release FIRST (always rebuild — RESEARCH pitfall 7)
 -> deterministic fixtures (gen_synthetic) -> sequential timed repeats with
@@ -31,8 +35,10 @@ command's own memory field, which is not the measured process's peak.
 """
 
 import argparse
+import gzip
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -623,6 +629,309 @@ def run_real(repeats, threads, out_dir, data_root):
     return 0
 
 
+SLICE_HASH_SIZE_MIN = 1000000  # CI-safe initial capacity for slice counts
+
+
+def _slice_expectations(fq_gz_path, k):
+    """Independently re-count a slice FASTQ in Python (stdlib only).
+
+    Returns (records, bases, total_windows, unique_canonical). A k-mer
+    window is VALID iff every base is ACGT (rustkmer skips windows spanning
+    non-ACGT bases — REPORT :108-110 arithmetic); canonical form via the
+    stable gen_synthetic.canonical. NO hardcoded figures: slice content
+    varies with N (read lengths 35-101 in the real data).
+    """
+    records = bases = total = 0
+    distinct = set()
+    with gzip.open(fq_gz_path, "rt") as fh:
+        while True:
+            header = fh.readline()
+            if not header:
+                break
+            seq = fh.readline().rstrip("\n")
+            plus = fh.readline().rstrip("\n")
+            qual = fh.readline().rstrip("\n")
+            if (not header.startswith("@") or plus != "+"
+                    or len(qual) != len(seq)):
+                raise ValueError(f"malformed FASTQ record in {fq_gz_path}")
+            records += 1
+            bases += len(seq)
+            last_bad = -1
+            for i, ch in enumerate(seq):
+                if ch not in "ACGT":
+                    last_bad = i
+                j = i - k + 1  # window [j, i] ending at i
+                if j >= 0 and last_bad < j:
+                    total += 1
+                    distinct.add(gen_synthetic.canonical(seq[j:i + 1]))
+    return records, bases, total, len(distinct)
+
+
+def run_slice(n_reads, repeats, threads, out_dir, data_root):
+    """--slice N: real-data subset count (BENCH-04; RESEARCH :396).
+
+    Produces slice_1.fq.gz from the first N reads of clean R1 (equivalent
+    to zcat | head -n 4N) with a PROPER .fq.gz extension — rustkmer detects
+    format by extension (RESEARCH pitfall 9), so the slice is a real file,
+    never a stdin pipe. Counts at the same k/canonical settings with
+    CI-safe threads; validates self-consistency against an independent
+    Python re-count (no hardcoded figures). Absent data degrades to the
+    synthetic gate with a NOTICE, exactly like --real.
+    """
+    out_dir = Path(out_dir)
+    slice_dir = out_dir / "slice"
+    slice_dir.mkdir(parents=True, exist_ok=True)
+
+    status, gate_info = check_real_inputs(data_root)
+    if status == "absent":
+        print(f"NOTICE: SRR3265401 absent — falling back to synthetic "
+              f"(BENCH-04); missing: {', '.join(gate_info['missing'])}",
+              file=sys.stderr)
+        return run_synthetic(repeats, threads, out_dir)
+    by_name = {rec["name"]: Path(rec["path"]) for rec in gate_info["files"]}
+    r1 = by_name["SRR3265401_1.fastq.gz"]
+
+    print("building release binary (cargo build --release)...", flush=True)
+    subprocess.run(["cargo", "build", "--release"], cwd=str(REPO_ROOT),
+                   check=True)
+    sha = measure.git_sha()
+
+    # (a) Slice: first 4*N lines (N FASTQ records) of clean R1 -> a real
+    # .fq.gz file under target/benchmarks/slice/ (gzip mtime=0, byte-stable).
+    slice_path = slice_dir / "slice_1.fq.gz"
+    n_lines = 4 * n_reads
+    with gzip.open(r1, "rt") as src:
+        with open(slice_path, "wb") as dst:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=dst,
+                               mtime=0) as gz:
+                written = 0
+                for line in src:
+                    if written >= n_lines:
+                        break
+                    gz.write(line.encode("ascii"))
+                    written += 1
+    if written != n_lines:
+        print(f"SLICE FAIL: clean R1 yielded {written} lines "
+              f"(expected {n_lines} for {n_reads} reads) — truncated slice",
+              file=sys.stderr)
+        sys.exit(1)
+
+    # (b) Independent Python re-count of the slice (self-consistency oracle).
+    records, bases, exp_total, exp_unique = _slice_expectations(slice_path, K)
+    if records != n_reads:
+        print(f"SLICE FAIL: parsed {records} records (expected {n_reads})",
+              file=sys.stderr)
+        sys.exit(1)
+
+    # (c) Count the slice: same k/canonical as the real workloads; CI-safe
+    # threads; initial capacity sized to the slice (avoids regrowth).
+    slice_hash_size = max(SLICE_HASH_SIZE_MIN, exp_total)
+    db_path = slice_dir / "slice.k31.rkdb"
+    workload_name = "count.slice"
+    argv = [
+        str(measure.RELEASE_BIN), "count",
+        "--k", str(K), "--canonical",
+        "--threads", str(threads),
+        "--size", str(slice_hash_size),
+        "--format", "binary",
+        "--input", str(slice_path),
+        "--output", str(db_path),
+    ]
+    log_dir = slice_dir / "logs" / workload_name
+    stats = measure.run_repeated(argv, repeats, [slice_path], log_dir)
+    s = _stats_json(db_path)
+    for label, got, want in (
+        ("slice total_kmers", s["total_kmers"], exp_total),
+        ("slice unique_kmers", s["unique_kmers"], exp_unique),
+    ):
+        if got != want:
+            print(f"SLICE VALIDATION FAIL: {label}={got} (expected {want} "
+                  "from independent Python re-count)", file=sys.stderr)
+            sys.exit(1)
+
+    workload = {
+        "name": workload_name,
+        "input": "real-SRR3265401-slice",
+        "inputs": [slice_path.name],
+        "k": K,
+        "canonical": True,
+        "sorted": s.get("sorted", True),
+        "repeats": repeats,
+        "wall_clock_s": stats["wall_clock_s"],
+        "peak_rss_kb": stats["peak_rss_kb"],
+        "exit_status": stats["exit_status"],
+        "output_validation": {
+            "total_kmers": s["total_kmers"],
+            "unique_kmers": s["unique_kmers"],
+            "max_count": s["max_count"],
+        },
+        "notes": [
+            f"slice: first {n_reads} reads of clean R1 (zcat | head -n "
+            f"{4 * n_reads} equivalent) -> {slice_path.name} with a proper "
+            ".fq.gz extension (rustkmer detects format by extension — "
+            "RESEARCH pitfall 9; a real file, never a stdin pipe)",
+            f"self-consistency VERIFIED against independent Python re-count: "
+            f"records={records}, bases={bases}, total_kmers={s['total_kmers']}"
+            f" == valid windows {exp_total}, unique_kmers="
+            f"{s['unique_kmers']} == distinct canonical {exp_unique} "
+            "(no hardcoded figures — slice content varies with N)",
+            "same k/canonical settings as the real workloads; CI-safe "
+            f"threads={threads}; --size {slice_hash_size} sized to the slice",
+            "optional real-data subset for machines with data but no time "
+            "for full runs; the CI primary input remains synthetic (D-04)",
+            "cold-cache evict of the slice .gz before each repeat; one CLI "
+            "process at a time",
+            f"raw time logs: {log_dir}",
+        ],
+    }
+
+    rep = report.build_report(
+        [workload], threads=threads, git_sha=sha,
+        rustc_version=measure.rustc_version(), host=measure.host_specs(),
+        build_profile=measure.BUILD_PROFILE)
+    rep["input_scope"] = (
+        "SRR3265401 slice (yeast, methodology-validation; NOT the BENCH-02 "
+        "CRR1936095 milestone)")
+    rep["integrity_gate"] = gate_info
+    rep["slice"] = {
+        "requested_reads": n_reads,
+        "records": records,
+        "bases": bases,
+        "source": r1.name,
+        "slice_path": str(slice_path),
+        "expected_total_kmers": exp_total,
+        "expected_unique_kmers": exp_unique,
+        "validated": True,
+    }
+    json_path = out_dir / "report-slice.json"
+    md_path = out_dir / "report-slice.md"
+    json_path.write_text(json.dumps(rep, indent=2) + "\n")
+    md = report.render_markdown(rep)
+    md += (
+        "\n## Input scope (D-09 caveat)\n\n"
+        f"- {rep['input_scope']}\n"
+        "\n## Slice self-consistency (independent Python re-count)\n\n"
+        f"- records={records}, bases={bases}\n"
+        f"- total_kmers={s['total_kmers']} == {exp_total} valid windows — PASS\n"
+        f"- unique_kmers={s['unique_kmers']} == {exp_unique} distinct "
+        "canonical — PASS\n"
+    )
+    md_path.write_text(md)
+
+    wall, rss = stats["wall_clock_s"], stats["peak_rss_kb"]
+    print("SLICE BENCH OK (SRR3265401 yeast slice — methodology-validation, "
+          "NOT the BENCH-02 CRR1936095 milestone)")
+    print(f"  {workload_name}: wall median={wall['median']}s "
+          f"(n={repeats}), peak RSS median={rss['median']}KB, "
+          f"exit={stats['exit_status']}, records={records}, "
+          f"total_kmers={s['total_kmers']}, unique_kmers={s['unique_kmers']}")
+    print(f"  reports: {json_path} + {md_path}")
+    return 0
+
+
+def _expect_integrity_error(fn):
+    """Run fn(); return the IntegrityError message, or None if it did NOT
+    raise (self-test failure)."""
+    try:
+        fn()
+    except IntegrityError as exc:
+        return str(exc)
+    return None
+
+
+def integrity_self_test():
+    """Prove the integrity gate: corrupt != absent (BENCH-04 / T-04-05).
+
+    Builds SMALL synthetic fixtures under target/benchmarks/ (gitignored) —
+    NEVER touches the real files. Cases: absent root; fragments-only root
+    (fragments never count as data); wrong-MD5/wrong-size fixture rejected
+    as a HARD error; MD5 check fires even at matching size; size check fires
+    even at matching MD5; incomplete pair is a hard error.
+    """
+    root = REPO_ROOT / "target" / "benchmarks" / "integrity-selftest"
+    if root.exists():
+        shutil.rmtree(root)
+    input_dir = root / "input"
+    input_dir.mkdir(parents=True)
+    failures = []
+
+    def check(label, msg, needle=None):
+        if msg is None:
+            failures.append(f"{label}: expected IntegrityError, none raised")
+        elif needle and needle not in msg:
+            failures.append(f"{label}: message lacks '{needle}': {msg}")
+        else:
+            print(f"  self-test {label}: rejected as HARD error "
+                  f"({msg.splitlines()[0][:100]})")
+
+    # Case A: absent root -> 'absent' (degradation), NOT an integrity error.
+    status, info = check_real_inputs(root / "no-such-dir")
+    if status != "absent":
+        failures.append(f"case A: expected absent, got {status}")
+    else:
+        print("  self-test case A (absent root): status=absent -> NOTICE + "
+              "synthetic fallback path (BENCH-04)")
+
+    # Case B: fragments ONLY -> still 'absent'; fragments recorded rejected.
+    frag_names = [
+        "SRR3265401_1.fastq.gz.part00",
+        "SRR3265401_1.fastq.gz.part00.rest.tail00",
+        "SRR3265401_1.fastq.gz.assembling",
+        "SRR3265401_2.fastq.gz.part01.attempt",
+        "SRR3265401_2.fastq.gz.prefix",
+    ]
+    for frag in frag_names:
+        (input_dir / frag).write_bytes(b"bad download fragment")
+    status, info = check_real_inputs(input_dir)
+    if status != "absent":
+        failures.append(f"case B: fragments must not count as data; "
+                        f"got {status}")
+    elif sorted(info["rejected_fragments"]) != sorted(frag_names):
+        failures.append(f"case B: rejected_fragments mismatch: "
+                        f"{info['rejected_fragments']}")
+    else:
+        print(f"  self-test case B (fragments only): status=absent, "
+              f"{len(frag_names)} fragments rejected, never selected")
+
+    # Case C: wrong-MD5/wrong-size fixture under the clean names -> HARD
+    # error (a corrupt file is NOT 'absent').
+    for name in REAL_CLEAN_FILES:
+        with gzip.open(input_dir / name, "wt") as fh:
+            fh.write("@fake\nACGTACGT\n+\nIIIIIIII\n")
+    msg = _expect_integrity_error(lambda: check_real_inputs(input_dir))
+    check("case C (corrupt fixture)", msg, "INTEGRITY FAIL")
+
+    # Case D: MD5 check fires even when the byte size MATCHES (unit-level).
+    small = input_dir / "SRR3265401_1.fastq.gz"
+    msg = _expect_integrity_error(
+        lambda: _verify_clean_file(small, small.stat().st_size, "0" * 32))
+    check("case D (MD5 mismatch at matching size)", msg, "md5")
+
+    # Case E: size check fires even when the MD5 would match (unit-level).
+    msg = _expect_integrity_error(
+        lambda: _verify_clean_file(small, small.stat().st_size + 1,
+                                   _md5_file(small)))
+    check("case E (size mismatch at matching MD5)", msg, "size")
+
+    # Case F: incomplete pair (one mate present, other missing) -> HARD
+    # error, never a silent degradation.
+    partial_dir = root / "partial"
+    partial_dir.mkdir()
+    shutil.copy2(small, partial_dir / "SRR3265401_1.fastq.gz")
+    msg = _expect_integrity_error(lambda: check_real_inputs(partial_dir))
+    check("case F (incomplete pair)", msg, "INTEGRITY FAIL")
+
+    shutil.rmtree(root)
+    if failures:
+        for f in failures:
+            print(f"INTEGRITY SELF-TEST FAIL: {f}", file=sys.stderr)
+        return 1
+    print("INTEGRITY SELF-TEST OK: corrupt/MD5-mismatched data is a HARD "
+          "error; absent data degrades (NOTICE + synthetic); fragments "
+          "never selected; real files untouched")
+    return 0
+
+
 def run_synthetic(repeats, threads, out_dir):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -739,6 +1048,14 @@ def main():
                     help="real-data input root (default "
                          "data/SRR3265401/input); override to a nonexistent "
                          "root to exercise the absent-data degradation path")
+    ap.add_argument("--slice", type=int, default=None, metavar="N",
+                    help="count a real-data slice of N reads from clean R1 "
+                         "(BENCH-04 optional subset; extension-correct .gz; "
+                         "absent data degrades to synthetic with a NOTICE)")
+    ap.add_argument("--integrity-self-test", action="store_true",
+                    help="prove the integrity gate rejects a wrong-MD5 "
+                         "fixture under target/ (corrupt != absent); never "
+                         "touches the real files")
     ap.add_argument("--repeats", type=int, default=None,
                     help="timed repeats per workload (default 5 synthetic; "
                          "1 for real — full yeast count is expensive)")
@@ -749,17 +1066,28 @@ def main():
                     help="report/output directory (default target/benchmarks)")
     args = ap.parse_args()
 
-    if sum([args.synthetic, args.real]) != 1:
-        ap.error("choose exactly one workload mode: --synthetic or --real")
+    if sum([args.synthetic, args.real, args.slice is not None,
+            args.integrity_self_test]) != 1:
+        ap.error("choose exactly one mode: --synthetic, --real, --slice N, "
+                 "or --integrity-self-test")
     repeats = args.repeats if args.repeats is not None else (
         5 if args.synthetic else 1)
     if repeats < 1:
         ap.error("--repeats must be >= 1")
     if args.threads < 1:
         ap.error("--threads must be >= 1")
-    if args.real:
+    if args.integrity_self_test:
+        sys.exit(integrity_self_test())
+    if args.real or args.slice is not None:
         try:
-            rc = run_real(repeats, args.threads, args.out_dir, args.data_root)
+            if args.slice is not None:
+                if args.slice < 1:
+                    ap.error("--slice must be >= 1")
+                rc = run_slice(args.slice, repeats, args.threads,
+                               args.out_dir, args.data_root)
+            else:
+                rc = run_real(repeats, args.threads, args.out_dir,
+                              args.data_root)
         except IntegrityError as exc:
             # Corrupt/incomplete data is a HARD error, never a degradation.
             print(str(exc), file=sys.stderr)
