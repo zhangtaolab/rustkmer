@@ -688,6 +688,25 @@ def run_comparison(scope, inputs, args, jf_path):
     rep["input_scope"] = scope
     rep["jellyfish_version"] = jf_version
     rep["verdict_status"] = status
+    # PROTOCOL §6b: record the ACTUAL input coverage at run time (never a
+    # placeholder). CRR1936095 on this host is read-1 split parts only — R2 is
+    # absent, so this is single-end coverage, NOT full paired-end.
+    if scope == MILESTONE_SCOPE:
+        n_parts = len(records)
+        comp_gib = sum(r["size_bytes"] for r in records) / 2**30
+        decomp_gib = sum(r.get("decompressed_bytes", 0) for r in records) / 2**30
+        coverage_note = (
+            f"R1-only: {n_parts} split parts of CRR1936095 read 1 "
+            f"(part_001..{n_parts:03d}); read 2 (R2) absent on this host; "
+            f"single-end coverage, NOT full paired-end. "
+            f"~{comp_gib:.1f} GiB compressed / ~{decomp_gib:.1f} GiB "
+            f"decompressed (PROTOCOL §6b)."
+        )
+    else:
+        coverage_note = (
+            f"{scope}: paired-end _1/_2 clean inputs; methodology_validation "
+            f"(not the CRR1936095 milestone) (PROTOCOL §6b)."
+        )
     rep["comparison"] = {
         "wall_clock_ratio_rustkmer_over_jellyfish":
             round(rk_wall / jf_wall, 4) if jf_wall else None,
@@ -697,8 +716,7 @@ def run_comparison(scope, inputs, args, jf_path):
         "count_validation": "pass (total_kmers==Total, "
                             "unique_kmers==Distinct)",
         "decoded_set_equality": set_eq_note,
-        "input_coverage_note": "record R1-only-parts vs full-PE coverage "
-                               "here at run time (PROTOCOL §6b)",
+        "input_coverage_note": coverage_note,
     }
     rep["integrity"] = {"gate": "pass", "files": records}
     json_path, md_path = write_reports(rep, out_dir)
