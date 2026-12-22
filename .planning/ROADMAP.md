@@ -167,13 +167,15 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 Plans:
 **Wave 1**
-- [ ] 05-01-PLAN.md — Compact counting core (corrected Design A1': GF(2) store-high/imply-low + AtomicU64 word [raw|count] + AtomicU8 reprobe sidecar + triangular CAS) + tracer byte-identity + unit gates V3/V4/V5 (wave 1)
+- [x] 05-01-PLAN.md — Compact counting core (corrected Design A1': GF(2) store-high/imply-low + AtomicU64 word [raw|count] + AtomicU8 reprobe sidecar + triangular CAS) + tracer byte-identity + unit gates V3/V4/V5 (wave 1) — EXECUTED `8ff3d22`/`b5d9319`
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 05-02-PLAN.md — KmerCounter facade Dense->Compact integration (API preserved, DashMap oracle + below-floor fallback retained) + differential V1 + deliberate memory-model update V7 + Wide alignment (wave 2)
+- [x] 05-02-PLAN.md — KmerCounter facade Dense->Compact integration (API preserved, DashMap oracle + below-floor fallback retained) + differential V1 + deliberate memory-model update V7 + Wide alignment (wave 2) — EXECUTED `10d5f76`/`755aba2`/`ef36a7a`
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 05-03-PLAN.md — Concurrency stress V6 + golden V2 + cgroup peak-RSS measurement infra V8 (slice, scope escape) + deps/FFI/wheel gates V10 + user-scheduled CRR verdict runbook V9 (wave 3)
+- [x] 05-03-PLAN.md — Concurrency stress V6 + golden V2 + cgroup peak-RSS measurement infra V8 (slice, scope escape) + deps/FFI/wheel gates V10 + user-scheduled CRR verdict runbook V9 (wave 3) — EXECUTED `3b406c1`/`74ed58f`/`0e85290`/`8cfee75`
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 05-04-PLAN.md — GATED prefix-bucketed sorted write (D-03 measure-first follow-up, fires only if keys-only CRR-projected end-to-end RSS > jellyfish 45.19 GiB) + byte-identity + re-measure (wave 4)
+- [x] 05-04-PLAN.md — GATED prefix-bucketed sorted write (D-03 measure-first follow-up, fires only if keys-only CRR-projected end-to-end RSS > jellyfish 45.19 GiB) + byte-identity + re-measure (wave 4) — EXECUTED `b46f5df`/`797dcac` (gate FIRED: keys-only projection 52.901 GiB > 45.19)
+
+**Verification (2026-12-22)**: implementation EXECUTED + VERIFIED — gsd-verifier `human_needed`, 14/15 must-haves (T15 BENCH-02 fair CRR measurement UNCERTAIN → human), 0 gaps/0 overrides (`05-VERIFICATION.md`, digest `v4:sha256:de0c89d7…`). SECURED threats_open 0 (10/10); VALIDATED nyquist_compliant (V1–V10, 9 automated + V9 manual); REVIEW 0 critical/high (1 med P5-M1 + 4 low deferred). Full suite 639/0/3, golden 5/5 unchanged, differential 18/0, clippy 0, byte-identity micro sha `9c3c20a6…`. 4M slice counting peak 9.309 GiB (9 B/slot×2^30 model validated), bucketed process RSS 9.082 GiB / wall 79.28s. **BENCH-02/SC2 remain OPEN**: bucketed CRR end-to-end PROJECTION 36.116 GiB = 0.7992× jellyfish 45.19 (BEATS on memory) is methodology_validation ONLY — the fair CRR1936095 verdict is user-scheduled (D-04, `scripts/bench/CRR_VERDICT.md`); closure needs peak RSS ≤45.19 GiB AND wall ratio<3.04/stretch≤1.0. Route `/gsd-verify-work 05`.

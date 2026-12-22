@@ -3,18 +3,18 @@ gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: 05
 current_phase_name: Counting Throughput Optimization
-status: planning
-stopped_at: Phase 05 planned — 4 plans (waves 1-4), plan-checker PASS, ready to execute
-last_updated: "2026-12-22T05:34:10.000Z"
+status: verified
+stopped_at: Phase 05 executed (4 waves) + verified — 14/15 must-haves; BENCH-02 human_needed (fair CRR verdict user-scheduled D-04)
+last_updated: "2026-12-22T09:06:45.000Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 5 planning complete — 4 plans (compact A1' core / facade / measurement / gated bucketed write), checker PASS after 2 revision iterations
-state_head: 05d7ce266a90e384683ee5ff5909e6f187d05963
+last_activity_desc: Phase 05 executed + verified — compact lock-free table + 256-bucketed write; 14/15 must-haves; BENCH-02 pending user-scheduled fair CRR verdict
+state_head: 3e18bd066ea9d6c102455e7ed628ed159f284d4e
 progress:
   total_phases: 5
   completed_phases: 4
   total_plans: 16
-  completed_plans: 9
-  percent: 56
+  completed_plans: 13
+  percent: 81
 milestone_name: milestone
 ---
 
@@ -29,13 +29,13 @@ See: .planning/PROJECT.md (updated 2026-06-30)
 
 ## Current Position
 
-Phase: 05 (Counting Throughput Optimization) — READY TO EXECUTE
-Plan: 0/4 executed (planning complete)
+Phase: 05 (Counting Throughput Optimization) — EXECUTED + VERIFIED (BENCH-02 human_needed)
+Plan: 4/4 executed
 Total Plans in Phase: 4
-Status: Phase 05 planning complete — 4 plans (waves 1→4: compact A1' lock-free core / facade Dense→Compact / concurrency+RSS measurement / gated prefix-bucketed write), plan-checker PASS after 2 revision iterations. BENCH-02 CRR1936095 verdict MEASURED on this host = `slower` (rustkmer 3.0352× wall, 1.879× peak RSS vs jellyfish 2.3.1) → stays open; Phase 5 targets closing it (compact table ~36 GiB counting / ~36.1 GiB bucketed end-to-end vs jellyfish 45.19 GiB, modelled not yet measured).
-Last activity: 2026-12-22 — Phase 05 planning complete (4 plans checked PASS)
+Status: Phase 05 implementation complete + verified (gsd-verifier 14/15 must-haves, 0 gaps, 0 overrides; SECURED threats_open 0; VALIDATED nyquist_compliant; code review 0 crit/high, 1 med P5-M1 + 4 low deferred). Compact A1' lock-free table replaces sharded DashMap (Dense k≤32) + 256-prefix-bucketed sorted write (gate FIRED). Full suite 639/0/3, golden 5/5 unchanged, differential 18/0, clippy 0, byte-identity micro sha 9c3c20a6. 4M slice: counting peak 9.309 GiB (validates 9 B/slot×2^30 model), bucketed process RSS 9.082 GiB, wall 79.28s (keys-only 122.24s). CRR bucketed end-to-end PROJECTION 36.116 GiB = 0.7992× jellyfish 45.19 (BEATS on memory) — methodology_validation ONLY, NOT measured. BENCH-02/SC2 stays OPEN: fair CRR1936095 verdict user-scheduled (D-04, runbook scripts/bench/CRR_VERDICT.md); closure needs peak RSS ≤45.19 GiB AND wall ratio<3.04/stretch≤1.0. Route: /gsd-verify-work 05.
+Last activity: 2026-12-22 — Phase 05 executed (4 waves) + verified (14/15); BENCH-02 pending user-scheduled CRR verdict
 
-Progress: [██████████] 4/4 phases complete (plan counters 16/9 stale — milestone v1.0 heading mismatch #3354/#3642, left at stored values)
+Progress: [████████░░] 13/16 plans executed (81%); 4/4 prior phases complete; Phase 05 implementation verified but BENCH-02 milestone closure pending user action
 
 ## Performance Metrics
 
@@ -221,4 +221,5 @@ Items acknowledged and carried forward from previous milestone close:
 Last session: 2026-12-21T11:43:02.494Z
 Stopped at: Phase 04 verified (agent-driven UAT — 10/10 pass, 0 issues) + complete; verification canonicalized human_needed→passed (#4663, UAT predicate passed). BENCH-02 CRR1936095 match/beat verdict DEFERRED D-01 (methodology/harness delivered, verdict not measured; tracked 04-UAT.md test 11 + Deferred Follow-Ups). GitHub CI live run waived by user — gate verified by local rehearsal rc 0. All 4 phases executed. Next: milestone close pending the BENCH-02 verdict on a data-equipped machine OR explicit acceptance of the deferral. Post-UAT (user 「用本地已有的数据」): installed jellyfish v2.3.1 user-level (pinned tarball 1151250 bytes) + ran the REAL yeast comparison on clean SRR3265401 — rustkmer 96.31s/3.78GB vs jellyfish 128.47s/3.99GB = 1.33× faster + 5.35% less peak RSS, count_validation + decoded_set_equality pass (36843075 pairs), verdict methodology_validation (NOT CRR milestone). Fixed mem-budget lowercase-8g bug exposed by the first real run (d8b642f). Report: target/benchmarks/jellyfish-compare/report.json (gitignored).
 Post-UAT CRR milestone (user 「那么你就去下载 CRR1936095」→ replaced by local path /home/forrest/Data/tmp/CRR1936095_r1.fq.gz.split, 6 R1 parts ~15.6GiB): ran the FULL human-scale comparison on this host. Verdict `slower` — rustkmer wall median 2735.79s / peak RSS 84.9GiB vs jellyfish 901.34s / 45.2GiB (wall ratio 3.0352, RSS ratio 1.879); count_validation pass (total 24827078404 / unique 2268474698 agree both tools); decoded_set_equality deferred WR-04; R1-only coverage (R2 absent). The yeast 1.33× win does NOT generalize to human scale. Three OOM fixes were needed to finish (each found via journalctl + live cgroup memory.stat monitoring, NOT systemd's unreliable 'memory peak'): (1) 691a3d2 write-streaming — output_binary_format materialized Vec<(u128,u32)> 32B/entry ~72GiB; now keys-only Vec<u64> + streaming callback (golden 34/34 byte-identical). (2) 03d6626 cold-cache evict OUTPUT databases between repeats (residual 45GiB rkdb cache + upfront with_capacity(3B) DashMap OOM'd repeat 2); evict skips missing files. (3) d3f3b06 get_filtering_stats streams entry counts — it called get_all_counts() (72GiB Vec) post-write even with filter=None. Real memory profile: counting anon stable 68GiB, sorted-write keys +17GiB=85GiB peak (fits 100G scope). Hermes background jobs are hard-capped at 4GiB (gateway/systemd_scope.py _WORKER_MEMORY_MAX_CAP_BYTES); >4GiB benchmarks MUST run in a self-made `systemd-run --user --scope -p MemoryMax=100G` (escape verified). Coverage-note placeholder fixed 31ef7fd. Report: target/benchmarks/jellyfish-compare-crr/report.{json,md} (git SHA d3f3b06, gitignored). BENCH-02 criterion (match/beat) NOT met → stays open; candidate for a counting-throughput optimization phase. Next: user decision — accept the negative human-scale result, or open an optimization phase (DashMap counting throughput is the bottleneck vs jellyfish's lock-free hash).
+Phase 05 execution (2026-12-22, user 「根据建议执行」): 4 waves executed serially in shared checkout (ISOLATION=none), each orchestrator-verified PASS. Wave 1 compact A1' lock-free core (8ff3d22/b5d9319/e821290, 0 unsafe/FFI, tracer 11/0 unit 8/0). Wave 2 facade Dense(k≤32)→CompactTable (10d5f76/755aba2/ef36a7a/b607ab2/155dde5, differential 15/0, golden 5/0, memory ratio 0.2727). Wave 3 concurrency stress + cgroup RSS measurement + CRR runbook (3b406c1/74ed58f/0e85290/02c374d/8cfee75/de0932c, suite 636/0/3, clippy 0, micro sha byte-identical, 4M counting peak 9.309 GiB). Wave 4 gated 256-prefix-bucketed write — gate FIRED (keys-only CRR projection 52.901 GiB > jellyfish 45.19) (b46f5df/797dcac/23375e1, suite 639/0/3, differential 18/0, golden 5/0 unchanged, mmap 0, bucketed process RSS 9.082 GiB / wall 79.28s vs keys-only 10.955/122.24, temp-spill 2.927 GiB). Close-out audits committed 70dad0c (SECURED threats_open 0, VALIDATED V1–V10, REVIEW 0 crit/high 1 med+4 low deferred) + VERIFICATION 3e18bd0 (human_needed 14/15, digest v4:sha256:de0c89d7…). Cargo.toml/lock BYTE-UNCHANGED; 0 new deps/unsafe/FFI/mmap. BENCH-02 NOT claimed — bucketed CRR projection 36.116 GiB = 0.7992× jellyfish (BEATS memory) is methodology_validation only; fair CRR1936095 verdict USER-SCHEDULED (D-04, never auto-launched; jellyfish 2.3.1 present). Next: user schedules the fair CRR verdict run (scripts/bench/CRR_VERDICT.md §2b, median-of-3 cold-cache, >4GiB systemd-run MemoryMax escape) → /gsd-verify-work 05 → reconcile BENCH-02 on measured result. P5-M1 (builder max_count merge ceiling, niche custom-max_count path, production u32::MAX unaffected) deferred for future >= + clamp hardening.
 Resume file: None
