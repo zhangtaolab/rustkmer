@@ -15,6 +15,26 @@
 //! the pre-Phase-3 `u128`-keyed map — ratio **1.487**. DENSE-01 claims the
 //! opposite.
 //!
+//! # Phase 5 (plan 05-02): the dense path is now the compact lock-free core
+//!
+//! The k ≤ 32 counter no longer stores a sharded `(u64, u32)` map slot per
+//! entry. It runs on `CompactTable`, which pre-allocates `capacity` slots of
+//! **8 B packed word + 1 B reprobe sidecar = 9 B/slot**, where
+//! `capacity = next_pow2(max(1024, ceil(entries / 0.7)))` (target load ~0.7).
+//! `memory_usage()` therefore reports the real allocation `capacity * 9`,
+//! occupancy-INDEPENDENT — not the old ~37 B/entry sharded amortization
+//! (24 B modelled overhead + key + count). This is a DELIBERATE, DOCUMENTED
+//! model update (pitfall 15 / 05-V7), not a silent deletion: the new
+//! `compact_memory_usage_follows_capacity_model` test pins it, observed via the
+//! live `compact_capacity()`. The three pre-existing tests are retained
+//! unchanged: `slot_layout_is_pinned_for_both_widths` still pins the
+//! `(u64,u32)`/`(u128,u32)` LANGUAGE constants (a layout floor, explicitly not
+//! the compact layout); `real_counter_reports_the_width_it_actually_stores`
+//! still reads 8 B for k ≤ 32 (the compact word is 8 B; the below-floor k=32
+//! fallback also reports 8); and the RSS ratio test stays green because compact
+//! (~17–19 B/entry at 4M entries) is far below the wide sharded map (~69
+//! B/entry). The file still names no sharded-map type (the zero-count gate).
+//!
 //! # The two rules that make these tests non-vacuous
 //!
 //! 1. **Construct the production type.** Every assertion here builds a real
@@ -54,9 +74,13 @@ use rustkmer::hash::table::KmerCounter;
 #[cfg(target_os = "linux")]
 const MEASUREMENT_ENTRIES: usize = 4_000_000;
 
-/// `(key, count)` is the slot the sharded map stores per entry. These are Rust
-/// layout constants, asserted by `slot_layout_is_pinned_for_both_widths` so the
-/// RSS ratio has a deterministic floor to stand on.
+/// `(key, count)` is the slot the LEGACY sharded map stored per entry. These are
+/// Rust layout constants, asserted by `slot_layout_is_pinned_for_both_widths` so
+/// the RSS ratio has a deterministic floor to stand on. Phase 5: the compact
+/// dense path instead pre-allocates 9 B/slot (8 B word + 1 B reprobe sidecar);
+/// these constants are retained as the language-level floor, NOT the compact
+/// layout (the capacity model is pinned by
+/// `compact_memory_usage_follows_capacity_model`).
 const DENSE_SLOT_BYTES: usize = core::mem::size_of::<(u64, u32)>();
 const WIDE_SLOT_BYTES: usize = core::mem::size_of::<(u128, u32)>();
 
@@ -389,5 +413,58 @@ fn k21_counting_memory_is_below_k64_over_the_same_entry_count() {
         k64.bytes_per_entry,
         ratio,
         order
+    );
+}
+
+/// Phase 5 (plan 05-02, 05-V7 / pitfall 15): the compact dense path reports a
+/// CAPACITY-based allocation, not a per-entry amortization.
+///
+/// DELIBERATE, DOCUMENTED MODEL UPDATE. Pre-Phase-5 the dense counter was a
+/// sharded map costing ~37 B/entry (24 B modelled overhead + key + count), so
+/// `memory_usage` grew with occupancy. The compact core pre-allocates `capacity`
+/// slots of 8 B packed word + 1 B reprobe sidecar = 9 B/slot, where
+/// `capacity = next_pow2(max(1024, ceil(entries / 0.7)))` (target load ~0.7).
+/// `memory_usage()` therefore reports `capacity * 9` REGARDLESS of how many
+/// k-mers are present. This test observes the LIVE capacity via
+/// `compact_capacity()` (DENSE-01: observe, don't restate) and pins both the
+/// allocation and its occupancy-independence. The three pre-existing tests are
+/// retained unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn compact_memory_usage_follows_capacity_model() {
+    let entries = MEASUREMENT_ENTRIES;
+    let counter = KmerCounter::new(21, true, entries, 1).unwrap();
+
+    // Observe the live layout (non-vacuous): k=21 at 4M entries engages compact.
+    let capacity = counter
+        .compact_capacity()
+        .expect("k=21 at MEASUREMENT_ENTRIES must engage the compact core");
+    // capacity = next_pow2(max(1024, ceil(entries / 0.7))), integer-exact
+    // (ceil(10n/7) == (10n + 6) / 7), matching the facade sizing rule.
+    let scaled = (((entries as u128) * 10 + 6) / 7).max(1024);
+    let expected_capacity = scaled.next_power_of_two() as usize;
+    assert_eq!(
+        capacity, expected_capacity,
+        "the live compact capacity must follow the sizing rule"
+    );
+    assert_eq!(capacity, 8_388_608, "4M entries -> 2^23 slots");
+
+    // 9 B/slot = 8 B packed word + 1 B reprobe sidecar.
+    let empty_usage = counter.memory_usage();
+    assert_eq!(
+        empty_usage,
+        capacity * 9,
+        "compact memory_usage must equal capacity*9 (8 B word + 1 B sidecar)"
+    );
+
+    // Occupancy-INDEPENDENT: adding k-mers does not change the pre-allocation.
+    for i in 0..1000u128 {
+        counter.increment(i).unwrap();
+    }
+    assert_eq!(counter.unique_kmers(), 1000);
+    assert_eq!(
+        counter.memory_usage(),
+        empty_usage,
+        "compact memory_usage must not grow with occupancy (capacity-based)"
     );
 }
