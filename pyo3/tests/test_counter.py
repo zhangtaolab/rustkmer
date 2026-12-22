@@ -872,21 +872,34 @@ class TestPyCounterEdgeCases:
 class TestPyCounterMemoryUsage:
     """Test memory usage estimation."""
 
-    def test_memory_usage_increases_with_kmers(self):
-        """Test that memory usage increases with more k-mers."""
+    def test_memory_usage_is_capacity_based_occupancy_independent(self):
+        """Phase 5 (plan 05-03 authorized handoff, pitfall 15 / 05-V7).
+
+        DELIBERATE, DOCUMENTED model update — not a silent relaxation.
+        Pre-Phase-5 the k<=32 path was a sharded DashMap whose ``memory_usage``
+        grew with occupancy, so this test asserted ``memory_after >
+        memory_before``. Since plan 05-02 the dense path is the compact
+        lock-free core, which pre-allocates ``capacity`` slots (8 B packed word
+        + 1 B reprobe sidecar = 9 B/slot) at construction; ``memory_usage``
+        reports ``capacity * 9``, occupancy-INDEPENDENT. Adding copies of an
+        already-present k-mer therefore leaves ``memory_usage`` unchanged.
+        Mirrors the Rust-side pin
+        ``dense_memory_tests.rs::compact_memory_usage_follows_capacity_model``.
+        """
         counter = pyrustkmer.PyCounter(7)
+        memory_before = counter.get_stats().memory_usage
 
-        stats_before = counter.get_stats()
-        memory_before = stats_before.memory_usage
+        # Compact pre-allocates capacity at construction, so memory is already
+        # committed before any k-mer is added (non-vacuous: strictly positive).
+        assert memory_before > 0
 
-        # Add many k-mers
-        for i in range(1000):
+        # Add many copies of a single k-mer (1 distinct). Capacity is fixed and
+        # occupancy-independent, so memory_usage must NOT change.
+        for _ in range(1000):
             counter.add_kmer("AAAAAAA")
 
-        stats_after = counter.get_stats()
-        memory_after = stats_after.memory_usage
-
-        assert memory_after > memory_before
+        memory_after = counter.get_stats().memory_usage
+        assert memory_after == memory_before
 
     def test_memory_usage_canonical_vs_noncanonical(self):
         """Test memory usage difference between canonical and non-canonical."""

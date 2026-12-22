@@ -92,12 +92,19 @@ const RKDB_V2_HEADER_SIZE: u64 = 42;
 /// never change (DENSE-02 / threat T-03-10).
 const RKDB_V2_RECORD_SIZE: u64 = 20;
 
-/// Modelled hash/shard overhead per entry, mirroring
-/// `src/hash/table.rs::HASH_OVERHEAD_PER_ENTRY`.
+/// LEGACY sharded-model overhead per entry (pre-Phase-5). Retained ONLY as the
+/// regression-guard reference in the memory-model pin below; the dense path no
+/// longer costs this per entry.
 const HASH_OVERHEAD_PER_ENTRY: usize = 24;
-/// Modelled per-entry cost on the dense width: 24 + 8 + 4. This is a MODEL of
-/// `KmerCounter::memory_usage`, not a measurement.
+/// LEGACY sharded per-entry cost: 24 + 8 + 4. Pre-Phase-5 this modelled
+/// `KmerCounter::memory_usage`; since plan 05-02 the dense path is CompactTable
+/// and `memory_usage` is capacity-based (see `COMPACT_BYTES_PER_SLOT`). Kept so
+/// the pin can assert the compact model is NOT this old per-entry model.
 const DENSE_BYTES_PER_ENTRY: usize = HASH_OVERHEAD_PER_ENTRY + 8 + 4;
+/// Phase 5 compact model: 8 B packed word + 1 B reprobe sidecar = 9 B/slot.
+/// `memory_usage()` reports `capacity * 9`, occupancy-INDEPENDENT (pitfall 15 /
+/// 05-V7; same model pinned by `dense_memory_tests.rs` since plan 05-02).
+const COMPACT_BYTES_PER_SLOT: usize = 9;
 /// Stored key width for the dense table, read from the TYPE so the assertion
 /// cannot drift from the representation it claims to observe.
 const DENSE_STORED_KEY_BYTES: usize = std::mem::size_of::<u64>();
@@ -179,9 +186,14 @@ struct DenseCountOutcome {
     stored_key_bytes: usize,
     /// Whether the counter is on the dense storage path.
     uses_dense_storage: bool,
-    /// `KmerCounter::memory_usage()` — a MODEL (24 B overhead + key + 4 B count),
-    /// retained so the modelled arithmetic stays pinned; not the storage claim.
+    /// `KmerCounter::memory_usage()` — Phase 5: the compact allocation model
+    /// `capacity * 9` (occupancy-independent); retained so the modelled
+    /// arithmetic stays pinned. Not the storage claim.
     modelled_bytes: usize,
+    /// `KmerCounter::compact_capacity()` — the LIVE compact slot count, or
+    /// `None` on the sharded fallback. Lets the memory-model pin OBSERVE that
+    /// the compact core is engaged (non-vacuous) rather than restating it.
+    compact_capacity: Option<usize>,
 }
 
 /// Count `GOLDEN_INPUT` with the **`u64` encoder family** — the dense path
@@ -257,6 +269,7 @@ fn count_via_u64_path_then_write_rkdb(
         stored_key_bytes: counter.stored_key_bytes(),
         uses_dense_storage: counter.uses_dense_storage(),
         modelled_bytes: counter.memory_usage(),
+        compact_capacity: counter.compact_capacity(),
     })
 }
 
@@ -483,12 +496,34 @@ fn dense_count_then_merge_matches_u128_merge_k21() -> Result<()> {
         outcome.uses_dense_storage,
         "k=21 must be on the dense storage path (DENSE-01)"
     );
-    // The modelled arithmetic is still pinned, on the modelled bytes only —
-    // `memory_usage()` is a model, not the storage observation.
+    // Phase 5 (plan 05-03 authorized handoff, pitfall 15 / 05-V7): DELIBERATE,
+    // DOCUMENTED model update — not a silent relaxation. Pre-Phase-5 the dense
+    // path was a sharded map costing ~36 B/entry, so this pin asserted
+    // `memory_usage == unique * 36`. Since plan 05-02 the dense path is
+    // CompactTable: `memory_usage()` reports `capacity * 9` (8 B word + 1 B
+    // reprobe sidecar), occupancy-INDEPENDENT. Observe the LIVE capacity
+    // (DENSE-01: observe, don't restate) and pin the compact model; the
+    // `assert_ne!` guards against a silent revert to the per-entry sharded model.
+    // The merge LOGIC and .rkdb layout are unaffected — the other two merge
+    // tests (bounded_merge_completes, dense_merge_output_preserves_rkdb_v2_layout)
+    // stay green unchanged.
+    let capacity = outcome.compact_capacity.expect(
+        "k=21 with hint 4096 must engage the compact core (capacity 2^13); a \
+         None here means the sharded Dense fallback took over and this \
+         memory-model pin would be vacuous",
+    );
     assert_eq!(
         outcome.modelled_bytes,
+        capacity * COMPACT_BYTES_PER_SLOT,
+        "compact memory_usage must equal capacity * {} (8 B word + 1 B reprobe \
+         sidecar), occupancy-independent",
+        COMPACT_BYTES_PER_SLOT
+    );
+    assert_ne!(
+        outcome.modelled_bytes,
         outcome.unique_kmers * DENSE_BYTES_PER_ENTRY,
-        "the modelled per-entry cost must stay {} bytes (24 overhead + 8 key + 4 count)",
+        "the compact capacity model must NOT equal the legacy sharded per-entry \
+         model ({} B/entry) — that would mean the memory pin silently reverted",
         DENSE_BYTES_PER_ENTRY
     );
 
