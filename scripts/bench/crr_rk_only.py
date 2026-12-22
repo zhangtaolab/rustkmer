@@ -21,13 +21,16 @@ pinned CRR truth (24827078404 / 2268474698).
 Reuses measure_rss.run_scoped (scope escape + phase-resolved cgroup sampling),
 fresh_build (anti-vacuity release build before EVERY repeat), cold_cache.evict
 (fsync + posix_fadvise DONTNEED, no root). Never changes system settings.
+
+Modes:
+  (default)        measure 3 cold-cache repeats, then emit report.
+  --report-only    regenerate report.json/report.md from the ALREADY-recorded
+                   runs in report.json (no re-counting; pure reporting).
 """
 import sys
-import os
 import json
 import uuid
 import subprocess
-import hashlib
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent
@@ -73,7 +76,141 @@ def _rustc():
                           text=True).stdout.strip()
 
 
+def emit_report(runs):
+    """Aggregate recorded runs (bytes -> GiB) + write report.json/report.md.
+
+    Pure reporting: fabricates nothing; every number derives from the recorded
+    runs. Aggregate memory fields are in GiB (converted via M._gib BEFORE
+    aggregation); wall is seconds.
+    """
+    if any(r["unique_kmers"] != EXPECTED_UNIQUE or
+           r["total_kmers"] != EXPECTED_TOTAL for r in runs):
+        M.log("ERROR: runs disagree with pinned CRR totals — aborting")
+        return 1
+
+    counting = M._agg([M._gib(r["counting_peak_bytes"]) for r in runs])
+    e2e = M._agg([M._gib(r["end_to_end_peak_bytes"]) for r in runs])
+    proc_rss = M._agg([M._gib(r["process_peak_rss_bytes"]) for r in runs])
+    wall = M._agg([r["wall_s"] for r in runs])
+    temp = M._agg([M._gib(r["temp_bucket_peak_bytes"]) for r in runs])
+
+    proc_rss_gib = proc_rss["median"]
+    wall_med = wall["median"]
+    rss_vs_jf = (proc_rss_gib / JF_RSS_GIB) if proc_rss_gib else None
+    wall_vs_jf = (wall_med / JF_WALL_S) if wall_med else None
+    rss_vs_pre5 = (proc_rss_gib / PRE5_RSS_GIB) if proc_rss_gib else None
+    wall_vs_pre5 = (wall_med / PRE5_WALL_S) if wall_med else None
+
+    report = {
+        "label": "rustkmer_only_measurement",
+        "scope": "CRR1936095",
+        "is_fair_verdict": False,
+        "fair_verdict_note": (
+            "jellyfish NOT re-run (D-04 user-stopped leg). jellyfish figures are "
+            "the PRIOR measured baseline (git d3f3b06) used as REFERENCE. BENCH-02 "
+            "milestone closure requires the fair BOTH-tools run (CRR_VERDICT.md "
+            "§2b). This single-side run validates the projection + gives real "
+            "rustkmer peak RSS/wall; it is NOT the fair same-conditions verdict."),
+        "git_sha": _git_sha(),
+        "rustc": _rustc(),
+        "binary_sha256": runs[0]["binary_sha256"],
+        "settings": {"k": 31, "canonical": True, "threads": THREADS,
+                     "size_hint": SIZE, "format": "binary",
+                     "memory_max": MEM_MAX, "repeats": len(runs),
+                     "cold_cache": "evict before each repeat"},
+        "count_validation": {"total_kmers": EXPECTED_TOTAL,
+                             "unique_kmers": EXPECTED_UNIQUE, "pass": True},
+        "runs": runs,
+        "aggregate_gib": {
+            "counting_peak_cgroup": counting,
+            "end_to_end_peak_cgroup_upper_bound": e2e,
+            "process_peak_rss_gnu_time_FAIR": proc_rss,
+            "wall_s": wall,
+            "temp_bucket_spill": temp,
+        },
+        "reference_comparison": {
+            "jellyfish_prior_baseline": {"wall_s": JF_WALL_S, "rss_gib": JF_RSS_GIB,
+                                         "git": "d3f3b06"},
+            "rustkmer_pre_phase5": {"wall_s": PRE5_WALL_S, "rss_gib": PRE5_RSS_GIB,
+                                    "git": "d3f3b06"},
+            "bucketed_4m_projection_gib": PROJ_BUCKETED_E2E_GIB,
+            "proc_rss_gib_median": proc_rss_gib,
+            "wall_s_median": wall_med,
+            "rss_ratio_vs_jellyfish": rss_vs_jf,
+            "wall_ratio_vs_jellyfish": wall_vs_jf,
+            "rss_ratio_vs_pre_phase5": rss_vs_pre5,
+            "wall_ratio_vs_pre_phase5": wall_vs_pre5,
+            "rss_beats_jellyfish_reference": (proc_rss_gib is not None and
+                                              proc_rss_gib <= JF_RSS_GIB),
+            "projection_holds": (proc_rss_gib is not None and
+                                 proc_rss_gib <= PROJ_BUCKETED_E2E_GIB * 1.10),
+        },
+        "cgroup_caveat": (
+            "cgroup memory.peak is a SUPERSET of process RSS (charges reclaimable "
+            "page cache: input .gz reads + output .rkdb + temp spill, and gunzip). "
+            "It plateaus at MemoryMax. GNU-time maxrss (process_peak_rss) is the "
+            "FAIR metric matching how jellyfish 45.19 GiB was measured."),
+    }
+    (OUT_DIR / "report.json").write_text(json.dumps(report, indent=2))
+
+    def g(x):
+        return f"{x:.3f}" if isinstance(x, (int, float)) else "n/a"
+    md = []
+    md.append("# CRR1936095 rustkmer-only measurement (compact table + bucketed write)\n")
+    md.append("**LABEL: `rustkmer_only_measurement` — NOT a fair same-conditions verdict.** "
+              "jellyfish not re-run (D-04); prior baseline reference only.\n")
+    md.append(f"- git `{report['git_sha'][:12]}` | {report['rustc']} | binary sha256 `{runs[0]['binary_sha256'][:16]}…`")
+    md.append(f"- k=31 canonical, threads={THREADS}, --size={SIZE} (2^32 slots), MemoryMax={MEM_MAX}, "
+              f"median of {len(runs)} cold-cache repeats")
+    md.append(f"- count_validation: total={EXPECTED_TOTAL} / unique={EXPECTED_UNIQUE} **PASS**\n")
+    md.append("## Measured (median [min, max]) — memory in GiB, wall in s\n")
+    md.append("| metric | median | min | max |")
+    md.append("|---|---|---|---|")
+    md.append(f"| counting peak (cgroup, page-cache inclusive) | {g(counting['median'])} | {g(counting['min'])} | {g(counting['max'])} |")
+    md.append(f"| **process peak RSS (GNU time, FAIR)** | **{g(proc_rss['median'])}** | {g(proc_rss['min'])} | {g(proc_rss['max'])} |")
+    md.append(f"| end-to-end peak (cgroup, MemoryMax-capped upper bound) | {g(e2e['median'])} | {g(e2e['min'])} | {g(e2e['max'])} |")
+    md.append(f"| wall (s) | {g(wall['median'])} | {g(wall['min'])} | {g(wall['max'])} |")
+    md.append(f"| bucketed temp-disk spill | {g(temp['median'])} | {g(temp['min'])} | {g(temp['max'])} |")
+    md.append("\n## Reference comparison (prior measured baselines, NOT fresh fair run)\n")
+    md.append("| comparison | rustkmer measured | reference | ratio |")
+    md.append("|---|---|---|---|")
+    md.append(f"| peak RSS vs jellyfish 2.3.1 (GiB) | {g(proc_rss_gib)} | {JF_RSS_GIB} | {g(rss_vs_jf)}× |")
+    md.append(f"| wall vs jellyfish 2.3.1 (s) | {g(wall_med)} | {JF_WALL_S} | {g(wall_vs_jf)}× |")
+    md.append(f"| peak RSS vs pre-Phase-5 rustkmer (GiB) | {g(proc_rss_gib)} | {PRE5_RSS_GIB} | {g(rss_vs_pre5)}× |")
+    md.append(f"| wall vs pre-Phase-5 rustkmer (s) | {g(wall_med)} | {PRE5_WALL_S} | {g(wall_vs_pre5)}× |")
+    md.append(f"\n- 4M-slice bucketed projection: {PROJ_BUCKETED_E2E_GIB} GiB → "
+              f"measured process RSS {g(proc_rss_gib)} GiB → "
+              f"**projection {'HOLDS' if report['reference_comparison']['projection_holds'] else 'DEVIATES'}** "
+              "(within 10% tolerance)")
+    md.append(f"- RSS beats jellyfish reference (≤{JF_RSS_GIB} GiB): "
+              f"**{'YES' if report['reference_comparison']['rss_beats_jellyfish_reference'] else 'NO'}**")
+    md.append(f"- RSS reduction vs pre-Phase-5: "
+              f"{g((1 - rss_vs_pre5) * 100 if rss_vs_pre5 else None)}% ; "
+              f"wall reduction vs pre-Phase-5: "
+              f"{g((1 - wall_vs_pre5) * 100 if wall_vs_pre5 else None)}%")
+    md.append(f"\n> {report['cgroup_caveat']}\n")
+    md.append(f"> {report['fair_verdict_note']}\n")
+    (OUT_DIR / "report.md").write_text("\n".join(md))
+
+    M.log(f"CRR rk-only DONE: procRSS median={g(proc_rss_gib)} GiB "
+          f"(vs jf {JF_RSS_GIB}, ratio {g(rss_vs_jf)}×) | "
+          f"wall median={g(wall_med)}s (vs jf {JF_WALL_S}, ratio {g(wall_vs_jf)}×) | "
+          f"counting(cgroup)={g(counting['median'])} GiB | "
+          f"temp_spill={g(temp['median'])} GiB")
+    M.log(f"  projection {PROJ_BUCKETED_E2E_GIB} GiB "
+          f"{'HOLDS' if report['reference_comparison']['projection_holds'] else 'DEVIATES'}; "
+          f"RSS beats jf reference: "
+          f"{'YES' if report['reference_comparison']['rss_beats_jellyfish_reference'] else 'NO'}")
+    M.log(f"  reports: {OUT_DIR / 'report.json'} + report.md")
+    return 0
+
+
 def main():
+    if "--report-only" in sys.argv:
+        runs = json.loads((OUT_DIR / "report.json").read_text())["runs"]
+        M.log(f"report-only: regenerating from {len(runs)} recorded runs (no re-count)")
+        return emit_report(runs)
+
     for i, p in enumerate(PARTS, 1):
         if not p.exists():
             M.log(f"ERROR: missing part {p}")
@@ -135,124 +272,9 @@ def main():
               f"e2e(cgroup)={M._gib(res['end_to_end_peak_bytes'])} GiB "
               f"procRSS={M._gib(proc_rss_bytes)} GiB "
               f"temp_spill={M._gib(res['temp_bucket_peak_bytes'])} GiB "
-              f"wall={wall:.2f}s totals={total}/{unique} "
-              f"count_validation=PASS")
+              f"wall={wall:.2f}s totals={total}/{unique} count_validation=PASS")
 
-    if any(r["unique_kmers"] != EXPECTED_UNIQUE or
-           r["total_kmers"] != EXPECTED_TOTAL for r in runs):
-        M.log("ERROR: repeats disagree on totals — aborting")
-        return 1
-
-    counting = M._agg([r["counting_peak_bytes"] for r in runs])
-    e2e = M._agg([r["end_to_end_peak_bytes"] for r in runs])
-    proc_rss = M._agg([r["process_peak_rss_bytes"] for r in runs])
-    wall = M._agg([r["wall_s"] for r in runs])
-    temp = M._agg([r["temp_bucket_peak_bytes"] for r in runs])
-
-    proc_rss_gib = M._gib(proc_rss["median"])
-    wall_med = wall["median"]
-    rss_vs_jf = (proc_rss_gib / JF_RSS_GIB) if proc_rss_gib else None
-    wall_vs_jf = (wall_med / JF_WALL_S) if wall_med else None
-    rss_vs_pre5 = (proc_rss_gib / PRE5_RSS_GIB) if proc_rss_gib else None
-    wall_vs_pre5 = (wall_med / PRE5_WALL_S) if wall_med else None
-
-    report = {
-        "label": "rustkmer_only_measurement",
-        "scope": "CRR1936095",
-        "is_fair_verdict": False,
-        "fair_verdict_note": (
-            "jellyfish NOT re-run (D-04 user-stopped leg). jellyfish figures are "
-            "the PRIOR measured baseline (git d3f3b06) used as REFERENCE. BENCH-02 "
-            "milestone closure requires the fair BOTH-tools run (CRR_VERDICT.md "
-            "§2b). This single-side run validates the projection + gives real "
-            "rustkmer peak RSS/wall; it is NOT the fair same-conditions verdict."),
-        "git_sha": _git_sha(),
-        "rustc": _rustc(),
-        "binary_sha256": runs[0]["binary_sha256"],
-        "settings": {"k": 31, "canonical": True, "threads": THREADS,
-                     "size_hint": SIZE, "format": "binary",
-                     "memory_max": MEM_MAX, "repeats": REPEATS,
-                     "cold_cache": "evict before each repeat"},
-        "count_validation": {"total_kmers": EXPECTED_TOTAL,
-                             "unique_kmers": EXPECTED_UNIQUE, "pass": True},
-        "runs": runs,
-        "aggregate": {
-            "counting_peak_gib_cgroup": counting,
-            "end_to_end_peak_gib_cgroup_upper_bound": e2e,
-            "process_peak_rss_gib_gnu_time_FAIR": proc_rss,
-            "wall_s": wall,
-            "temp_bucket_spill_gib": temp,
-        },
-        "reference_comparison": {
-            "jellyfish_prior_baseline": {"wall_s": JF_WALL_S, "rss_gib": JF_RSS_GIB,
-                                         "git": "d3f3b06"},
-            "rustkmer_pre_phase5": {"wall_s": PRE5_WALL_S, "rss_gib": PRE5_RSS_GIB,
-                                    "git": "d3f3b06"},
-            "bucketed_4m_projection_gib": PROJ_BUCKETED_E2E_GIB,
-            "proc_rss_gib_median": proc_rss_gib,
-            "wall_s_median": wall_med,
-            "rss_ratio_vs_jellyfish": rss_vs_jf,
-            "wall_ratio_vs_jellyfish": wall_vs_jf,
-            "rss_ratio_vs_pre_phase5": rss_vs_pre5,
-            "wall_ratio_vs_pre_phase5": wall_vs_pre5,
-            "rss_beats_jellyfish_reference": (proc_rss_gib is not None and
-                                              proc_rss_gib <= JF_RSS_GIB),
-            "projection_holds": (proc_rss_gib is not None and
-                                 proc_rss_gib <= PROJ_BUCKETED_E2E_GIB * 1.10),
-        },
-        "cgroup_caveat": (
-            "cgroup memory.peak is a SUPERSET of process RSS (charges reclaimable "
-            "page cache: input .gz reads + output .rkdb + temp spill, and gunzip). "
-            "It plateaus at MemoryMax. GNU-time maxrss (process_peak_rss) is the "
-            "FAIR metric matching how jellyfish 45.19 GiB was measured."),
-    }
-    (OUT_DIR / "report.json").write_text(json.dumps(report, indent=2))
-
-    # Markdown summary
-    def g(x):
-        return f"{x:.3f}" if isinstance(x, (int, float)) else "n/a"
-    md = []
-    md.append("# CRR1936095 rustkmer-only measurement (compact table + bucketed write)\n")
-    md.append(f"**LABEL: `rustkmer_only_measurement` — NOT a fair same-conditions verdict.** "
-              f"jellyfish not re-run (D-04); prior baseline reference only.\n")
-    md.append(f"- git `{report['git_sha'][:12]}` | {report['rustc']} | binary sha256 `{runs[0]['binary_sha256'][:16]}…`")
-    md.append(f"- k=31 canonical, threads={THREADS}, --size={SIZE} (2^32 slots), MemoryMax={MEM_MAX}, "
-              f"median of {REPEATS} cold-cache repeats")
-    md.append(f"- count_validation: total={EXPECTED_TOTAL} / unique={EXPECTED_UNIQUE} **PASS**\n")
-    md.append("## Measured (median [min, max])\n")
-    md.append("| metric | median | min | max |")
-    md.append("|---|---|---|---|")
-    md.append(f"| counting peak (cgroup) GiB | {g(counting['median'])} | {g(counting['min'])} | {g(counting['max'])} |")
-    md.append(f"| **process peak RSS (GNU time, FAIR) GiB** | **{g(proc_rss['median'])}** | {g(proc_rss['min'])} | {g(proc_rss['max'])} |")
-    md.append(f"| end-to-end peak (cgroup, page-cache upper bound) GiB | {g(e2e['median'])} | {g(e2e['min'])} | {g(e2e['max'])} |")
-    md.append(f"| wall s | {g(wall['median'])} | {g(wall['min'])} | {g(wall['max'])} |")
-    md.append(f"| bucketed temp-disk spill GiB | {g(temp['median'])} | {g(temp['min'])} | {g(temp['max'])} |")
-    md.append("\n## Reference comparison (prior measured baselines, NOT fresh fair run)\n")
-    md.append("| comparison | rustkmer measured | reference | ratio |")
-    md.append("|---|---|---|---|")
-    md.append(f"| peak RSS vs jellyfish 2.3.1 | {g(proc_rss_gib)} GiB | {JF_RSS_GIB} GiB | {g(rss_vs_jf)}× |")
-    md.append(f"| wall vs jellyfish 2.3.1 | {g(wall_med)} s | {JF_WALL_S} s | {g(wall_vs_jf)}× |")
-    md.append(f"| peak RSS vs pre-Phase-5 rustkmer | {g(proc_rss_gib)} GiB | {PRE5_RSS_GIB} GiB | {g(rss_vs_pre5)}× |")
-    md.append(f"| wall vs pre-Phase-5 rustkmer | {g(wall_med)} s | {PRE5_WALL_S} s | {g(wall_vs_pre5)}× |")
-    md.append(f"\n- 4M-slice bucketed projection: {PROJ_BUCKETED_E2E_GIB} GiB → "
-              f"measured process RSS {g(proc_rss_gib)} GiB → "
-              f"**projection {'HOLDS' if report['reference_comparison']['projection_holds'] else 'DEVIATES'}**")
-    md.append(f"- RSS beats jellyfish reference (≤{JF_RSS_GIB} GiB): "
-              f"**{'YES' if report['reference_comparison']['rss_beats_jellyfish_reference'] else 'NO'}**")
-    md.append(f"\n> {report['cgroup_caveat']}\n")
-    md.append(f"> {report['fair_verdict_note']}\n")
-    (OUT_DIR / "report.md").write_text("\n".join(md))
-
-    M.log(f"CRR rk-only DONE: procRSS median={g(proc_rss_gib)} GiB "
-          f"(vs jf {JF_RSS_GIB}, ratio {g(rss_vs_jf)}×) | "
-          f"wall median={g(wall_med)}s (vs jf {JF_WALL_S}, ratio {g(wall_vs_jf)}×) | "
-          f"counting={g(counting['median'])} GiB | temp_spill={g(temp['median'])} GiB")
-    M.log(f"  projection {PROJ_BUCKETED_E2E_GIB} GiB "
-          f"{'HOLDS' if report['reference_comparison']['projection_holds'] else 'DEVIATES'}; "
-          f"RSS beats jf reference: "
-          f"{'YES' if report['reference_comparison']['rss_beats_jellyfish_reference'] else 'NO'}")
-    M.log(f"  reports: {OUT_DIR / 'report.json'} + report.md")
-    return 0
+    return emit_report(runs)
 
 
 if __name__ == "__main__":
