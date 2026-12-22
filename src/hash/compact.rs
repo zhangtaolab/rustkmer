@@ -989,3 +989,553 @@ impl CompactTable {
         n
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::hash_map::Entry;
+    use std::collections::{HashMap, HashSet};
+
+    /// Deterministic distinct-ish key generator masked to `2k` bits.
+    fn test_keys(k: usize, n: usize, seed: u64) -> Vec<u64> {
+        let mut rng = SplitMix64::new(seed);
+        let bits = 2 * k;
+        let mask = if bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        (0..n).map(|_| rng.next_u64() & mask).collect()
+    }
+
+    /// First-free-slot triangular insert into a simulated occupancy map
+    /// (slot -> (raw, j, key)). Mirrors the table's INSERT placement (occupied
+    /// slots are skipped regardless of key); no allocation of a real table, so
+    /// k=31/32 at lsize=30/32 is exercised math-only.
+    fn sim_insert(
+        occ: &mut HashMap<u64, (u64, usize, u64)>,
+        m: &HashMatrix,
+        mask: u64,
+        lsize: u32,
+        limit: usize,
+        key: u64,
+    ) -> Option<usize> {
+        let home = m.times(key);
+        let raw = key >> lsize;
+        for (j, &tj) in TRIANGULAR.iter().enumerate().take(limit + 1) {
+            let s = (home + tj) & mask;
+            if let Entry::Vacant(e) = occ.entry(s) {
+                e.insert((raw, j, key));
+                return Some(j);
+            }
+        }
+        None
+    }
+
+    /// Simulated lookup: probe + raw-compare + home-compare (the table's exact
+    /// verification logic), returning the found key or None.
+    fn sim_lookup(
+        occ: &HashMap<u64, (u64, usize, u64)>,
+        m: &HashMatrix,
+        mask: u64,
+        lsize: u32,
+        limit: usize,
+        key: u64,
+    ) -> Option<u64> {
+        let home = m.times(key);
+        let raw = key >> lsize;
+        for &tj in TRIANGULAR.iter().take(limit + 1) {
+            let s = (home + tj) & mask;
+            match occ.get(&s) {
+                None => return None, // empty slot ⇒ absence (no tombstones)
+                Some(&(raw2, j2, key2)) => {
+                    if raw2 != raw {
+                        continue;
+                    }
+                    let occ_home = s.wrapping_sub(TRIANGULAR[j2]) & mask;
+                    if occ_home != home {
+                        continue; // aliasing: same raw, different home
+                    }
+                    return Some(key2);
+                }
+            }
+        }
+        None
+    }
+
+    /// V3 — reconstruction is exact for EVERY occupied slot, including j>0, at
+    /// k ∈ {21,31,32} and lsize ∈ {10,13,30,32}. Math-only for k=31/32 (no 8/32
+    /// GiB allocation). A crafted same-home collision group guarantees j>0
+    /// entries deterministically; random keys add raw-mismatch/aliasing coverage.
+    /// This is the gate that fails against RESEARCH Design A1's vacuous j-search.
+    #[test]
+    fn reconstruct() {
+        let configs = [
+            (21usize, 10u32),
+            (21, 13),
+            (21, 30),
+            (21, 32),
+            (31, 30),
+            (31, 32),
+            (32, 32),
+        ];
+        for (k, lsize) in configs {
+            let seed = DEFAULT_HASH_SEED ^ (k as u64).wrapping_mul(0x10001) ^ lsize as u64;
+            let m = HashMatrix::new(k, lsize, seed).unwrap();
+            let inv = m.pseudo_inverse().unwrap();
+            let cap = 1u64 << lsize;
+            let mask = cap - 1;
+            let mut limit = MAX_REPROBE;
+            while limit >= 1 && TRIANGULAR[limit] >= cap {
+                limit -= 1;
+            }
+            let mut occ: HashMap<u64, (u64, usize, u64)> = HashMap::new();
+            let mut inserted: HashSet<u64> = HashSet::new();
+
+            // Crafted same-home group: for fixed home h, varying raw gives
+            // distinct keys all hashing to h (low = Inv·(h | raw<<lsize)). This
+            // forces triangular reprobing (j = 0,1,2,...) deterministically.
+            let g = if lsize == 10 { 40usize } else { 100 };
+            let h = 0x9e37u64 & mask;
+            for raw in 0..g as u64 {
+                let low = inv.times(h | (raw << lsize));
+                let key = (raw << lsize) | low;
+                // Directly validates the GF(2) inverse: M·key == h.
+                assert_eq!(
+                    m.times(key),
+                    h,
+                    "Inv relationship k={k} lsize={lsize} raw={raw}"
+                );
+                assert!(sim_insert(&mut occ, &m, mask, lsize, limit, key).is_some());
+                inserted.insert(key);
+            }
+
+            // Random keys (raw-mismatch advance + aliasing crossings).
+            let n = if lsize == 10 { 400usize } else { 1500 };
+            let mut placed = 0usize;
+            for key in test_keys(k, n, seed ^ 0xabc) {
+                if inserted.contains(&key) {
+                    continue;
+                }
+                if sim_insert(&mut occ, &m, mask, lsize, limit, key).is_some() {
+                    inserted.insert(key);
+                    placed += 1;
+                }
+            }
+            assert_eq!(placed, n, "all random keys must place k={k} lsize={lsize}");
+
+            // Every occupied slot reconstructs EXACTLY (no j-search).
+            let mut jpos = 0usize;
+            for (&s, &(raw, j, key)) in &occ {
+                let rec = reconstruct_key(&inv, mask, lsize, s, raw, j);
+                assert_eq!(
+                    rec, key,
+                    "reconstruct mismatch k={k} lsize={lsize} slot={s} j={j}"
+                );
+                if j > 0 {
+                    jpos += 1;
+                }
+            }
+            assert!(
+                jpos >= g - 1,
+                "j>0 reprobing must be exercised (got {jpos})"
+            );
+            assert_eq!(occ.len(), inserted.len());
+
+            // Lookup sim: every inserted key found exactly; absent keys None.
+            for &key in &inserted {
+                assert_eq!(
+                    sim_lookup(&occ, &m, mask, lsize, limit, key),
+                    Some(key),
+                    "lookup must find inserted key k={k} lsize={lsize}"
+                );
+            }
+            for key in test_keys(k, 300, seed ^ 0xdef) {
+                if inserted.contains(&key) {
+                    continue;
+                }
+                assert_eq!(
+                    sim_lookup(&occ, &m, mask, lsize, limit, key),
+                    None,
+                    "absent key must not false-hit k={k} lsize={lsize}"
+                );
+            }
+        }
+    }
+
+    /// V4 — overflow saturates and returns Err WITHOUT incrementing, with the
+    /// verbatim message, at both a small max_count and the u32::MAX default.
+    #[test]
+    fn overflow() {
+        // Small ceiling: 4th observation of a key errors, count stays 3.
+        let t = CompactTable::with_seed(21, 1024, 3, DEFAULT_HASH_SEED).unwrap();
+        let key = 0x0123_4567_89abu64 & ((1u64 << 42) - 1);
+        for i in 0..3 {
+            let out = t.increment_no_total(key).unwrap();
+            assert_eq!(
+                out,
+                if i == 0 {
+                    CountOutcome::Inserted
+                } else {
+                    CountOutcome::Incremented
+                }
+            );
+        }
+        let err = t.increment_no_total(key).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "K-mer count overflow reached maximum value 3"
+        );
+        assert_eq!(t.get_count(key), Some(3), "count stays saturated");
+        assert_eq!(t.len(), 1);
+
+        // Default ceiling u32::MAX: reach MAX-1 via add_count, then saturate.
+        let d = CompactTable::with_seed(21, 1024, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+        d.add_count(key, u32::MAX - 1).unwrap();
+        assert_eq!(d.get_count(key), Some(u32::MAX - 1));
+        assert_eq!(
+            d.increment_no_total(key).unwrap(),
+            CountOutcome::Incremented
+        );
+        assert_eq!(d.get_count(key), Some(u32::MAX));
+        let err = d.increment_no_total(key).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("K-mer count overflow reached maximum value {}", u32::MAX)
+        );
+        assert_eq!(
+            d.get_count(key),
+            Some(u32::MAX),
+            "stays at u32::MAX, no wrap"
+        );
+
+        // add_count overflow predicate (existing > u32::MAX - count) errors
+        // WITHOUT change, mirroring table.rs merge bump_entry.
+        let m = CompactTable::with_seed(21, 1024, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+        m.add_count(key, u32::MAX - 1).unwrap();
+        let err = m.add_count(key, 2).unwrap_err();
+        assert_eq!(err.to_string(), "Count overflow during merge");
+        assert_eq!(
+            m.get_count(key),
+            Some(u32::MAX - 1),
+            "unchanged on merge overflow"
+        );
+        // Adding exactly the remaining headroom succeeds.
+        assert_eq!(m.add_count(key, 1).unwrap(), AddOutcome::Added);
+        assert_eq!(m.get_count(key), Some(u32::MAX));
+        // Any further add errors.
+        assert!(m.add_count(key, 1).is_err());
+        assert_eq!(m.get_count(key), Some(u32::MAX));
+    }
+
+    /// V5 — the all-A k-mer (key 0, raw 0) occupies a NON-zero word (count>=1),
+    /// inserts/looks up/iterates, and never collides with the empty marker;
+    /// word==0 reads as absent.
+    #[test]
+    fn empty_marker() {
+        let t = CompactTable::with_seed(21, 1024, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+        assert_eq!(t.get_count(0), None, "empty table: key 0 absent");
+        assert!(t.is_empty());
+        let mut seen = Vec::new();
+        t.for_each_sorted(&None, |k, c| {
+            seen.push((k, c));
+            Ok(())
+        })
+        .unwrap();
+        assert!(seen.is_empty(), "empty table iterates nothing");
+
+        assert_eq!(t.increment_no_total(0).unwrap(), CountOutcome::Inserted);
+        assert_eq!(
+            t.get_count(0),
+            Some(1),
+            "key 0 (raw 0) occupies non-zero word"
+        );
+        assert_eq!(t.increment_no_total(0).unwrap(), CountOutcome::Incremented);
+        assert_eq!(t.get_count(0), Some(2));
+
+        // A normal key coexists; both iterate.
+        let other = 0x0abc_def0_1234u64 & ((1u64 << 42) - 1);
+        t.increment_no_total(other).unwrap();
+        let mut pairs = Vec::new();
+        t.for_each_sorted(&None, |k, c| {
+            pairs.push((k, c));
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            pairs.contains(&(0u128, 2u32)),
+            "key 0 iterates with count 2"
+        );
+        assert!(pairs.contains(&(other as u128, 1u32)));
+        assert_eq!(t.len(), 2);
+
+        // An uninserted key reads None (word==0 absence proof).
+        let absent = 0x1555_5555_5555u64 & ((1u64 << 42) - 1);
+        assert_eq!(t.get_count(absent), None);
+
+        // clear() resets words+sidecar+occupied; key 0 absent again.
+        t.clear();
+        assert_eq!(t.get_count(0), None);
+        assert_eq!(t.get_count(other), None);
+        assert!(t.is_empty());
+        assert_eq!(t.len(), 0);
+    }
+
+    /// Distinct keys sharing the SAME high raw bits keep distinct counts
+    /// (home-compare disambiguates); absent same-raw keys never false-hit.
+    #[test]
+    fn aliasing_same_raw() {
+        let k = 21;
+        let lsize = 10u32;
+        let t = CompactTable::with_seed(k, 1024, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+        let raw1 = 0x1234_5678u64;
+        let raw2 = 0x0abc_def0u64;
+        let mut keys = Vec::new();
+        for low in 0..600u64 {
+            keys.push((raw1 << lsize) | low);
+        }
+        for low in 0..100u64 {
+            keys.push((raw2 << lsize) | low);
+        }
+        for &key in &keys {
+            assert_eq!(t.increment_no_total(key).unwrap(), CountOutcome::Inserted);
+        }
+        assert_eq!(t.len(), keys.len() as u64, "no same-raw merges");
+        for &key in &keys {
+            assert_eq!(t.get_count(key), Some(1), "distinct count preserved");
+        }
+        for low in 600..1024u64 {
+            assert_eq!(
+                t.get_count((raw1 << lsize) | low),
+                None,
+                "absent same-raw no false-hit"
+            );
+        }
+        // Increment one aliasing key; others unaffected.
+        t.increment_no_total(keys[0]).unwrap();
+        assert_eq!(t.get_count(keys[0]), Some(2));
+        assert_eq!(t.get_count(keys[1]), Some(1));
+        assert_eq!(t.len(), keys.len() as u64);
+    }
+
+    /// Capacity floor (raw_bits = 2k - lsize <= 32) and triangular-limit clamp.
+    /// Floor checks for k=31/32 are math-only (validate_capacity), never an
+    /// 8/32 GiB allocation.
+    #[test]
+    fn capacity_floor_and_clamp() {
+        // Below floor ⇒ typed error (facade routes to DashMap, Plan 02).
+        assert!(matches!(
+            CompactTable::validate_capacity(31, 1 << 13),
+            Err(CompactError::BelowCapacityFloor { min_lsize: 30, .. })
+        ));
+        assert!(CompactTable::new(31, 1 << 13, u32::MAX).is_err());
+        assert!(matches!(
+            CompactTable::validate_capacity(32, 1 << 31),
+            Err(CompactError::BelowCapacityFloor { min_lsize: 32, .. })
+        ));
+        // At/above floor ⇒ Ok (math only for the big ones — NO allocation).
+        assert_eq!(CompactTable::validate_capacity(31, 1 << 30).unwrap(), 30);
+        assert_eq!(CompactTable::validate_capacity(31, 1 << 32).unwrap(), 32);
+        assert_eq!(CompactTable::validate_capacity(32, 1 << 32).unwrap(), 32);
+        assert_eq!(CompactTable::validate_capacity(21, 1024).unwrap(), 10);
+        // k=21 actually constructs at the floor.
+        assert!(CompactTable::with_seed(21, 1024, u32::MAX, DEFAULT_HASH_SEED).is_ok());
+
+        // Invalid k / capacity.
+        assert!(matches!(
+            CompactTable::validate_capacity(0, 1024),
+            Err(CompactError::InvalidKmerSize { .. })
+        ));
+        assert!(matches!(
+            CompactTable::validate_capacity(33, 1024),
+            Err(CompactError::InvalidKmerSize { .. })
+        ));
+        assert!(matches!(
+            CompactTable::validate_capacity(21, 1000),
+            Err(CompactError::InvalidCapacity { .. })
+        ));
+        assert!(matches!(
+            CompactTable::validate_capacity(21, 512),
+            Err(CompactError::InvalidCapacity { .. })
+        ));
+
+        // Clamp: limit is the largest j with T_j < capacity (offsets distinct mod cap).
+        for (cap, expect) in [(1024usize, 44usize), (2048, 63), (4096, 90), (8192, 126)] {
+            let t = CompactTable::with_seed(21, cap, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+            assert_eq!(t.reprobe_limit(), expect, "clamp at capacity {cap}");
+            for &tj in TRIANGULAR.iter().take(t.reprobe_limit() + 1) {
+                assert!(tj < cap as u64, "offset must stay < capacity");
+            }
+            assert!(t.reprobe_limit() < u8::MAX as usize, "sidecar j+1 fits u8");
+        }
+    }
+
+    /// Concurrent contention: N threads hammer ONE hot key M times ⇒ count is
+    /// EXACTLY N*M (same-slot CAS retry, no lost updates); concurrent distinct
+    /// inserts ⇒ unique == distinct (winner-only accounting).
+    #[test]
+    fn hot_key_contention() {
+        let threads = 8usize;
+        let per = 10_000u32;
+        let t = CompactTable::with_seed(21, 16384, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+        let t = &t;
+        let hot = 0x0123_4567_89abu64 & ((1u64 << 42) - 1);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    for _ in 0..per {
+                        t.increment_no_total(hot).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            t.get_count(hot),
+            Some(threads as u32 * per),
+            "hot key count exact under contention"
+        );
+        assert_eq!(t.len(), 1, "one distinct key");
+
+        // Concurrent DISTINCT inserts: each thread owns a disjoint key range.
+        let d = CompactTable::with_seed(21, 16384, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+        let d = &d;
+        let per_thread = 1000u64;
+        std::thread::scope(|scope| {
+            for tid in 0..threads as u64 {
+                scope.spawn(move || {
+                    for i in 0..per_thread {
+                        let key = (tid * per_thread + i) & ((1u64 << 42) - 1);
+                        assert_eq!(d.increment_no_total(key).unwrap(), CountOutcome::Inserted);
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            d.len(),
+            threads as u64 * per_thread,
+            "unique == distinct (winner-only)"
+        );
+        for tid in 0..threads as u64 {
+            for i in 0..per_thread {
+                let key = (tid * per_thread + i) & ((1u64 << 42) - 1);
+                assert_eq!(d.get_count(key), Some(1));
+            }
+        }
+    }
+
+    /// Sidecar publication: a reader never observes an occupied word with a
+    /// stale/wrong reprobe index. Concurrent writers + readers exercise the
+    /// jw==0 bounded-retry window; after join, every reconstructed key
+    /// round-trips through get_count with the exact count.
+    #[test]
+    fn sidecar_publication() {
+        let t = CompactTable::with_seed(21, 8192, u32::MAX, DEFAULT_HASH_SEED).unwrap();
+        let t = &t;
+        let writers = 4usize;
+        let per = 500u64;
+        // Known keys each writer inserts (disjoint), hammered repeatedly so
+        // readers observe counts mid-publication.
+        let keyset: Vec<u64> = (0..(writers as u64 * per))
+            .map(|i| (0x0100_0000_0000u64 + i * 7) & ((1u64 << 42) - 1))
+            .collect();
+        std::thread::scope(|scope| {
+            for w in 0..writers {
+                let ks = &keyset;
+                scope.spawn(move || {
+                    for i in 0..per {
+                        let key = ks[w * per as usize + i as usize];
+                        for _ in 0..5 {
+                            t.increment_no_total(key).unwrap();
+                        }
+                    }
+                });
+            }
+            // Readers: get_count on known keys must never panic and must return
+            // a count in 1..=5 once present (monotone, no wrong-key aliasing).
+            for _ in 0..2 {
+                let ks = &keyset;
+                scope.spawn(move || {
+                    for &key in ks {
+                        if let Some(c) = t.get_count(key) {
+                            assert!((1..=5).contains(&c), "reader sees valid monotone count");
+                        }
+                    }
+                });
+            }
+        });
+        // Quiescent: every key has exactly 5, and reconstruction round-trips.
+        for &key in &keyset {
+            assert_eq!(t.get_count(key), Some(5), "final count exact");
+        }
+        assert_eq!(t.len(), keyset.len() as u64);
+        let mut pairs = Vec::new();
+        t.for_each_unsorted(&None, |k, c| {
+            pairs.push((k, c));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pairs.len(), keyset.len());
+        for (k, c) in pairs {
+            assert_eq!(c, 5);
+            assert_eq!(
+                t.get_count(k as u64),
+                Some(c),
+                "reconstructed key round-trips"
+            );
+        }
+    }
+
+    /// Exercise the env-seed override once (decision 7): hex + decimal parse,
+    /// invalid-value fallback to the fixed default. Other unit tests use
+    /// `with_seed` (no env read), so this is the only env-touching test.
+    #[test]
+    fn env_seed_override() {
+        let cols = |seed: u64| {
+            CompactTable::with_seed(21, 1024, u32::MAX, seed)
+                .unwrap()
+                .matrix()
+                .columns()
+                .to_vec()
+        };
+        // Hex override.
+        std::env::set_var(HASH_SEED_ENV, "0x1234");
+        assert_eq!(
+            CompactTable::new(21, 1024, u32::MAX)
+                .unwrap()
+                .matrix()
+                .columns(),
+            cols(0x1234).as_slice(),
+            "hex env override selects the explicit seed matrix"
+        );
+        // Decimal override (4660 == 0x1234).
+        std::env::set_var(HASH_SEED_ENV, "4660");
+        assert_eq!(
+            CompactTable::new(21, 1024, u32::MAX)
+                .unwrap()
+                .matrix()
+                .columns(),
+            cols(0x1234).as_slice(),
+            "decimal env override parses"
+        );
+        // Invalid value falls back to the fixed default (never panics).
+        std::env::set_var(HASH_SEED_ENV, "not-a-number");
+        assert_eq!(
+            CompactTable::new(21, 1024, u32::MAX)
+                .unwrap()
+                .matrix()
+                .columns(),
+            cols(DEFAULT_HASH_SEED).as_slice(),
+            "invalid env value falls back to default"
+        );
+        // Unset ⇒ default.
+        std::env::remove_var(HASH_SEED_ENV);
+        assert_eq!(
+            CompactTable::new(21, 1024, u32::MAX)
+                .unwrap()
+                .matrix()
+                .columns(),
+            cols(DEFAULT_HASH_SEED).as_slice(),
+            "unset env uses default seed"
+        );
+    }
+}
