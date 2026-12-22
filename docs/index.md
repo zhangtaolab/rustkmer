@@ -80,6 +80,8 @@ rustkmer fuzzy-query -d genome_k21.rkdb -q "AATN" -m 1
 - **[PyO3 Quick Reference](guides/pyo3-binding-readme.md)** - Quick start for Python users
 - **[Prefix Query Guide](guides/prefix-query-guide.md)** - Efficient prefix-based querying
 - **[Hybrid Search Guide](guides/hybrid-search-guide.md)** - Advanced search patterns
+- **[Genome Profile Guide](guides/genomescope.md)** - Polyploid histogram fitting, candidate selection, uncertainty, and reports
+- **[Smudgeplot Guide](guides/smudgeplot.md)** - RKDB/SMU workflows, pair semantics, lambda inference, and biological caveats
 
 ### 🔍 API Reference
 - **[API Overview](api-reference/overview.md)** - Complete API documentation
@@ -99,6 +101,7 @@ rustkmer fuzzy-query -d genome_k21.rkdb -q "AATN" -m 1
 - **[Prefix Query Report](implementation/prefix-query-report.md)** - Implementation details
 - **[Bug Fixes](implementation/bug-fixes.md)** - Known issues and fixes
 - **[Hybrid Search Fixes](implementation/hybrid-search-fixes.md)** - Search improvements
+- **[GenomeScope/Smudgeplot 中文交付报告](implementation/genomescope-smudgeplot-rust-integration.zh-CN.md)** - 纯 Rust 集成、独立 oracle、真实数据及 CLI 验收证据
 
 ### 🚨 Troubleshooting
 - **[CLI Status](troubleshooting/cli-status.md)** - Current command availability
@@ -114,6 +117,7 @@ rustkmer fuzzy-query -d genome_k21.rkdb -q "AATN" -m 1
 - **[Fuzzy Search](examples/fuzzy-search.md)** - Wildcard examples
 - **[Batch Processing](examples/batch-processing.md)** - Large-scale processing
 - **[Advanced Examples](examples/advanced.md)** - Complex use cases
+- **[Genome Profiling](examples/genome-profiling.md)** - Complete count/RKDB/profile/smudgeplot workflows and real fixtures
 
 ### 🎓 Tutorials
 - **[Basic Workflow](tutorials/basic-workflow.md)** - Step-by-step tutorial

@@ -86,6 +86,8 @@ nav:
       - Quick Start: user-guide/quickstart.md
       - Concepts: user-guide/concepts.md
       - Examples: user-guide/examples.md
+      - Genome Profile: guides/genomescope.md
+      - Smudgeplot: guides/smudgeplot.md
       - Tutorials:
           - Basic Workflow: user-guide/tutorials/basic-workflow.md
           - Large Datasets: user-guide/tutorials/large-datasets.md
@@ -106,6 +108,7 @@ nav:
       - Statistics: examples/statistics.md
       - Data Export: examples/data-export.md
       - Advanced Features: examples/advanced.md
+      - Genome Profiling: examples/genome-profiling.md
   - Developer Guide:
       - Contributing: dev-guide/contributing.md
       - Architecture: dev-guide/architecture.md

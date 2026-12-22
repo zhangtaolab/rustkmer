@@ -139,6 +139,7 @@ python/rustkmer/*.so
 python/rustkmer/*.cpython-*.so
 #
 .claude/
+.opencode/
 .serena/
 .spekrit/
 .specify/
@@ -231,3 +232,6 @@ external_sort_*
 # Debug files
 *.tmp
 merged_test*.rkd
+
+# Local raw-data acceptance runs (FASTQ, RKDB, reports; never commit)
+/data/SRR3265401/

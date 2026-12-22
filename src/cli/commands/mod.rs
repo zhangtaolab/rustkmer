@@ -5,8 +5,13 @@
 pub mod args;
 pub mod count;
 pub mod dump;
+pub mod fastq_stats;
 pub mod fuzzy;
+pub mod histogram;
+pub mod lineage_audit;
 pub mod merge;
 pub mod prefix;
+pub mod profile;
 pub mod query;
+pub mod smudgeplot;
 pub mod stats;

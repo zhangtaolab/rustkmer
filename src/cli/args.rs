@@ -2,7 +2,7 @@
 //!
 //! Provides command-line argument parsing using clap.
 
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Args as ClapArgs, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = "rustkmer")]
@@ -13,8 +13,210 @@ pub struct Args {
     pub command: Commands,
 }
 
+fn parse_profile_kmer_length(value: &str) -> Result<u32, String> {
+    let parsed = value
+        .parse::<u32>()
+        .map_err(|_| "k-mer length must be an integer in 1..=64".to_owned())?;
+    if (1..=64).contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err("k-mer length must be in 1..=64".to_owned())
+    }
+}
+
+fn parse_profile_ploidy(value: &str) -> Result<usize, String> {
+    let parsed = value
+        .parse::<usize>()
+        .map_err(|_| "ploidy must be an integer in 1..=6".to_owned())?;
+    if (1..=6).contains(&parsed) {
+        Ok(parsed)
+    } else {
+        Err("ploidy must be in 1..=6".to_owned())
+    }
+}
+
+#[derive(ClapArgs, Debug, Clone)]
+pub struct HistogramArgs {
+    /// Existing RKDB database
+    #[arg(long)]
+    pub database: std::path::PathBuf,
+
+    /// New two-column histogram file (existing paths are never overwritten)
+    #[arg(short = 'o', long)]
+    pub output: std::path::PathBuf,
+}
+
+#[derive(ClapArgs, Debug, Clone)]
+pub struct FastqStatsArgs {
+    /// FASTQ files to audit, in reporting order (compression detected by extension)
+    #[arg(short = 'i', long, num_args = 1.., required = true)]
+    pub input: Vec<std::path::PathBuf>,
+
+    /// K-mer length used to count total and valid windows
+    #[arg(short = 'k', long, value_parser = parse_profile_kmer_length)]
+    pub kmer_length: u32,
+
+    /// New JSON report file (existing paths are never overwritten)
+    #[arg(short = 'o', long)]
+    pub output: std::path::PathBuf,
+}
+
+#[derive(ClapArgs, Debug, Clone)]
+pub struct LineageAuditArgs {
+    /// Existing FASTQ audit JSON produced by fastq-stats
+    #[arg(long)]
+    pub fastq_stats: std::path::PathBuf,
+
+    /// Existing RKDB database
+    #[arg(long)]
+    pub database: std::path::PathBuf,
+
+    /// Existing two-column k-mer histogram
+    #[arg(long)]
+    pub histogram: std::path::PathBuf,
+
+    /// New JSON report file (existing paths are never overwritten)
+    #[arg(short = 'o', long)]
+    pub output: std::path::PathBuf,
+
+    /// Optional independent check of the FASTQ read count
+    #[arg(long)]
+    pub expected_reads: Option<u64>,
+
+    /// Optional independent check of the FASTQ base count
+    #[arg(long)]
+    pub expected_bases: Option<u64>,
+}
+
+#[derive(ClapArgs, Debug, Clone)]
+pub struct ProfileArgs {
+    /// Two-column k-mer histogram: coverage and distinct-k-mer frequency
+    #[arg(short = 'i', long)]
+    pub input: std::path::PathBuf,
+
+    /// New output directory (existing paths are never overwritten)
+    #[arg(short = 'o', long)]
+    pub output_dir: std::path::PathBuf,
+
+    /// K-mer length used for the histogram
+    #[arg(short = 'k', long, value_parser = parse_profile_kmer_length)]
+    pub kmer_length: u32,
+
+    /// Ploidy supported by the mixture model
+    #[arg(short = 'p', long, value_parser = parse_profile_ploidy)]
+    pub ploidy: usize,
+
+    /// Topology: 0 = full model, >0 = explicit topology, -1 = all explicit topologies
+    #[arg(short = 't', long, default_value_t = 0, allow_hyphen_values = true)]
+    pub topology: i32,
+
+    /// Initial single-copy k-mer coverage (positive finite value)
+    #[arg(long)]
+    pub lambda: Option<f64>,
+
+    /// Initial negative-binomial overdispersion/bias (positive finite value)
+    #[arg(long)]
+    pub bias: Option<f64>,
+
+    /// Initial repetitiveness in [0,1]
+    #[arg(long)]
+    pub repetitiveness: Option<f64>,
+
+    /// Exponent for fitting x^exp * frequency
+    #[arg(long, default_value_t = 1.0)]
+    pub transform_exp: f64,
+
+    /// Exclude higher-coverage rows from fitting (the diagnostic table retains all rows)
+    #[arg(long)]
+    pub max_kmercov: Option<u64>,
+
+    /// Number of low-coverage trimming/refitting rounds
+    #[arg(long, default_value_t = 4)]
+    pub rounds: usize,
+
+    /// Rows by which to shift the fitting start in each round
+    #[arg(long, default_value_t = 5)]
+    pub start_shift: usize,
+}
+
+#[derive(ClapArgs, Debug, Clone)]
+#[command(group(
+    ArgGroup::new("smudge-input")
+        .required(true)
+        .multiple(false)
+        .args(["database", "smu"])
+))]
+pub struct SmudgeplotArgs {
+    /// Existing RKDB database used to extract Hamming-1 k-mer pairs
+    #[arg(long)]
+    pub database: Option<std::path::PathBuf>,
+
+    /// Existing headerless three-column SMU table (covB covA freq)
+    #[arg(long)]
+    pub smu: Option<std::path::PathBuf>,
+
+    /// New output directory (existing paths are never overwritten)
+    #[arg(short = 'o', long)]
+    pub output_dir: std::path::PathBuf,
+
+    /// Minimum canonical k-mer count L; required with --database
+    #[arg(short = 'L', long = "lower-count", requires = "database")]
+    pub lower_count: Option<u64>,
+
+    /// Maximum allowed sum of the two k-mer counts during pair extraction
+    #[arg(long, default_value_t = 1000)]
+    pub max_pair_coverage: u64,
+
+    /// Count each physical canonical pair once instead of each oriented pair
+    #[arg(long, requires = "database")]
+    pub canonical_pairs: bool,
+
+    /// Omit minor coverage 500 for legacy output compatibility (opt-in)
+    #[arg(long, requires = "database")]
+    pub legacy_exclude_minor_500: bool,
+
+    /// Fixed monoploid coverage; skips the automatic grid and centrality outputs
+    #[arg(long)]
+    pub lambda: Option<f64>,
+
+    /// Minimum coverage for the automatic coarse lambda grid
+    #[arg(long, default_value_t = 6.0)]
+    pub min_coverage: f64,
+
+    /// Maximum coverage for the automatic coarse lambda grid
+    #[arg(long, default_value_t = 100.0)]
+    pub max_coverage: f64,
+
+    /// Manhattan radius used by deterministic local aggregation
+    #[arg(long, default_value_t = 2)]
+    pub distance: u32,
+
+    /// Minimum cell frequency eligible for a local peak
+    #[arg(long, default_value_t = 1000)]
+    pub noise_filter: u64,
+
+    /// Disable masking of the lowest-minor-coverage error band
+    #[arg(long)]
+    pub no_mask_errors: bool,
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Convert an RKDB database to a full two-column k-mer histogram
+    Histogram(HistogramArgs),
+
+    /// Audit FASTQ reads and count total and valid k-mer windows
+    FastqStats(FastqStatsArgs),
+
+    /// Validate FASTQ, RKDB and histogram lineage consistency
+    LineageAudit(LineageAuditArgs),
+
+    /// Fit a polyploid k-mer histogram and generate reports and SVG plots
+    Profile(ProfileArgs),
+
+    /// Analyze k-mer coverage pairs from RKDB or a three-column SMU table
+    Smudgeplot(SmudgeplotArgs),
+
     /// Count k-mers in sequence files
     Count {
         /// K-mer size (1-64)
