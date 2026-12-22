@@ -373,12 +373,17 @@ fn process_one_record(
     counter: &Arc<KmerCounter>,
     k: usize,
     canonical: bool,
-) -> ProcessingResult<u64> {
+) -> ProcessingResult<(u64, u64)> {
+    // Returns (counted, skipped): `counted` = successful k-mer increments (the
+    // producer flushes these to the global total once per chunk via
+    // add_total_kmers, avoiding a per-k-mer global atomic); `skipped` = windows
+    // with invalid characters (warning aggregation, WR-02).
     // Skip sequences shorter than k
     if seq.len() < k {
-        return Ok(0);
+        return Ok((0, 0));
     }
 
+    let mut counted: u64 = 0;
     let mut skipped: u64 = 0;
 
     // Extract and count k-mers
@@ -396,9 +401,13 @@ fn process_one_record(
                     encoded_kmer
                 };
 
-                counter.increment(final_kmer).map_err(|e| {
+                // increment_no_total keeps the per-key atomic overflow invariant
+                // (PCOUNT-04); the global total is flushed per chunk by the
+                // producer (add_total_kmers), not per k-mer.
+                counter.increment_no_total(final_kmer).map_err(|e| {
                     KmerError::ProcessingError(format!("Failed to increment k-mer count: {}", e))
                 })?;
+                counted += 1;
             }
             Err(_) => {
                 // Skip k-mers with invalid characters (N, etc.)
@@ -407,7 +416,7 @@ fn process_one_record(
         }
     }
 
-    Ok(skipped)
+    Ok((counted, skipped))
 }
 
 /// Process a FASTA file and count k-mers.
@@ -486,15 +495,20 @@ fn process_fasta_file(
             // race entirely; one `eprintln!` fires per chunk from this
             // single-threaded producer after the `par_iter` completes).
             let chunk_ref = &chunk;
-            let chunk_skips: u64 = chunk_ref
+            let (chunk_counted, chunk_skips): (u64, u64) = chunk_ref
                 .par_iter()
                 .try_fold(
-                    || 0u64,
+                    || (0u64, 0u64),
                     |acc, record| {
-                        process_one_record(record.seq(), counter, k, canonical).map(|s| acc + s)
+                        process_one_record(record.seq(), counter, k, canonical)
+                            .map(|(c, s)| (acc.0 + c, acc.1 + s))
                     },
                 )
-                .try_reduce(|| 0u64, |a, b| Ok(a + b))?;
+                .try_reduce(|| (0u64, 0u64), |a, b| Ok((a.0 + b.0, a.1 + b.1)))?;
+            // Flush the chunk's successful-increment count to the global total
+            // in ONE atomic (replaces one fetch_add per k-mer — the dominant
+            // counting contention at human scale).
+            counter.add_total_kmers(chunk_counted);
             if show_warnings && chunk_skips > 0 {
                 eprintln!(
                     "Warning: Skipped {} k-mer{} with invalid characters in chunk",
@@ -508,15 +522,17 @@ fn process_fasta_file(
 
     // Drain the remainder (last partial chunk).
     if !chunk.is_empty() {
-        let chunk_skips: u64 = chunk
+        let (chunk_counted, chunk_skips): (u64, u64) = chunk
             .par_iter()
             .try_fold(
-                || 0u64,
+                || (0u64, 0u64),
                 |acc, record| {
-                    process_one_record(record.seq(), counter, k, canonical).map(|s| acc + s)
+                    process_one_record(record.seq(), counter, k, canonical)
+                        .map(|(c, s)| (acc.0 + c, acc.1 + s))
                 },
             )
-            .try_reduce(|| 0u64, |a, b| Ok(a + b))?;
+            .try_reduce(|| (0u64, 0u64), |a, b| Ok((a.0 + b.0, a.1 + b.1)))?;
+        counter.add_total_kmers(chunk_counted);
         if show_warnings && chunk_skips > 0 {
             eprintln!(
                 "Warning: Skipped {} k-mer{} with invalid characters in chunk",
@@ -589,15 +605,20 @@ fn process_fastq_file(
             // emit ONE warning from this single-threaded producer after the
             // `par_iter` completes (see process_fasta_file for full rationale).
             let chunk_ref = &chunk;
-            let chunk_skips: u64 = chunk_ref
+            let (chunk_counted, chunk_skips): (u64, u64) = chunk_ref
                 .par_iter()
                 .try_fold(
-                    || 0u64,
+                    || (0u64, 0u64),
                     |acc, record| {
-                        process_one_record(record.seq(), counter, k, canonical).map(|s| acc + s)
+                        process_one_record(record.seq(), counter, k, canonical)
+                            .map(|(c, s)| (acc.0 + c, acc.1 + s))
                     },
                 )
-                .try_reduce(|| 0u64, |a, b| Ok(a + b))?;
+                .try_reduce(|| (0u64, 0u64), |a, b| Ok((a.0 + b.0, a.1 + b.1)))?;
+            // Flush the chunk's successful-increment count to the global total
+            // in ONE atomic (replaces one fetch_add per k-mer — the dominant
+            // counting contention at human scale).
+            counter.add_total_kmers(chunk_counted);
             if show_warnings && chunk_skips > 0 {
                 eprintln!(
                     "Warning: Skipped {} k-mer{} with invalid characters in chunk",
@@ -611,15 +632,17 @@ fn process_fastq_file(
 
     // Drain the remainder (last partial chunk).
     if !chunk.is_empty() {
-        let chunk_skips: u64 = chunk
+        let (chunk_counted, chunk_skips): (u64, u64) = chunk
             .par_iter()
             .try_fold(
-                || 0u64,
+                || (0u64, 0u64),
                 |acc, record| {
-                    process_one_record(record.seq(), counter, k, canonical).map(|s| acc + s)
+                    process_one_record(record.seq(), counter, k, canonical)
+                        .map(|(c, s)| (acc.0 + c, acc.1 + s))
                 },
             )
-            .try_reduce(|| 0u64, |a, b| Ok(a + b))?;
+            .try_reduce(|| (0u64, 0u64), |a, b| Ok((a.0 + b.0, a.1 + b.1)))?;
+        counter.add_total_kmers(chunk_counted);
         if show_warnings && chunk_skips > 0 {
             eprintln!(
                 "Warning: Skipped {} k-mer{} with invalid characters in chunk",
@@ -797,7 +820,7 @@ fn decode_kmer(kmer: u128, k: usize) -> String {
 /// * `args_threads` - value of the `--threads` CLI flag (`None` if unset).
 /// * `rustkmer_threads` - parsed value of `RUSTKMER_THREADS`, if present and `>= 1`.
 /// * `rayon_num_threads` - parsed value of `RAYON_NUM_THREADS`, if present and `>= 1`.
-/// * `num_cpus` - the all-cores fallback (`num_cpus::get()` / `rayon::current_num_threads()`).
+/// * `num_cpus` - the all-cores fallback (`std::thread::available_parallelism()`).
 ///
 /// # Returns
 /// The resolved thread count (`>= 1`).
@@ -831,10 +854,16 @@ pub fn resolve_thread_count_from(
 /// (the `filter` inside the pure resolver drops `< 1`) and fall through to
 /// the next tier rather than panicking — this is the T-02-01 mitigation.
 ///
-/// NOTE: `num_cpus` is a transitive dep via rayon (RESEARCH Assumption A1).
-/// We use `rayon::current_num_threads()` for the fallback because it is
-/// always reachable without a direct `num_cpus` dep and stays consistent
-/// with whatever pool rayon actually built.
+/// NOTE: the all-cores fallback uses `std::thread::available_parallelism()`,
+/// NOT `rayon::current_num_threads()`. The latter lazily INITIALIZES the global
+/// rayon pool to its default size; because Rust evaluates this argument eagerly
+/// (even when `--threads` is supplied), calling it here would build the pool
+/// BEFORE `build_global` runs, so `build_global` returns Err (pool already
+/// initialized) — discarded by `let _ =` upstream — and `--threads` /
+/// `RUSTKMER_THREADS` become silent no-ops (only `RAYON_NUM_THREADS`, read at
+/// lazy init, would take effect). `available_parallelism()` does not touch
+/// rayon, leaving `build_global` as the first pool initialization so the
+/// requested thread count is honored. It also respects cgroup/affinity limits.
 fn resolve_thread_count(args_threads: Option<usize>) -> usize {
     resolve_thread_count_from(
         args_threads,
@@ -844,7 +873,9 @@ fn resolve_thread_count(args_threads: Option<usize>) -> usize {
         std::env::var("RAYON_NUM_THREADS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok()),
-        rayon::current_num_threads(),
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1),
     )
 }
 

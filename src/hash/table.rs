@@ -231,7 +231,13 @@ impl KmerCounter {
         value as u64
     }
 
-    /// Increment the count for a k-mer
+    /// Increment the count for a k-mer, accounting it in the global total.
+    ///
+    /// Convenience wrapper over [`increment_no_total`] that bumps `total_kmers`
+    /// by one on success. Used by callers that increment one k-mer at a time
+    /// (PyO3 bindings, merge, tests). The CLI counting hot path instead calls
+    /// `increment_no_total` per k-mer and flushes the total once per chunk via
+    /// [`add_total_kmers`] to avoid per-k-mer global-atomic contention.
     ///
     /// # Arguments
     /// * `kmer_encoded` - Packed k-mer representation (u128 for k≤64)
@@ -239,6 +245,38 @@ impl KmerCounter {
     /// # Returns
     /// Result indicating success or error
     pub fn increment(&self, kmer_encoded: u128) -> ProcessingResult<()> {
+        self.increment_no_total(kmer_encoded)?;
+        // WR-03: only successful increments count toward the total — the `?`
+        // propagates a per-k-mer overflow Err before this bump.
+        self.total_kmers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Add `n` to the global total of successfully-counted k-mers in ONE atomic
+    /// operation. The counting pipeline accumulates per-chunk success counts and
+    /// flushes them here, replacing one `fetch_add` per k-mer (a shared cache
+    /// line ping-ponging across all workers) with one per chunk.
+    pub fn add_total_kmers(&self, n: u64) {
+        self.total_kmers
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Increment the count for a k-mer WITHOUT touching the global total.
+    ///
+    /// Identical per-key atomic overflow semantics to [`increment`] (PCOUNT-04):
+    /// the `entry().and_modify(..).or_insert_with(..)` chain holds the shard lock
+    /// for the entry's whole lifetime, so the overflow check + increment is
+    /// atomic per-key on both storage widths (threat T-03-23). The caller is
+    /// responsible for accounting successful increments in the total (see
+    /// [`add_total_kmers`]).
+    ///
+    /// # Arguments
+    /// * `kmer_encoded` - Packed k-mer representation (u128 for k≤64)
+    ///
+    /// # Returns
+    /// Result indicating success or error
+    pub fn increment_no_total(&self, kmer_encoded: u128) -> ProcessingResult<()> {
         // CRITICAL (RESEARCH Pattern 1 / Pitfalls 1, 2, 6):
         // See the `bump_entry!` doc comment — the `entry().and_modify(..)
         // .or_insert_with(..)` chain holds the shard lock for the entry's whole
@@ -300,14 +338,10 @@ impl KmerCounter {
             )));
         }
 
-        // Only count successful increments. The previous code bumped
-        // `total_kmers` BEFORE the entry chain, so a per-k-mer overflow
-        // (returning `Err`) still inflated the total — a numeric-correctness
-        // discrepancy flagged by WR-03. Moving the `fetch_add` below the
-        // overflow check ensures `total_kmers()` reflects the number of
-        // k-mers successfully counted.
-        self.total_kmers
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Total accounting is the caller's responsibility (`increment` bumps by
+        // one; the CLI hot path flushes per chunk via `add_total_kmers`). WR-03:
+        // a per-k-mer overflow returns Err above BEFORE any total is counted, so
+        // `total_kmers()` reflects only successfully-counted k-mers.
         Ok(())
     }
 
@@ -424,12 +458,8 @@ impl KmerCounter {
             }
         };
         match &self.table {
-            CounterTable::Dense(map) => {
-                map.iter().filter(|r| passes(*r.value())).count() as u64
-            }
-            CounterTable::Wide(map) => {
-                map.iter().filter(|r| passes(*r.value())).count() as u64
-            }
+            CounterTable::Dense(map) => map.iter().filter(|r| passes(*r.value())).count() as u64,
+            CounterTable::Wide(map) => map.iter().filter(|r| passes(*r.value())).count() as u64,
         }
     }
 
@@ -936,6 +966,44 @@ mod tests {
         assert_eq!(counter.get_count(0x87654321), Some(1));
         assert_eq!(counter.total_kmers(), 3);
         assert_eq!(counter.unique_kmers(), 2);
+    }
+
+    #[test]
+    fn test_increment_no_total_batched_matches_increment() {
+        // The CLI counting hot path uses increment_no_total per k-mer and flushes
+        // the global total once per chunk via add_total_kmers (avoiding a
+        // per-k-mer shared-cache-line atomic). The batched path must produce the
+        // SAME total/unique/per-key counts as the per-k-mer increment() path.
+        let batched = KmerCounter::new(31, false, 1000, 1).unwrap();
+        let per_kmer = KmerCounter::new(31, false, 1000, 1).unwrap();
+
+        let keys = [0x1u128, 0x2, 0x2, 0x3, 0x3, 0x3, 0x1];
+        let mut counted = 0u64;
+        for &kmer in &keys {
+            batched.increment_no_total(kmer).unwrap();
+            counted += 1;
+            per_kmer.increment(kmer).unwrap();
+        }
+        batched.add_total_kmers(counted);
+
+        assert_eq!(batched.total_kmers(), per_kmer.total_kmers());
+        assert_eq!(batched.unique_kmers(), per_kmer.unique_kmers());
+        assert_eq!(batched.total_kmers(), keys.len() as u64);
+        for &kmer in &keys {
+            assert_eq!(batched.get_count(kmer), per_kmer.get_count(kmer));
+        }
+
+        // WR-03 overflow exclusion: a saturated key's increment_no_total must Err
+        // and NOT be counted in the flushed total (total unchanged by a failed
+        // increment + a zero flush).
+        let cap = KmerCounter::new(31, false, 1000, 1).unwrap();
+        let sat: u128 = 0xDEAD_BEEF;
+        seed_saturated(&cap, sat, 31);
+        let before = cap.total_kmers();
+        assert!(cap.increment_no_total(sat).is_err());
+        cap.add_total_kmers(0);
+        assert_eq!(cap.total_kmers(), before);
+        assert_eq!(cap.get_count(sat), Some(u32::MAX));
     }
 
     #[test]
