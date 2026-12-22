@@ -42,9 +42,11 @@ use rustkmer::hash::table::KmerCounter;
 use rustkmer::kmer::canonical::canonical_kmer_u128;
 use rustkmer::kmer::encoding::encode_kmer_bytes_u128;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 
 /// Fixed, deterministic DNA input used to seed every baseline cell.
 ///
@@ -440,4 +442,456 @@ fn test_thread_resolution() {
         1,
         "num_cpus=0 (unsupported platform) must clamp to 1"
     );
+}
+
+// =====================================================================
+// Phase 05 plan 05-03 Task 1 — compact-core concurrency stress (05-V6)
+// =====================================================================
+//
+// Waves 1+2 landed the compact lock-free core (`src/hash/compact.rs`) behind
+// the `KmerCounter` facade (`src/hash/table.rs`). The five tests above predate
+// it: their 4096 hint engages compact only at k=21 (k=32 falls below the
+// `lsize >= 2k - 32` floor -> DashMap fallback; k=64 is Wide). The stress
+// tests below drive the COMPACT core under real contention at compact-engaged
+// capacities, asserting exact invariants against an independent
+// single-threaded `BTreeMap` oracle (never the table compared to itself):
+//
+//   - conservation: sum(counts) == total windows == total_kmers, and
+//     unique_kmers == oracle distinct (pitfalls 4 / 16).
+//   - hot-key exactness: N*M concurrent increments of ONE key land exactly
+//     (same-slot CAS retry, pitfall 7).
+//   - insert-race unique: concurrent first-inserts bump unique exactly once
+//     per key (winner-only, pitfall 16).
+//   - sidecar publication: concurrent readers never observe a wrong count
+//     (reprobe-index Release/Acquire publication, RESEARCH §10.6).
+//   - threads-1-vs-N on a generated corpus at compact-engaged capacities.
+//   - deterministic sorted output across independent concurrent runs.
+//
+// Every test asserts `compact_capacity().is_some()` so it CANNOT pass
+// vacuously on the DashMap fallback (the W1 anti-vacuity lesson). Wide
+// (k > 32) stays DashMap and is NOT stress-modified here (D-02). Modest N/M
+// keep the whole binary < 60 s and CI-safe.
+
+/// Deterministic xorshift64 DNA reads (fixed seed; ACGT only, no OS PRNG).
+/// `*b"ACGT"` (not `[b'A', ...]`) avoids the `byte_char_slices` lint.
+fn stress_reads(n_reads: usize, read_len: usize, seed: u64) -> Vec<String> {
+    let mut state = seed;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let bases = *b"ACGT";
+    (0..n_reads)
+        .map(|_| {
+            (0..read_len)
+                .map(|_| bases[(next() % 4) as usize] as char)
+                .collect()
+        })
+        .collect()
+}
+
+/// Independent single-threaded oracle: per-read windows (encoder reset
+/// between reads, mirroring production), encode + optional canonicalize,
+/// plain `BTreeMap` accumulation — NO `KmerCounter` involved. Returns
+/// (count map, total valid windows).
+fn oracle_count_reads(
+    reads: &[String],
+    k: usize,
+    canonical: bool,
+) -> ProcessingResult<(BTreeMap<u128, u32>, u64)> {
+    let mut map: BTreeMap<u128, u32> = BTreeMap::new();
+    let mut total: u64 = 0;
+    for read in reads {
+        let bytes = read.as_bytes();
+        if bytes.len() < k {
+            continue;
+        }
+        for window in bytes.windows(k) {
+            let kmer = encode_kmer_bytes_u128(window)?;
+            let final_kmer = if canonical {
+                canonical_kmer_u128(kmer, k)?
+            } else {
+                kmer
+            };
+            *map.entry(final_kmer).or_insert(0) += 1;
+            total += 1;
+        }
+    }
+    Ok((map, total))
+}
+
+/// Drive `counter` with `num_workers` scoped threads, each owning a disjoint
+/// round-robin subset of reads; per-read window loop. Worker `Err`s propagate
+/// via joined handles (the IN-01 pattern from `count_input_with_workers`).
+fn count_reads_with_workers(
+    counter: &Arc<KmerCounter>,
+    reads: &[String],
+    num_workers: usize,
+) -> ProcessingResult<()> {
+    let k = counter.get_kmer_length();
+    let canonical = counter.canonical_mode();
+    let workers = num_workers.max(1).min(reads.len().max(1));
+    std::thread::scope(|s| -> ProcessingResult<()> {
+        let mut handles: Vec<std::thread::ScopedJoinHandle<ProcessingResult<()>>> = Vec::new();
+        for worker_idx in 0..workers {
+            let counter_ref = counter;
+            let reads_ref = reads;
+            handles.push(s.spawn(move || -> ProcessingResult<()> {
+                let mut idx = worker_idx;
+                while idx < reads_ref.len() {
+                    let bytes = reads_ref[idx].as_bytes();
+                    if bytes.len() >= k {
+                        for window in bytes.windows(k) {
+                            let kmer = encode_kmer_bytes_u128(window)?;
+                            let final_kmer = if canonical {
+                                canonical_kmer_u128(kmer, k)?
+                            } else {
+                                kmer
+                            };
+                            counter_ref.increment(final_kmer)?;
+                        }
+                    }
+                    idx += workers;
+                }
+                Ok(())
+            }));
+        }
+        for h in handles {
+            h.join()
+                .expect("worker thread panicked in count_reads_with_workers")?;
+        }
+        Ok(())
+    })
+}
+
+/// 05-V6 conservation: 8 workers counting a shared generated corpus through
+/// the compact core conserve total/unique exactly and match the independent
+/// oracle per-key. Capacity hint = oracle distinct -> target load ~0.7, so
+/// triangular reprobing is exercised (not just the home slot).
+#[test]
+fn stress_compact_conservation_under_contention() -> ProcessingResult<()> {
+    let k = 21usize;
+    let reads = stress_reads(240, 150, 0x5EED_0503_0001);
+    let (oracle, total_windows) = oracle_count_reads(&reads, k, true)?;
+    assert!(oracle.len() > 1000, "corpus must be non-trivial");
+
+    let counter = Arc::new(KmerCounter::new(k, true, oracle.len(), 1)?);
+    assert!(
+        counter.compact_capacity().is_some(),
+        "compact core must be engaged (anti-vacuity: a DashMap fallback would \
+         make this stress test prove nothing about the lock-free table)"
+    );
+
+    count_reads_with_workers(&counter, &reads, 8)?;
+
+    let stats = counter.get_stats();
+    assert_eq!(stats.total_kmers, total_windows, "total_kmers conservation");
+    assert_eq!(
+        stats.unique_kmers,
+        oracle.len() as u64,
+        "unique_kmers must equal oracle distinct (pitfall 16: no double-count)"
+    );
+    let actual: BTreeMap<u128, u32> = counter.get_all_counts().into_iter().collect();
+    assert_eq!(
+        actual, oracle,
+        "per-key counts must match the oracle exactly"
+    );
+    let sum: u64 = actual.values().map(|c| *c as u64).sum();
+    assert_eq!(sum, total_windows, "sum(counts) == total valid windows");
+    Ok(())
+}
+
+/// 05-V6 hot-key exactness (pitfall 7): 8 threads x 25000 increments of ONE
+/// key must land exactly 200000 — a CAS retry that advanced the probe instead
+/// of retrying the same slot would lose or misplace updates.
+#[test]
+fn stress_compact_hot_key_exact() -> ProcessingResult<()> {
+    let k = 21usize;
+    let key = canonical_kmer_u128(encode_kmer_bytes_u128(b"ACGTACGTACGTACGTACGTA")?, k)?;
+    let counter = Arc::new(KmerCounter::new(k, true, 4096, 1)?);
+    assert!(
+        counter.compact_capacity().is_some(),
+        "compact must be engaged"
+    );
+
+    const N: usize = 8;
+    const M: usize = 25_000;
+    let barrier = Arc::new(Barrier::new(N));
+    std::thread::scope(|s| -> ProcessingResult<()> {
+        let mut handles = Vec::new();
+        for _ in 0..N {
+            let counter_ref = &counter;
+            let barrier_ref = &barrier;
+            handles.push(s.spawn(move || -> ProcessingResult<()> {
+                barrier_ref.wait();
+                for _ in 0..M {
+                    counter_ref.increment(key)?;
+                }
+                Ok(())
+            }));
+        }
+        for h in handles {
+            h.join().expect("hot-key worker panicked")?;
+        }
+        Ok(())
+    })?;
+
+    let expected = (N * M) as u32;
+    assert_eq!(
+        counter.get_count(key),
+        Some(expected),
+        "hot-key count must be exactly N*M (same-slot CAS retry, pitfall 7)"
+    );
+    let stats = counter.get_stats();
+    assert_eq!(stats.total_kmers, (N * M) as u64);
+    assert_eq!(stats.unique_kmers, 1, "one hot key -> unique == 1");
+    assert_eq!(counter.get_all_counts(), vec![(key, expected)]);
+    Ok(())
+}
+
+/// 05-V6 insert-race unique (pitfall 16): 8 threads each first-insert the SAME
+/// 96 fresh keys (rotated order, barrier start) -> unique incremented exactly
+/// once per key (winner-only), every key count == 8, total == 8*96.
+#[test]
+fn stress_compact_insert_race_unique_once() -> ProcessingResult<()> {
+    let k = 21usize;
+    let reads = stress_reads(16, 150, 0x5EED_0503_0002);
+    let (oracle, _) = oracle_count_reads(&reads, k, true)?;
+    let keys: Vec<u128> = oracle.keys().copied().take(96).collect();
+    assert_eq!(keys.len(), 96, "need 96 distinct fresh keys");
+
+    let counter = Arc::new(KmerCounter::new(k, true, 4096, 1)?);
+    assert!(
+        counter.compact_capacity().is_some(),
+        "compact must be engaged"
+    );
+
+    const N: usize = 8;
+    let barrier = Arc::new(Barrier::new(N));
+    std::thread::scope(|s| -> ProcessingResult<()> {
+        let mut handles = Vec::new();
+        for t in 0..N {
+            let counter_ref = &counter;
+            let barrier_ref = &barrier;
+            let keys_ref = &keys;
+            handles.push(s.spawn(move || -> ProcessingResult<()> {
+                barrier_ref.wait();
+                // Rotated insertion order varies which thread wins each race.
+                let offset = (t * 13) % keys_ref.len();
+                for i in 0..keys_ref.len() {
+                    let key = keys_ref[(offset + i) % keys_ref.len()];
+                    counter_ref.increment(key)?;
+                }
+                Ok(())
+            }));
+        }
+        for h in handles {
+            h.join().expect("insert-race worker panicked")?;
+        }
+        Ok(())
+    })?;
+
+    let stats = counter.get_stats();
+    assert_eq!(
+        stats.unique_kmers, 96,
+        "unique must be incremented exactly once per key (winner-only, pitfall 16)"
+    );
+    assert_eq!(stats.total_kmers, (N * 96) as u64);
+    let actual: BTreeMap<u128, u32> = counter.get_all_counts().into_iter().collect();
+    let expected: BTreeMap<u128, u32> = keys.iter().map(|key| (*key, N as u32)).collect();
+    assert_eq!(
+        actual, expected,
+        "every racing key must hold exactly N counts"
+    );
+    Ok(())
+}
+
+/// 05-V6 sidecar publication under contention (RESEARCH §10.6): 4 writers
+/// count a load-~0.7 corpus twice while 4 readers concurrently `get_count`
+/// sampled keys. A reader may see `None` (not yet published) but NEVER a
+/// wrong count: every observed count is in [1, 2*oracle] and monotonic
+/// per-key, and a never-inserted key always reads `None`. A wrong reprobe
+/// index would surface as an out-of-range or phantom count. Final map ==
+/// oracle x2 exactly.
+#[test]
+fn stress_compact_sidecar_publication_readers() -> ProcessingResult<()> {
+    let k = 21usize;
+    let reads = stress_reads(200, 150, 0x5EED_0503_0003);
+    let (oracle, total_windows) = oracle_count_reads(&reads, k, true)?;
+    let counter = Arc::new(KmerCounter::new(k, true, oracle.len(), 1)?);
+    assert!(
+        counter.compact_capacity().is_some(),
+        "compact must be engaged"
+    );
+
+    let sample: Vec<(u128, u32)> = oracle.iter().take(64).map(|(a, b)| (*a, *b)).collect();
+    // A never-inserted key: the first poly-X 21-mer absent from the oracle.
+    let absent = b"ACGT"
+        .iter()
+        .map(|b| {
+            let seq = vec![*b; k];
+            canonical_kmer_u128(encode_kmer_bytes_u128(&seq).unwrap(), k).unwrap()
+        })
+        .find(|key| !oracle.contains_key(key))
+        .expect("a poly-X 21-mer absent from the random corpus must exist");
+
+    let done = Arc::new(AtomicBool::new(false));
+    let observations = std::thread::scope(|s| -> ProcessingResult<u64> {
+        let mut writer_handles = Vec::new();
+        for w in 0..4usize {
+            let counter_ref = &counter;
+            let reads_ref = &reads;
+            writer_handles.push(s.spawn(move || -> ProcessingResult<()> {
+                let shard: Vec<String> = reads_ref
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| i % 4 == w)
+                    .map(|(_, r)| r.clone())
+                    .collect();
+                // Two passes: first inserts, second increments existing keys.
+                count_reads_with_workers(counter_ref, &shard, 1)?;
+                count_reads_with_workers(counter_ref, &shard, 1)
+            }));
+        }
+        let mut reader_handles = Vec::new();
+        for _ in 0..4usize {
+            let counter_ref = &counter;
+            let done_ref = &done;
+            let sample_ref = &sample;
+            reader_handles.push(s.spawn(move || -> u64 {
+                let mut last_seen: HashMap<u128, u32> = HashMap::new();
+                let mut obs: u64 = 0;
+                while !done_ref.load(Ordering::Acquire) {
+                    for (key, final_count) in sample_ref {
+                        if let Some(c) = counter_ref.get_count(*key) {
+                            assert!(
+                                c >= 1 && c <= 2 * final_count,
+                                "reader observed out-of-range count {} for a key \
+                                 whose final count is {} (wrong slot / sidecar index)",
+                                c,
+                                2 * final_count
+                            );
+                            let prev = last_seen.insert(*key, c).unwrap_or(0);
+                            assert!(
+                                c >= prev,
+                                "counts must be monotonic (no deletes): {} -> {}",
+                                prev,
+                                c
+                            );
+                            obs += 1;
+                        }
+                    }
+                    assert_eq!(
+                        counter_ref.get_count(absent),
+                        None,
+                        "a never-inserted key must never read as present"
+                    );
+                }
+                obs
+            }));
+        }
+        for h in writer_handles {
+            h.join().expect("sidecar writer panicked")?;
+        }
+        done.store(true, Ordering::Release);
+        let mut total_obs = 0u64;
+        for h in reader_handles {
+            total_obs += h.join().expect("sidecar reader panicked");
+        }
+        Ok(total_obs)
+    })?;
+
+    assert!(
+        observations > 0,
+        "readers must have observed concurrent state"
+    );
+    let stats = counter.get_stats();
+    assert_eq!(stats.total_kmers, 2 * total_windows);
+    assert_eq!(stats.unique_kmers, oracle.len() as u64);
+    let expected: BTreeMap<u128, u32> = oracle.iter().map(|(a, b)| (*a, 2 * b)).collect();
+    let actual: BTreeMap<u128, u32> = counter.get_all_counts().into_iter().collect();
+    assert_eq!(actual, expected, "final map must equal oracle x2 exactly");
+    Ok(())
+}
+
+/// 05-V6 threads-1-vs-N differential extended to compact-engaged capacities
+/// on a generated corpus (the existing `differential_threads_1_vs_n` only
+/// reaches compact at k=21 with a tiny input). k in {17, 21} x canonical
+/// {true, false}; 1-worker and 8-worker maps must agree with each other AND
+/// with the independent oracle.
+#[test]
+fn stress_compact_threads_1_vs_n_matrix() -> ProcessingResult<()> {
+    let reads = stress_reads(120, 120, 0x5EED_0503_0004);
+    for &k in &[17usize, 21] {
+        for &canonical in &[true, false] {
+            let (oracle, total_windows) = oracle_count_reads(&reads, k, canonical)?;
+            let hint = oracle.len();
+
+            let counter_1 = Arc::new(KmerCounter::new(k, canonical, hint, 1)?);
+            let counter_n = Arc::new(KmerCounter::new(k, canonical, hint, 1)?);
+            assert!(
+                counter_1.compact_capacity().is_some() && counter_n.compact_capacity().is_some(),
+                "compact must be engaged at k={} canonical={} (hint={})",
+                k,
+                canonical,
+                hint
+            );
+
+            count_reads_with_workers(&counter_1, &reads, 1)?;
+            count_reads_with_workers(&counter_n, &reads, 8)?;
+
+            let map_1: BTreeMap<u128, u32> = counter_1.get_all_counts().into_iter().collect();
+            let map_n: BTreeMap<u128, u32> = counter_n.get_all_counts().into_iter().collect();
+            assert_eq!(
+                map_1, map_n,
+                "1-vs-N divergence at k={} canonical={} (concurrency bug)",
+                k, canonical
+            );
+            assert_eq!(map_1, oracle, "1-worker map must equal the oracle");
+            assert_eq!(map_n, oracle, "N-worker map must equal the oracle");
+            assert_eq!(counter_1.get_stats().total_kmers, total_windows);
+            assert_eq!(counter_n.get_stats().total_kmers, total_windows);
+            assert_eq!(counter_1.get_stats().unique_kmers, oracle.len() as u64);
+            assert_eq!(counter_n.get_stats().unique_kmers, oracle.len() as u64);
+        }
+    }
+    Ok(())
+}
+
+/// 05-V6 / D-09 deterministic sorted output under concurrency: three
+/// independent 8-worker compact runs must produce byte-identical sorted
+/// count vectors (the default-sort path absorbs compact iteration-order
+/// nondeterminism), each equal to the oracle.
+#[test]
+fn stress_compact_deterministic_sorted_output() -> ProcessingResult<()> {
+    let k = 21usize;
+    let reads = stress_reads(160, 130, 0x5EED_0503_0005);
+    let (oracle, _) = oracle_count_reads(&reads, k, true)?;
+    let mut expected: Vec<(u128, u32)> = oracle.into_iter().collect();
+    expected.sort_by_key(|(kmer, _)| *kmer);
+
+    let mut runs: Vec<Vec<(u128, u32)>> = Vec::new();
+    for _ in 0..3 {
+        let counter = Arc::new(KmerCounter::new(k, true, expected.len(), 1)?);
+        assert!(
+            counter.compact_capacity().is_some(),
+            "compact must be engaged"
+        );
+        count_reads_with_workers(&counter, &reads, 8)?;
+        let mut sorted = counter.get_all_counts();
+        sorted.sort_by_key(|(kmer, _)| *kmer);
+        runs.push(sorted);
+    }
+    assert_eq!(runs[0], expected, "run 1 must equal the oracle (sorted)");
+    assert_eq!(
+        runs[0], runs[1],
+        "sorted output must be deterministic (run 1 vs 2)"
+    );
+    assert_eq!(
+        runs[0], runs[2],
+        "sorted output must be deterministic (run 1 vs 3)"
+    );
+    Ok(())
 }
