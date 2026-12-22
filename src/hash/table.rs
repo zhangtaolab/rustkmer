@@ -295,6 +295,31 @@ impl KmerCounter {
         }
     }
 
+    /// Test-only keys-only sorted reference (the pre-Plan-05-04 write behavior).
+    ///
+    /// The production pure-compact sorted branch is prefix-bucketed
+    /// ([`CompactTable::for_each_sorted_bucketed`]); this exposes the retained
+    /// keys-only core path on the SAME live compact table so differential tests
+    /// can assert bucketed bytes == keys-only bytes directly (not only vs an
+    /// independent DashMap oracle). For spill-present / Dense / Wide counters
+    /// it delegates to the facade sorted path, which is keys-only there.
+    #[doc(hidden)]
+    pub fn compact_for_each_sorted_keys_only<F>(
+        &self,
+        filter: &Option<CountFilter>,
+        emit: F,
+    ) -> ProcessingResult<u64>
+    where
+        F: FnMut(u128, u32) -> ProcessingResult<()>,
+    {
+        match &self.table {
+            CounterTable::Compact { table, spill, .. } if spill.get().is_none() => {
+                table.for_each_sorted(filter, emit)
+            }
+            _ => self.for_each_entry(filter, true, emit),
+        }
+    }
+
     /// Bytes occupied by ONE stored key, read from the LIVE table variant.
     ///
     /// **This is the single observation point the DENSE-01 tests build on.**
@@ -708,6 +733,13 @@ impl KmerCounter {
     /// (keys are unique, so stable vs unstable sort is immaterial). The emitted
     /// `(u128, u32)` stream is therefore identical to the legacy
     /// `get_filtered_kmers() + sort_by_key` path — golden tests stay green.
+    ///
+    /// Plan 05-04 (measurement-gated): the pure-compact SORTED branch is now
+    /// PREFIX-BUCKETED ([`CompactTable::for_each_sorted_bucketed`]) — one bucket
+    /// resident at a time (~0.1 GiB at CRR) instead of the full keys-only sort
+    /// Vec (~16.9 GiB). Ascending bucket order ⇒ globally ascending ⇒ the same
+    /// byte-identical stream. Dense / Wide / spill-present sorted paths remain
+    /// keys-only; unsorted is unchanged everywhere.
     pub fn for_each_entry<F>(
         &self,
         filter: &Option<CountFilter>,
@@ -722,10 +754,23 @@ impl KmerCounter {
             CounterTable::Compact { table, spill, .. } => {
                 match spill.get() {
                     None => {
-                        // Pure compact (the production hot path): the core already
-                        // streams sorted/unsorted under the same byte-identity
-                        // contract (reconstruct + sort_unstable + get_count).
-                        written += table.for_each_entry(filter, sorted, emit)?;
+                        // Pure compact (the production hot path). Sorted writes
+                        // are PREFIX-BUCKETED (Plan 05-04, measurement-gated):
+                        // one bucket resident at a time (~0.1 GiB at CRR) instead
+                        // of the full keys-only sort Vec (~16.9 GiB) — see
+                        // CompactTable::for_each_sorted_bucketed. Unsorted stays
+                        // a direct slot scan. The spill root matches
+                        // MergeConfig::default (std::env::temp_dir); the public
+                        // signature + count.rs call pattern are UNCHANGED.
+                        if sorted {
+                            written += table.for_each_sorted_bucketed(
+                                filter,
+                                emit,
+                                &std::env::temp_dir(),
+                            )?;
+                        } else {
+                            written += table.for_each_unsorted(filter, emit)?;
+                        }
                     }
                     Some(spill_map) => {
                         // Out-of-range test/legacy keys live in the spill; merge

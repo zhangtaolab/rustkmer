@@ -43,12 +43,13 @@
 use anyhow::Result;
 use rustkmer::database::format::RKDatabase;
 use rustkmer::hash::table::{KmerCounter, KmerCounterBuilder};
+use rustkmer::hash::CountFilter;
 use rustkmer::kmer::canonical::{canonical_kmer, canonical_kmer_u128};
 use rustkmer::kmer::encoding::{
     decode_kmer, decode_kmer_u128, encode_kmer_bytes, encode_kmer_bytes_u128,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Fixed, deterministic DNA input — MUST match
 /// `tests/golden_generate.rs::GOLDEN_INPUT` character for character, otherwise
@@ -904,6 +905,261 @@ fn sorted_rkdb_bytes_compact_equals_oracle() -> Result<()> {
     assert_eq!(
         compact_sha, oracle_sha,
         "compact sorted .rkdb sha256 must equal the oracle sha256"
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Plan 05-04 — prefix-bucketed sorted write: byte-identity + RAII temp proof
+// ---------------------------------------------------------------------------
+
+/// Serialize a `(u128, u32)` pair stream to `.rkdb` bytes through the canonical
+/// `RKDatabase` writer (the same format.rs path production count.rs delegates
+/// to). Sorted = true: `from_kmer_pairs` sorts by key, so the bytes depend only
+/// on the pair multiset, not on the gather strategy.
+fn rkdb_bytes_from_pairs(pairs: Vec<(u128, u32)>, k: usize, canonical: bool) -> Result<Vec<u8>> {
+    let db = RKDatabase::from_kmer_pairs(pairs, k as u8, canonical, true)?;
+    let mut buf: Vec<u8> = Vec::new();
+    db.write_to(&mut buf)?;
+    Ok(buf)
+}
+
+/// Collect the facade SORTED stream (pure compact ⇒ prefix-bucketed, Plan 05-04).
+fn collect_sorted_pairs(counter: &KmerCounter) -> Result<Vec<(u128, u32)>> {
+    let mut pairs: Vec<(u128, u32)> = Vec::new();
+    counter.for_each_entry(&None, true, |key, count| {
+        pairs.push((key, count));
+        Ok(())
+    })?;
+    Ok(pairs)
+}
+
+/// Collect the retained KEYS-ONLY core sorted stream on the same live counter
+/// (the pre-Plan-05-04 write behavior, exposed for differential reference).
+fn collect_keys_only_sorted_pairs(counter: &KmerCounter) -> Result<Vec<(u128, u32)>> {
+    let mut pairs: Vec<(u128, u32)> = Vec::new();
+    counter.compact_for_each_sorted_keys_only(&None, |key, count| {
+        pairs.push((key, count));
+        Ok(())
+    })?;
+    Ok(pairs)
+}
+
+/// Plan 05-04 T1 byte-identity gate: on the fixed literal GOLDEN_INPUT corpus
+/// (k=21, canonical), the prefix-bucketed sorted output bytes equal BOTH the
+/// keys-only sorted output bytes (same live compact table) AND the independent
+/// DashMap oracle bytes AND the committed golden fixture bytes (D-10 ground
+/// truth — never regenerated). Also asserts the corpus spans multiple prefix
+/// buckets so the ordering proof is non-vacuous.
+#[test]
+fn bucketed_sorted_write_bytes_equal_keys_only_and_golden() -> Result<()> {
+    let k = 21usize;
+    let canonical = true;
+    let compact = u64_encoded_counter(k, canonical)?;
+    assert!(
+        compact.compact_capacity().is_some(),
+        "compact must be engaged (non-vacuous)"
+    );
+    let corpus: Vec<String> = GOLDEN_INPUT.iter().map(|s| s.to_string()).collect();
+    let oracle = KmerCounter::new_dashmap_oracle(k, canonical, 4096, 1)?;
+    count_corpus(&oracle, &corpus, k, canonical, Width::U64)?;
+
+    let bucketed_pairs = collect_sorted_pairs(&compact)?;
+    let keys_only_pairs = collect_keys_only_sorted_pairs(&compact)?;
+    let oracle_pairs = collect_sorted_pairs(&oracle)?;
+
+    // Multi-bucket non-vacuity: top 8 bits of the 2k-bit key space (k=21 ⇒
+    // shift 34). GOLDEN_INPUT spans 19 distinct buckets (probe-verified).
+    let shift = 2 * k - 8;
+    let buckets: HashSet<u128> = bucketed_pairs.iter().map(|(key, _)| key >> shift).collect();
+    assert!(
+        buckets.len() >= 2,
+        "corpus must span multiple prefix buckets, got {}",
+        buckets.len()
+    );
+
+    let bucketed_bytes = rkdb_bytes_from_pairs(bucketed_pairs, k, canonical)?;
+    let keys_only_bytes = rkdb_bytes_from_pairs(keys_only_pairs, k, canonical)?;
+    let oracle_bytes = rkdb_bytes_from_pairs(oracle_pairs, k, canonical)?;
+    let golden_bytes = std::fs::read("tests/fixtures/golden_k21_canon_sorted.rkdb")?;
+
+    assert!(
+        !bucketed_bytes.is_empty(),
+        "sorted output must be non-empty"
+    );
+    assert_eq!(
+        bucketed_bytes, keys_only_bytes,
+        "bucketed sorted bytes must equal keys-only sorted bytes (same compact table)"
+    );
+    assert_eq!(
+        bucketed_bytes, oracle_bytes,
+        "bucketed sorted bytes must equal the independent DashMap oracle bytes"
+    );
+    assert_eq!(
+        bucketed_bytes, golden_bytes,
+        "bucketed sorted bytes must equal the committed golden fixture (D-10)"
+    );
+    assert_eq!(
+        Sha256::digest(&bucketed_bytes),
+        Sha256::digest(&golden_bytes),
+        "bucketed sorted sha256 must equal the golden fixture sha256"
+    );
+    Ok(())
+}
+
+/// Plan 05-04 T1: multi-bucket synthetic corpus (21 distinct prefix buckets) —
+/// bucketed == keys-only == oracle bytes, unfiltered AND filtered (min_count=2,
+/// exercising the filter inside the spill scan).
+#[test]
+fn bucketed_sorted_write_multibucket_synthetic_and_filtered() -> Result<()> {
+    let k = 21usize;
+    let canonical = true;
+    let corpus = synthetic_corpus();
+    let compact = KmerCounter::new(k, canonical, 4096, 1)?;
+    assert!(
+        compact.compact_capacity().is_some(),
+        "compact must be engaged"
+    );
+    count_corpus(&compact, &corpus, k, canonical, Width::U128)?;
+    let oracle = KmerCounter::new_dashmap_oracle(k, canonical, 4096, 1)?;
+    count_corpus(&oracle, &corpus, k, canonical, Width::U128)?;
+
+    let bucketed = collect_sorted_pairs(&compact)?;
+    let keys_only = collect_keys_only_sorted_pairs(&compact)?;
+    let oracle_pairs = collect_sorted_pairs(&oracle)?;
+    let shift = 2 * k - 8;
+    let buckets: HashSet<u128> = bucketed.iter().map(|(key, _)| key >> shift).collect();
+    assert!(
+        buckets.len() >= 8,
+        "synthetic corpus must span >= 8 prefix buckets, got {}",
+        buckets.len()
+    );
+    let bucketed_bytes = rkdb_bytes_from_pairs(bucketed, k, canonical)?;
+    assert_eq!(
+        bucketed_bytes,
+        rkdb_bytes_from_pairs(keys_only, k, canonical)?,
+        "multi-bucket bucketed bytes must equal keys-only bytes"
+    );
+    assert_eq!(
+        bucketed_bytes,
+        rkdb_bytes_from_pairs(oracle_pairs, k, canonical)?,
+        "multi-bucket bucketed bytes must equal oracle bytes"
+    );
+
+    // Filtered: the spill scan must apply min_count identically to keys-only.
+    let filter = Some(CountFilter::new(Some(2), None));
+    let mut fb: Vec<(u128, u32)> = Vec::new();
+    compact.for_each_entry(&filter, true, |key, count| {
+        fb.push((key, count));
+        Ok(())
+    })?;
+    let mut fk: Vec<(u128, u32)> = Vec::new();
+    compact.compact_for_each_sorted_keys_only(&filter, |key, count| {
+        fk.push((key, count));
+        Ok(())
+    })?;
+    assert!(!fb.is_empty(), "filtered stream must be non-empty");
+    assert_eq!(
+        fb, fk,
+        "filtered bucketed stream must equal filtered keys-only stream"
+    );
+    assert_eq!(
+        rkdb_bytes_from_pairs(fb, k, canonical)?,
+        rkdb_bytes_from_pairs(fk, k, canonical)?,
+        "filtered bucketed bytes must equal filtered keys-only bytes"
+    );
+    Ok(())
+}
+
+/// Plan 05-04 T1 RAII proof (T-05-08): driving the core bucketed writer with an
+/// EXPLICIT private temp root, the root must be empty after a successful write,
+/// after an emit-error early return, and after an empty-table write — no
+/// temp-file leaks on any path. Also checks global ascending order + exact
+/// counts on a 300-key multi-bucket table.
+#[test]
+fn bucketed_temp_files_raii_cleanup_success_and_error() -> Result<()> {
+    use rustkmer::hash::compact::CompactTable;
+
+    let table = CompactTable::new(21, 1024, u32::MAX)?;
+    // 300 distinct keys (odd multiplier ⇒ bijection mod 2^42), first 50 bumped
+    // to count 2 — diverse top-8-bit prefixes across the 42-bit key space.
+    let mask = (1u64 << 42) - 1;
+    let mut expected: BTreeMap<u64, u32> = BTreeMap::new();
+    for i in 0..300u64 {
+        let key = i.wrapping_mul(2_654_435_761u64) & mask;
+        table.increment_no_total(key)?;
+        *expected.entry(key).or_insert(0) += 1;
+    }
+    for i in 0..50u64 {
+        let key = i.wrapping_mul(2_654_435_761u64) & mask;
+        table.increment_no_total(key)?;
+        *expected.entry(key).or_insert(0) += 1;
+    }
+    let expected_pairs: Vec<(u128, u32)> = expected.iter().map(|(k, c)| (*k as u128, *c)).collect();
+
+    let parent = tempfile::TempDir::new()?;
+
+    // Success path: globally ascending, exact counts, RAII removes the subdir.
+    let mut got: Vec<(u128, u32)> = Vec::new();
+    let n = table.for_each_sorted_bucketed(
+        &None,
+        |key, count| {
+            got.push((key, count));
+            Ok(())
+        },
+        parent.path(),
+    )?;
+    assert_eq!(n, 300);
+    assert_eq!(
+        got, expected_pairs,
+        "bucketed stream must be globally ascending with exact counts"
+    );
+    assert_eq!(
+        std::fs::read_dir(parent.path())?.count(),
+        0,
+        "RAII must remove the bucket temp subdir on the success path"
+    );
+
+    // Error path: emit fails mid-stream ⇒ Err propagates AND RAII still cleans.
+    let mut seen = 0u64;
+    let err = table.for_each_sorted_bucketed(
+        &None,
+        |_, _| {
+            seen += 1;
+            if seen >= 5 {
+                Err(rustkmer::error::ProcessingError::new(
+                    "simulated emit failure",
+                ))
+            } else {
+                Ok(())
+            }
+        },
+        parent.path(),
+    );
+    assert!(err.is_err(), "emit error must propagate");
+    assert_eq!(
+        std::fs::read_dir(parent.path())?.count(),
+        0,
+        "RAII must remove the bucket temp subdir on the error path"
+    );
+
+    // Empty table: zero entries, zero leftovers.
+    let empty = CompactTable::new(21, 1024, u32::MAX)?;
+    let mut emitted = 0u64;
+    let written = empty.for_each_sorted_bucketed(
+        &None,
+        |_, _| {
+            emitted += 1;
+            Ok(())
+        },
+        parent.path(),
+    )?;
+    assert_eq!(written, 0);
+    assert_eq!(emitted, 0);
+    assert_eq!(
+        std::fs::read_dir(parent.path())?.count(),
+        0,
+        "empty-table bucketed write must leave no temp files"
     );
     Ok(())
 }

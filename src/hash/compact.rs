@@ -35,8 +35,9 @@
 //! Memory: `9 B/slot` (8 B word + 1 B sidecar). At `2^32` slots that is **36 GiB**
 //! counting (words 32 + sidecar 4), ≈ 17.06 B/distinct at load 0.528 — versus the
 //! DashMap baseline ≈ 84.91 GiB (40.2 B/distinct). Keys-only sorted write peaks at
-//! one `8 B/entry` key array (≈ 52.9 GiB end-to-end); prefix-bucketed write
-//! ≈ 36.1 GiB (Plan 04, measurement-gated).
+//! one `8 B/entry` key array (≈ 52.9 GiB end-to-end); the prefix-bucketed write
+//! ([`CompactTable::for_each_sorted_bucketed`], Plan 04 — measurement gate FIRED)
+//! holds one bucket resident (≈ 0.1 GiB) → ≈ 36.1 GiB end-to-end.
 //!
 //! # GF(2) store-high / imply-low hash
 //!
@@ -94,9 +95,16 @@
 //! `clear()` must not race counting (same contract as `KmerCounter::reset`).
 
 use std::fmt;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use super::filtering::CountFilter;
+use crate::database::streaming_merge::TempFileManager;
+use crate::database::temp_lifecycle::{
+    create_merge_temp_subdir, sweep_stale_merge_dirs, DEFAULT_MERGE_TEMP_TTL,
+};
 use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::kmer::encoding::MAX_KMER_SIZE_IN_U64;
 
@@ -135,6 +143,44 @@ const MIN_CAPACITY: usize = 1024;
 
 /// Largest supported `lsize` (capacity ≤ 2^32 ⇒ ≤ 36 GiB counting allocation).
 const MAX_LSIZE: u32 = 32;
+
+/// Prefix-bucketed sorted write (Plan 05-04, measurement-gated): prefix bits
+/// partitioning the canonical key space into `2^8 = 256` buckets. ONE bucket
+/// is sorted in memory at a time (≈ 2.27B/256 × 12 B ≈ 106 MB at CRR scale).
+const BUCKET_PREFIX_BITS: u32 = 8;
+
+/// Bytes per spilled bucket record: `u64` LE key + `u32` LE count — the
+/// compact native widths (12 B/entry), NOT the 20 B on-disk `.rkdb` record.
+/// The canonical writer callback still emits the on-disk format unchanged,
+/// so the output bytes are identical to the keys-only sorted path.
+const BUCKET_RECORD_BYTES: usize = 12;
+
+/// Per-bucket spill writer buffer (256 × 64 KiB = 16 MiB total resident).
+const BUCKET_SPILL_BUF_BYTES: usize = 64 * 1024;
+
+/// Per-bucket read buffer (only ONE bucket is open at a time).
+const BUCKET_READ_BUF_BYTES: usize = 1024 * 1024;
+
+/// Records per bounded `read_exact` chunk: 8192 × 12 B = 96 KiB, a multiple
+/// of the record size so chunk boundaries never split a record. Keeps the
+/// number of `read_exact` calls O(bytes / 96 KiB) instead of O(records).
+const BUCKET_READ_CHUNK_RECORDS: usize = 8192;
+
+/// Decode the `u64` key from a 12-byte bucket record (LE key | LE count).
+#[inline]
+fn bucket_record_key(rec: &[u8; BUCKET_RECORD_BYTES]) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&rec[..8]);
+    u64::from_le_bytes(b)
+}
+
+/// Decode the `u32` count from a 12-byte bucket record (LE key | LE count).
+#[inline]
+fn bucket_record_count(rec: &[u8; BUCKET_RECORD_BYTES]) -> u32 {
+    let mut b = [0u8; 4];
+    b.copy_from_slice(&rec[8..]);
+    u32::from_le_bytes(b)
+}
 
 /// Retry budget for drawing an invertible GF(2) matrix. A random `r × r` binary
 /// matrix is invertible with probability ≈ 0.288, so 256 consecutive singular
@@ -965,6 +1011,225 @@ impl CompactTable {
         } else {
             self.for_each_unsorted(filter, emit)
         }
+    }
+
+    /// Prefix-bucketed sorted write (Plan 05-04, measurement-gated follow-up
+    /// to the keys-only [`for_each_sorted`](Self::for_each_sorted)).
+    ///
+    /// The keys-only path collects one `8 B/entry` key array (≈ 16.9 GiB at
+    /// CRR 2.27B distinct) on top of the live 36 GiB table → ≈ 52.9 GiB
+    /// end-to-end, missing jellyfish's 45.19 GiB (Plan 03 measurement — the
+    /// gate FIRES). This path partitions the canonical key space by its top
+    /// [`BUCKET_PREFIX_BITS`] bits into `2^8 = 256` prefix buckets:
+    ///
+    /// 1. ONE scan of the slots reconstructs `(key, count)` for filter-passing
+    ///    occupants and appends a 12-byte record to the bucket's temp file
+    ///    (buffered writers under the RAII [`TempFileManager`] inside a
+    ///    process-unique [`create_merge_temp_subdir`] — the MERGE-03 temp
+    ///    lifecycle, including the startup sweep).
+    /// 2. For each bucket in ASCENDING order: bounded `read_exact` of that
+    ///    bucket's records into a `Vec` (≈ 2.27B/256 × 12 B ≈ 106 MB at CRR),
+    ///    `sort_unstable` by key, emit through the SAME callback the keys-only
+    ///    path uses. Only ONE bucket is resident at a time.
+    ///
+    /// Bucket `b` covers the contiguous key range `[b << shift, (b+1) << shift)`
+    /// with `shift = 2k - 8` — the top 8 bits of the `2k`-bit canonical key
+    /// space (for k=31 that is `key >> 54`, giving 256 ~equal buckets under
+    /// the RESEARCH §10.8 uniformity premise; for `2k ≤ 8` the shift is 0 and
+    /// there are `2^(2k)` single-key buckets). Ascending bucket order +
+    /// ascending within-bucket order ⇒ globally ascending ⇒ BYTE-IDENTICAL
+    /// output to the keys-only sorted path: the emitted `(u128, u32)` stream
+    /// is identical and the canonical `.rkdb` writer callback is unchanged.
+    ///
+    /// Temp files are NEVER memory-mapped (anti-pattern 5): reads are bounded
+    /// `read_exact` calls into a `Vec`. RAII cleanup covers normal return,
+    /// early `?` error return, and `panic = "unwind"`; the startup sweep
+    /// ([`sweep_stale_merge_dirs`], run here before spilling) reclaims orphans
+    /// of abort/SIGKILL/power loss on the next write (MERGE-03, D-06).
+    ///
+    /// A disk precheck compares the worst-case spill size (`len() × 12 B`, an
+    /// upper bound under filtering) against free local disk space via the
+    /// existing `sys_info::disk_info` dependency (aggregate free space of
+    /// local filesystems — exact on single-filesystem hosts) and returns a
+    /// clear error if insufficient. If free space cannot be determined the
+    /// precheck is skipped with a warning (write errors still surface).
+    ///
+    /// `temp_dir` is the spill root (the facade passes `std::env::temp_dir()`,
+    /// matching `MergeConfig::default`); it must already exist.
+    pub fn for_each_sorted_bucketed<F>(
+        &self,
+        filter: &Option<CountFilter>,
+        mut emit: F,
+        temp_dir: &Path,
+    ) -> ProcessingResult<u64>
+    where
+        F: FnMut(u128, u32) -> ProcessingResult<()>,
+    {
+        // --- Disk precheck (T-05-08): worst-case spill = occupied × 12 B.
+        let needed_bytes = self.len().saturating_mul(BUCKET_RECORD_BYTES as u64);
+        match sys_info::disk_info() {
+            Ok(info) => {
+                // sys-info reports free space in decimal KB (bytes / 1000).
+                let free_bytes = info.free.saturating_mul(1000);
+                if free_bytes < needed_bytes {
+                    return Err(ProcessingError::io_error(format!(
+                        "Insufficient temp disk space for prefix-bucketed sorted write: \
+                         need up to {} bytes ({:.2} GiB) for {} entries x {} B/record in '{}', \
+                         but only {} bytes ({:.2} GiB) free on local disks. Free space or \
+                         point TMPDIR at a larger filesystem.",
+                        needed_bytes,
+                        needed_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                        self.len(),
+                        BUCKET_RECORD_BYTES,
+                        temp_dir.display(),
+                        free_bytes,
+                        free_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                    )));
+                }
+            }
+            Err(e) => {
+                log::warn!(
+                    "Prefix-bucketed write: cannot determine free disk space ({}); \
+                     skipping the disk precheck — write errors will still surface.",
+                    e
+                );
+            }
+        }
+
+        // --- RAII temp lifecycle (MERGE-03): startup sweep + unique subdir.
+        sweep_stale_merge_dirs(temp_dir, DEFAULT_MERGE_TEMP_TTL);
+        let subdir = create_merge_temp_subdir(temp_dir)?;
+        // operation = "sort" ⇒ chunk names match SORT_CHUNK_PREFIX, so the
+        // existing startup sweep also selects loose bucket chunks (defense in
+        // depth; they live inside the RAII subdir, which removes the tree).
+        let mut manager = TempFileManager::new(subdir.path().to_path_buf(), "sort");
+
+        // --- Bucket geometry: top 8 bits of the 2k-bit canonical key space.
+        let key_bits = 2 * self.k;
+        let shift = key_bits.saturating_sub(BUCKET_PREFIX_BITS as usize);
+        let n_buckets = 1usize << key_bits.min(BUCKET_PREFIX_BITS as usize);
+
+        let mut paths: Vec<PathBuf> = Vec::with_capacity(n_buckets);
+        let mut writers: Vec<BufWriter<File>> = Vec::with_capacity(n_buckets);
+        for _ in 0..n_buckets {
+            let (path, writer) = manager.create_temp_file()?;
+            // Re-buffer at 64 KiB (the manager default is 8 KiB) to cut spill
+            // syscalls ~8x at CRR scale. into_inner flushes the empty fresh
+            // buffer (no-op) and hands back the manager-registered File.
+            let file = writer.into_inner().map_err(|e| {
+                ProcessingError::io_error(format!(
+                    "Failed to finalize bucket temp file '{}': {}",
+                    path.display(),
+                    e
+                ))
+            })?;
+            paths.push(path);
+            writers.push(BufWriter::with_capacity(BUCKET_SPILL_BUF_BYTES, file));
+        }
+
+        // --- ONE spill scan: reconstruct (key, count), append 12-B records.
+        for s in 0..self.words.len() {
+            let w = self.words[s].load(Ordering::Acquire);
+            if w == 0 {
+                continue;
+            }
+            let count = (w & COUNT_MASK) as u32;
+            if let Some(f) = filter {
+                if !f.passes(count as u64) {
+                    continue;
+                }
+            }
+            let key = self.reconstruct(s, w >> 32);
+            let bucket = (key >> shift) as usize;
+            let mut rec = [0u8; BUCKET_RECORD_BYTES];
+            rec[..8].copy_from_slice(&key.to_le_bytes());
+            rec[8..].copy_from_slice(&count.to_le_bytes());
+            writers[bucket].write_all(&rec).map_err(|e| {
+                ProcessingError::io_error(format!(
+                    "Failed to spill bucket record to '{}': {}",
+                    paths[bucket].display(),
+                    e
+                ))
+            })?;
+        }
+        for (path, writer) in paths.iter().zip(writers.iter_mut()) {
+            writer.flush().map_err(|e| {
+                ProcessingError::io_error(format!(
+                    "Failed to flush bucket temp file '{}': {}",
+                    path.display(),
+                    e
+                ))
+            })?;
+        }
+        drop(writers); // close all bucket files before reading them back
+
+        // --- Ascending bucket order: read ONE bucket, sort, emit, drop.
+        let mut written = 0u64;
+        let chunk_bytes = BUCKET_READ_CHUNK_RECORDS * BUCKET_RECORD_BYTES;
+        let mut chunk = vec![0u8; chunk_bytes];
+        for path in &paths {
+            let len = std::fs::metadata(path)
+                .map_err(|e| {
+                    ProcessingError::io_error(format!(
+                        "Failed to stat bucket temp file '{}': {}",
+                        path.display(),
+                        e
+                    ))
+                })?
+                .len();
+            if len == 0 {
+                continue;
+            }
+            if len % BUCKET_RECORD_BYTES as u64 != 0 {
+                return Err(ProcessingError::io_error(format!(
+                    "Bucket temp file '{}' has truncated/corrupt length {} \
+                     (not a multiple of {} B/record)",
+                    path.display(),
+                    len,
+                    BUCKET_RECORD_BYTES
+                )));
+            }
+            let n_records = (len / BUCKET_RECORD_BYTES as u64) as usize;
+            let file = File::open(path).map_err(|e| {
+                ProcessingError::io_error(format!(
+                    "Failed to open bucket temp file '{}': {}",
+                    path.display(),
+                    e
+                ))
+            })?;
+            let mut reader = BufReader::with_capacity(BUCKET_READ_BUF_BYTES, file);
+            // Bounded read_exact: ONE bucket's records into a Vec (~106 MB at
+            // CRR), never all buckets at once; chunked so read_exact calls are
+            // O(bytes / 96 KiB) rather than O(records).
+            let mut records: Vec<[u8; BUCKET_RECORD_BYTES]> = Vec::with_capacity(n_records);
+            let mut remaining = n_records;
+            while remaining > 0 {
+                let take = remaining.min(BUCKET_READ_CHUNK_RECORDS);
+                let bytes = take * BUCKET_RECORD_BYTES;
+                reader.read_exact(&mut chunk[..bytes]).map_err(|e| {
+                    ProcessingError::io_error(format!(
+                        "Failed to read bucket temp file '{}': {}",
+                        path.display(),
+                        e
+                    ))
+                })?;
+                // `bytes` is a multiple of the record size, so as_chunks has
+                // no remainder; `.0` is the full `&[[u8; 12]]` chunk slice.
+                for rec in chunk[..bytes].as_chunks::<BUCKET_RECORD_BYTES>().0 {
+                    records.push(*rec);
+                }
+                remaining -= take;
+            }
+            records.sort_unstable_by_key(bucket_record_key);
+            for rec in &records {
+                emit(bucket_record_key(rec) as u128, bucket_record_count(rec))?;
+                written += 1;
+            }
+            // records + reader drop here: only ONE bucket resident at a time.
+        }
+        Ok(written)
+        // manager (chunk files) + subdir (whole tree) drop on EVERY exit path
+        // (normal return, early `?`, panic unwind) — RAII, no temp-file leaks.
     }
 
     /// Count filter-passing entries by STREAMING the words in O(1) extra memory
