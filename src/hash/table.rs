@@ -4,7 +4,9 @@
 //! with minimal contention and efficient memory usage.
 
 use dashmap::DashMap;
+use std::sync::OnceLock;
 
+use super::compact::{AddOutcome, CompactTable, CountOutcome};
 use super::filtering::{CountFilter, FilteringResult};
 use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::kmer::encoding::MAX_KMER_SIZE_IN_U64;
@@ -35,10 +37,28 @@ const COUNT_BYTES: usize = 4;
 /// exactly the same padding.
 #[derive(Debug)]
 enum CounterTable {
-    /// **Dense width** — `kmer_length <= MAX_KMER_SIZE_IN_U64` (k ≤ 32), the
-    /// common case. An 8-byte key plus a 4-byte count is a 16-byte slot.
+    /// **Dense width on the compact lock-free core** (Phase 5, plan 05-02) —
+    /// `kmer_length <= MAX_KMER_SIZE_IN_U64` (k ≤ 32) at a capacity that meets
+    /// the compact floor (`lsize >= 2k - 32`). The packed word is 8 B + a 1 B
+    /// reprobe sidecar per slot (9 B/slot, pre-allocated).
+    ///
+    /// `key_limit = 2^(2k)` is the exclusive upper bound of keys the packed word
+    /// can represent (`raw = key >> lsize` must fit 32 bits). Production callers
+    /// encode through `encode_kmer_bytes_u128`, which always yields a key < 2^(2k),
+    /// so the spill is never touched on the CLI/Python hot path. It exists ONLY to
+    /// preserve the pre-refactor semantics for test/legacy callers that feed an
+    /// out-of-range `u64` (e.g. the facade round-trip unit test): such keys route
+    /// to a lazily-created sharded spill instead of being silently truncated.
+    Compact {
+        table: CompactTable,
+        spill: OnceLock<DashMap<u64, u32>>,
+        key_limit: u128,
+    },
+    /// **Dense width below the compact capacity floor** — the retained sharded
+    /// table (decision 6): the cheap small-input fallback AND the independent
+    /// differential oracle (`new_dashmap_oracle`). An 8-byte key + 4-byte count.
     Dense(DashMap<u64, u32>),
-    /// **Wide width** — 33..=64, the pre-Phase-3 layout, byte for byte.
+    /// **Wide width** — 33..=64, the pre-Phase-3 layout, byte for byte (D-02).
     Wide(DashMap<u128, u32>),
 }
 
@@ -82,26 +102,48 @@ macro_rules! bump_entry {
     }};
 }
 
+/// Map an expected-distinct `initial_capacity` hint to the compact slot count:
+/// `next_pow2(max(1024, ceil(initial_capacity / 0.7)))` (target load ~0.7,
+/// decision 1). Computed with exact integer arithmetic — `ceil(n/0.7) ==
+/// ceil(10n/7) == (10n + 6) / 7` in `u128` — which yields the same power of two
+/// as the float formula for every integer `n` (the next-power-of-two rounding
+/// absorbs the float's sub-ulp error, and `10n/7` is never itself a power of two).
+/// A mapped capacity above the compact max (2^32) is left for `CompactTable::new`
+/// to reject, so `new()` falls back to the sharded table rather than over-filling.
+fn compact_target_capacity(initial_capacity: usize) -> usize {
+    let n = initial_capacity as u128;
+    let scaled = ((n * 10 + 6) / 7).max(1024u128);
+    let pow2 = scaled.next_power_of_two();
+    if pow2 > usize::MAX as u128 {
+        usize::MAX
+    } else {
+        pow2 as usize
+    }
+}
+
 /// Thread-safe k-mer counter with concurrent operations
 #[derive(Debug)]
 pub struct KmerCounter {
     /// Core hash table storing k-mer counts, at the width selected by `new`.
     ///
-    /// Backed by `dashmap::DashMap` (Phase 2, PCOUNT-02): internally sharded
-    /// (~4×num_cpus per-shard `RwLock`s), so increments spread across shards
-    /// and throughput scales with core count without a single global lock.
-    /// The `entry().and_modify().or_insert_with()` chain holds only the
-    /// relevant shard lock for its lifetime → atomic per-key (RESEARCH
-    /// Pattern 1), preserving the u32::MAX overflow semantics verbatim.
+    /// **Phase 5 (plan 05-02): the dense width (k ≤ 32) runs on the compact
+    /// lock-free core** ([`CompactTable`]) when the capacity meets the floor
+    /// `lsize >= 2k - 32`; below the floor it falls back to the retained sharded
+    /// `dashmap::DashMap<u64, u32>` (decision 6), which also serves as the
+    /// independent differential oracle. The wide width (33..=64) stays
+    /// `DashMap<u128, u32>`, unchanged (D-02). The compact core is pure safe
+    /// Rust (atomics, no shard locks); the DashMap arms keep the
+    /// `entry().and_modify().or_insert_with()` shard-lock chain → atomic per-key
+    /// (RESEARCH Pattern 1), preserving the u32::MAX overflow semantics verbatim.
     ///
     /// **DENSE-01 (Phase 3, plan 03-06): the WIDTH lives on the TABLE.** For
-    /// k ≤ 32 (the common case) the table is `DashMap<u64, u32>` — a 16-byte
-    /// `(K, V)` slot. For 33..=64 it stays `DashMap<u128, u32>`, unchanged. The
-    /// width is fixed for the counter's lifetime, chosen at exactly one site in
-    /// `new`, and every read of it goes through [`KmerCounter::stored_key_bytes`]
-    /// — which matches the LIVE variant rather than re-deriving it from
-    /// `kmer_length`, which is what makes the DENSE-01 assertions observations
-    /// rather than restatements.
+    /// k ≤ 32 the stored key is 8 bytes (compact packed word or `DashMap<u64>`);
+    /// for 33..=64 it is 16 bytes (`DashMap<u128, u32>`), unchanged. The width is
+    /// fixed for the counter's lifetime, chosen at exactly one site in `new`, and
+    /// every read of it goes through [`KmerCounter::stored_key_bytes`] — which
+    /// matches the LIVE variant rather than re-deriving it from `kmer_length`,
+    /// which is what makes the DENSE-01 assertions observations rather than
+    /// restatements.
     ///
     /// **D-03: this is RAM-only.** No public signature changed (Phase 2 D-05
     /// carry-forward) — `increment`/`get_count` still take `u128` and
@@ -128,7 +170,8 @@ impl KmerCounter {
     /// # Arguments
     /// * `kmer_length` - Length of k-mers to count
     /// * `canonical_mode` - Whether to count canonical k-mers
-    /// * `initial_capacity` - Initial hash table capacity
+    /// * `initial_capacity` - Initial hash table capacity (an expected-distinct
+    ///   hint; see the `--size` semantic note below)
     /// * `_num_threads` - Currently unused; thread-pool sizing is performed by
     ///   the caller via `rayon::ThreadPoolBuilder::build_global` (see
     ///   `execute_count` / `PyCounter::new`). Retained for API stability.
@@ -136,31 +179,70 @@ impl KmerCounter {
     /// # Returns
     /// New KmerCounter instance
     ///
-    /// # Storage width (DENSE-01)
-    /// This is the **single width-selection point**. For k ≤ 32 the table is
-    /// `DashMap<u64, u32>` (16-byte slot); for 33..=64 it stays
-    /// `DashMap<u128, u32>` (32-byte slot). The width is not cached in a
-    /// `use_u64` flag — `kmer_length` is immutable for the counter's lifetime,
-    /// so a cached flag could only ever be redundant state capable of drifting
-    /// out of agreement with the table it was derived from. It is observable
-    /// from outside via [`KmerCounter::stored_key_bytes`] and
+    /// # Storage width + routing (DENSE-01, Phase 5 plan 05-02)
+    /// This is the **single width-selection point**. For k ≤ 32 the dense width
+    /// is routed to the compact lock-free core ([`CompactTable`]) when the mapped
+    /// capacity meets the floor `lsize >= 2k - 32`; below the floor it keeps the
+    /// retained sharded `DashMap<u64, u32>` (decision 6 fallback). For 33..=64 it
+    /// stays `DashMap<u128, u32>`, unchanged (D-02). The width is not cached in a
+    /// flag — it is observable via [`KmerCounter::stored_key_bytes`] and
     /// [`KmerCounter::uses_dense_storage`], both of which read the live table.
+    ///
+    /// **`--size` semantic shift (anti-pattern 7 — documented, not silent).**
+    /// `initial_capacity` used to be passed straight to `DashMap::with_capacity`
+    /// as a bucket hint. On the compact path it is now an *expected-distinct*
+    /// hint mapped to a power-of-two slot count at target load ~0.7:
+    /// `capacity = next_pow2(max(1024, ceil(initial_capacity / 0.7)))`. The
+    /// compact table pre-allocates `capacity * 9` bytes, so a larger `--size`
+    /// reserves more memory up front (and lowers the load factor). Below the
+    /// floor (e.g. default `--size 1000000` at k=31 → 2^21 < 2^30) the counter
+    /// stays on the cheap sharded table, preserving today's small-input behavior.
     pub fn new(
         kmer_length: usize,
         canonical_mode: bool,
         initial_capacity: usize,
         _num_threads: usize,
     ) -> ProcessingResult<Self> {
+        Self::with_max_count(
+            kmer_length,
+            canonical_mode,
+            initial_capacity,
+            _num_threads,
+            u32::MAX,
+        )
+    }
+
+    /// Internal constructor shared by [`new`](Self::new) (ceiling `u32::MAX`) and
+    /// the builder (which honours its `max_count`). The single width-selection +
+    /// capacity-floor routing point.
+    fn with_max_count(
+        kmer_length: usize,
+        canonical_mode: bool,
+        initial_capacity: usize,
+        _num_threads: usize,
+        max_count: u32,
+    ) -> ProcessingResult<Self> {
         if !(1..=64).contains(&kmer_length) {
             return Err(KmerError::InvalidKmerSize(kmer_length as u32).into());
         }
 
-        // The one and only place the storage width is chosen. `key_bytes()`
-        // used to re-derive this from `kmer_length` on every call, which made
-        // `memory_usage()` a restatement of the branch condition rather than an
-        // observation of the branch being taken.
+        // The one and only place the storage width is chosen.
         let table = if kmer_length <= MAX_KMER_SIZE_IN_U64 {
-            CounterTable::Dense(DashMap::<u64, u32>::with_capacity(initial_capacity))
+            let target = compact_target_capacity(initial_capacity);
+            match CompactTable::new(kmer_length, target, max_count) {
+                Ok(ct) => CounterTable::Compact {
+                    table: ct,
+                    spill: OnceLock::new(),
+                    key_limit: 1u128 << (2 * kmer_length),
+                },
+                // Below the compact floor (`lsize < 2k - 32`), or a capacity the
+                // core cannot represent (> 2^32): keep today's cheap sharded
+                // Dense table (decision 6). `validate_capacity` is pure arithmetic
+                // and runs before any allocation, so the fallback wastes nothing.
+                Err(_) => {
+                    CounterTable::Dense(DashMap::<u64, u32>::with_capacity(initial_capacity))
+                }
+            }
         } else {
             CounterTable::Wide(DashMap::<u128, u32>::with_capacity(initial_capacity))
         };
@@ -171,8 +253,48 @@ impl KmerCounter {
             unique_kmers: std::sync::atomic::AtomicU64::new(0),
             kmer_length,
             canonical_mode,
+            max_count,
+        })
+    }
+
+    /// Independent differential oracle (decision 6): forces the retained sharded
+    /// `DashMap` Dense path for k ≤ 32 (and Wide for k > 32), bypassing compact
+    /// routing entirely. Test-only reference for the 05-V1 differential — never
+    /// the compact table compared to itself.
+    #[doc(hidden)]
+    pub fn new_dashmap_oracle(
+        kmer_length: usize,
+        canonical_mode: bool,
+        initial_capacity: usize,
+        _num_threads: usize,
+    ) -> ProcessingResult<Self> {
+        if !(1..=64).contains(&kmer_length) {
+            return Err(KmerError::InvalidKmerSize(kmer_length as u32).into());
+        }
+        let table = if kmer_length <= MAX_KMER_SIZE_IN_U64 {
+            CounterTable::Dense(DashMap::<u64, u32>::with_capacity(initial_capacity))
+        } else {
+            CounterTable::Wide(DashMap::<u128, u32>::with_capacity(initial_capacity))
+        };
+        Ok(Self {
+            table,
+            total_kmers: std::sync::atomic::AtomicU64::new(0),
+            unique_kmers: std::sync::atomic::AtomicU64::new(0),
+            kmer_length,
+            canonical_mode,
             max_count: u32::MAX,
         })
+    }
+
+    /// Live compact slot count, or `None` when this counter is on the sharded
+    /// Dense fallback / Wide path. Lets DENSE-01 / 05-V1 tests OBSERVE that the
+    /// compact core is actually engaged (non-vacuous) rather than restating it.
+    #[doc(hidden)]
+    pub fn compact_capacity(&self) -> Option<usize> {
+        match &self.table {
+            CounterTable::Compact { table, .. } => Some(table.capacity()),
+            _ => None,
+        }
     }
 
     /// Bytes occupied by ONE stored key, read from the LIVE table variant.
@@ -187,7 +309,7 @@ impl KmerCounter {
     /// the DENSE-01 assertions go red.
     pub fn stored_key_bytes(&self) -> usize {
         match &self.table {
-            CounterTable::Dense(_) => core::mem::size_of::<u64>(),
+            CounterTable::Compact { .. } | CounterTable::Dense(_) => core::mem::size_of::<u64>(),
             CounterTable::Wide(_) => core::mem::size_of::<u128>(),
         }
     }
@@ -197,12 +319,18 @@ impl KmerCounter {
     /// Same rule as [`KmerCounter::stored_key_bytes`]: reads the live variant,
     /// never `self.kmer_length`.
     pub fn uses_dense_storage(&self) -> bool {
-        matches!(&self.table, CounterTable::Dense(_))
+        matches!(
+            &self.table,
+            CounterTable::Compact { .. } | CounterTable::Dense(_)
+        )
     }
 
     /// Number of entries currently held by the live table.
     fn entry_count(&self) -> usize {
         match &self.table {
+            CounterTable::Compact { table, spill, .. } => {
+                table.len() as usize + spill.get().map(|m| m.len()).unwrap_or(0)
+            }
             CounterTable::Dense(map) => map.len(),
             CounterTable::Wide(map) => map.len(),
         }
@@ -278,71 +406,119 @@ impl KmerCounter {
     /// Result indicating success or error
     pub fn increment_no_total(&self, kmer_encoded: u128) -> ProcessingResult<()> {
         // CRITICAL (RESEARCH Pattern 1 / Pitfalls 1, 2, 6):
-        // See the `bump_entry!` doc comment — the `entry().and_modify(..)
-        // .or_insert_with(..)` chain holds the shard lock for the entry's whole
-        // lifetime, so the overflow check + increment is ATOMIC per-key (no
-        // lost update, no double count under concurrency — the PCOUNT-04
-        // invariant). Both arms go through the same macro so the invariant is
-        // identical on both storage widths (threat T-03-23).
+        // On the sharded arms the `entry().and_modify(..).or_insert_with(..)`
+        // chain holds the shard lock for the entry's whole lifetime, so the
+        // overflow check + increment is ATOMIC per-key (PCOUNT-04). The compact
+        // core achieves the same with a same-slot CAS loop (no shard lock). All
+        // arms preserve the verbatim overflow message and bump unique ONLY on a
+        // fresh insert (pitfall 16).
         //
-        // DENSE-01 (Phase 3): the Dense arm narrows to the storage width chosen
-        // at `new()`; `narrow_to_dense` asserts the narrowing invariant with a
-        // `debug_assert!` (active under `cargo test`, elided in release — zero
-        // cost, threat T-03-09), so a caller that ever fed a value with high
-        // bits set fails loudly in dev/test instead of silently aliasing two
-        // distinct k-mers onto one key.
+        // DENSE-01: the dense arms narrow to the storage width chosen at `new()`;
+        // `narrow_to_dense` asserts the narrowing invariant with a `debug_assert!`
+        // (active under `cargo test`, elided in release — threat T-03-09).
         //
-        // The overflow message is preserved VERBATIM from the pre-refactor path
-        // (PCOUNT-04 depends on byte-identical behavior).
-        let overflow = match &self.table {
-            CounterTable::Dense(map) => bump_entry!(
-                flag: overflow,
-                map: map,
-                key: self.narrow_to_dense(kmer_encoded),
-                modify: |count| {
-                    if *count == self.max_count {
-                        overflow = true;
-                    } else {
-                        *count += 1;
-                    }
-                },
-                insert: {
-                    self.unique_kmers
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    1u32
-                },
-            ),
-            CounterTable::Wide(map) => bump_entry!(
-                flag: overflow,
-                map: map,
-                key: kmer_encoded,
-                modify: |count| {
-                    if *count == self.max_count {
-                        overflow = true;
-                    } else {
-                        *count += 1;
-                    }
-                },
-                insert: {
-                    self.unique_kmers
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    1u32
-                },
-            ),
-        };
-
-        if overflow {
-            return Err(ProcessingError::new(format!(
-                "K-mer count overflow reached maximum value {}",
-                self.max_count
-            )));
-        }
-
         // Total accounting is the caller's responsibility (`increment` bumps by
         // one; the CLI hot path flushes per chunk via `add_total_kmers`). WR-03:
-        // a per-k-mer overflow returns Err above BEFORE any total is counted, so
+        // a per-k-mer overflow returns Err BEFORE any total is counted, so
         // `total_kmers()` reflects only successfully-counted k-mers.
-        Ok(())
+        match &self.table {
+            CounterTable::Compact {
+                table,
+                spill,
+                key_limit,
+            } => {
+                let key = self.narrow_to_dense(kmer_encoded);
+                if (key as u128) < *key_limit {
+                    // Compact core: unique bumps ONLY on the insert winner.
+                    // Overflow / typed HashFull errors propagate verbatim.
+                    if matches!(table.increment_no_total(key)?, CountOutcome::Inserted) {
+                        self.unique_kmers
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Ok(())
+                } else {
+                    // Out-of-range key (>= 2^(2k)): lazy sharded spill preserves
+                    // the pre-refactor semantics for test/legacy callers.
+                    let map = spill.get_or_init(|| DashMap::with_capacity(16));
+                    let overflow = bump_entry!(
+                        flag: overflow,
+                        map: map,
+                        key: key,
+                        modify: |count| {
+                            if *count == self.max_count {
+                                overflow = true;
+                            } else {
+                                *count += 1;
+                            }
+                        },
+                        insert: {
+                            self.unique_kmers
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            1u32
+                        },
+                    );
+                    if overflow {
+                        return Err(self.count_overflow_error());
+                    }
+                    Ok(())
+                }
+            }
+            CounterTable::Dense(map) => {
+                let overflow = bump_entry!(
+                    flag: overflow,
+                    map: map,
+                    key: self.narrow_to_dense(kmer_encoded),
+                    modify: |count| {
+                        if *count == self.max_count {
+                            overflow = true;
+                        } else {
+                            *count += 1;
+                        }
+                    },
+                    insert: {
+                        self.unique_kmers
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        1u32
+                    },
+                );
+                if overflow {
+                    return Err(self.count_overflow_error());
+                }
+                Ok(())
+            }
+            CounterTable::Wide(map) => {
+                let overflow = bump_entry!(
+                    flag: overflow,
+                    map: map,
+                    key: kmer_encoded,
+                    modify: |count| {
+                        if *count == self.max_count {
+                            overflow = true;
+                        } else {
+                            *count += 1;
+                        }
+                    },
+                    insert: {
+                        self.unique_kmers
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        1u32
+                    },
+                );
+                if overflow {
+                    return Err(self.count_overflow_error());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The verbatim per-k-mer overflow error (PCOUNT-04 byte-identical message),
+    /// shared by every sharded arm so the text cannot drift between widths.
+    fn count_overflow_error(&self) -> ProcessingError {
+        ProcessingError::new(format!(
+            "K-mer count overflow reached maximum value {}",
+            self.max_count
+        ))
     }
 
     /// Get the count for a specific k-mer
@@ -353,9 +529,21 @@ impl KmerCounter {
     /// # Returns
     /// Number of occurrences, or None if not found
     pub fn get_count(&self, kmer_encoded: u128) -> Option<u32> {
-        // DENSE-01: look the key up at the width this counter actually STORES,
-        // so a lookup cannot miss because of an asymmetric conversion.
+        // DENSE-01: `narrow_to_dense` debug-asserts the high-bit invariant before
+        // the cast (dev/test only; elided in release — threat T-03-09).
         match &self.table {
+            CounterTable::Compact {
+                table,
+                spill,
+                key_limit,
+            } => {
+                let key = self.narrow_to_dense(kmer_encoded);
+                if (key as u128) < *key_limit {
+                    table.get_count(key)
+                } else {
+                    spill.get().and_then(|m| m.get(&key).map(|r| *r))
+                }
+            }
             CounterTable::Dense(map) => map.get(&self.narrow_to_dense(kmer_encoded)).map(|r| *r),
             CounterTable::Wide(map) => map.get(&kmer_encoded).map(|r| *r),
         }
@@ -373,6 +561,21 @@ impl KmerCounter {
     /// `.rkdb` writer, are unchanged from the pre-Phase-3 counter.
     pub fn get_all_counts(&self) -> Vec<(u128, u32)> {
         match &self.table {
+            CounterTable::Compact { table, spill, .. } => {
+                let mut out: Vec<(u128, u32)> = Vec::new();
+                // The collecting emit is infallible (always Ok), so this Result
+                // can never be Err; `expect` documents that invariant.
+                table
+                    .for_each_unsorted(&None, |k, c| {
+                        out.push((k, c));
+                        Ok(())
+                    })
+                    .expect("get_all_counts: collecting emit cannot fail");
+                if let Some(m) = spill.get() {
+                    out.extend(m.iter().map(|r| (*r.key() as u128, *r.value())));
+                }
+                out
+            }
             CounterTable::Dense(map) => {
                 map.iter().map(|r| (*r.key() as u128, *r.value())).collect()
             }
@@ -408,6 +611,25 @@ impl KmerCounter {
     /// Vector of (kmer_encoded, count) pairs within the specified range
     pub fn filter_by_count(&self, min_count: u32, max_count: u32) -> Vec<(u128, u32)> {
         match &self.table {
+            CounterTable::Compact { table, spill, .. } => {
+                let mut out: Vec<(u128, u32)> = Vec::new();
+                table
+                    .for_each_unsorted(&None, |k, c| {
+                        if c >= min_count && c <= max_count {
+                            out.push((k, c));
+                        }
+                        Ok(())
+                    })
+                    .expect("filter_by_count: collecting emit cannot fail");
+                if let Some(m) = spill.get() {
+                    out.extend(
+                        m.iter()
+                            .filter(|r| *r.value() >= min_count && *r.value() <= max_count)
+                            .map(|r| (*r.key() as u128, *r.value())),
+                    );
+                }
+                out
+            }
             CounterTable::Dense(map) => map
                 .iter()
                 .filter(|r| *r.value() >= min_count && *r.value() <= max_count)
@@ -458,6 +680,13 @@ impl KmerCounter {
             }
         };
         match &self.table {
+            CounterTable::Compact { table, spill, .. } => {
+                let mut n = table.filtered_entry_count(filter);
+                if let Some(m) = spill.get() {
+                    n += m.iter().filter(|r| passes(*r.value())).count() as u64;
+                }
+                n
+            }
             CounterTable::Dense(map) => map.iter().filter(|r| passes(*r.value())).count() as u64,
             CounterTable::Wide(map) => map.iter().filter(|r| passes(*r.value())).count() as u64,
         }
@@ -492,6 +721,54 @@ impl KmerCounter {
     {
         let mut written: u64 = 0;
         match &self.table {
+            CounterTable::Compact { table, spill, .. } => {
+                match spill.get() {
+                    None => {
+                        // Pure compact (the production hot path): the core already
+                        // streams sorted/unsorted under the same byte-identity
+                        // contract (reconstruct + sort_unstable + get_count).
+                        written += table.for_each_entry(filter, sorted, emit)?;
+                    }
+                    Some(spill_map) => {
+                        // Out-of-range test/legacy keys live in the spill; merge
+                        // them with the compact keys. Ranges are disjoint
+                        // (compact < key_limit <= spill), so no key collides.
+                        if sorted {
+                            let mut keys: Vec<u64> = Vec::new();
+                            table.for_each_unsorted(filter, |k, _| {
+                                keys.push(k as u64);
+                                Ok(())
+                            })?;
+                            for r in spill_map.iter() {
+                                if let Some(f) = filter {
+                                    if !f.passes(*r.value() as u64) {
+                                        continue;
+                                    }
+                                }
+                                keys.push(*r.key());
+                            }
+                            keys.sort_unstable();
+                            for k in keys {
+                                let count = self.get_count(k as u128).unwrap_or(0);
+                                emit(k as u128, count)?;
+                                written += 1;
+                            }
+                        } else {
+                            written += table.for_each_unsorted(filter, &mut emit)?;
+                            for r in spill_map.iter() {
+                                let count = *r.value();
+                                if let Some(f) = filter {
+                                    if !f.passes(count as u64) {
+                                        continue;
+                                    }
+                                }
+                                emit(*r.key() as u128, count)?;
+                                written += 1;
+                            }
+                        }
+                    }
+                }
+            }
             CounterTable::Dense(map) => {
                 if sorted {
                     let mut keys: Vec<u64> = match filter {
@@ -630,6 +907,12 @@ impl KmerCounter {
     /// Reset the counter to empty state
     pub fn reset(&self) {
         match &self.table {
+            CounterTable::Compact { table, spill, .. } => {
+                table.clear();
+                if let Some(m) = spill.get() {
+                    m.clear();
+                }
+            }
             CounterTable::Dense(map) => map.clear(),
             CounterTable::Wide(map) => map.clear(),
         }
@@ -644,27 +927,40 @@ impl KmerCounter {
     /// # Returns
     /// Estimated memory usage in bytes
     ///
-    /// # DENSE-01 (Phase 3)
+    /// # Phase 5 (plan 05-02): the compact capacity model
     ///
-    /// The per-entry model is
-    /// 24 B (modelled hash/shard overhead) + 4 B (`u32` count) + the stored key.
+    /// On the **compact** dense path the table pre-allocates `capacity` slots of
+    /// 8 B packed word + 1 B reprobe sidecar = **9 B/slot**, so this reports the
+    /// real allocation `capacity * 9` (via [`CompactTable::memory_usage`]), NOT a
+    /// per-entry amortization. It is therefore occupancy-INDEPENDENT: it does not
+    /// grow as k-mers are added (the slots are reserved up front). A lazy spill
+    /// (out-of-range test/legacy keys only) adds the sharded per-entry model below.
     ///
-    /// That is 36 B/entry for a k ≤ 32 counter and 44 B/entry above k=32. The
-    /// keyed *payload* is what DENSE-01 halves (20 B → 12 B, i.e. 0.6x); the
-    /// 24 B overhead is a modelled constant common to both widths and is not
-    /// part of the payload.
+    /// On the **sharded** Dense fallback (below the compact floor) and the Wide
+    /// path the per-entry model is unchanged: 24 B (modelled hash/shard overhead)
+    /// + 4 B (`u32` count) + the stored key — 36 B/entry for k ≤ 32, 44 B/entry
+    /// above k=32. The keyed *payload* is what DENSE-01 halves (20 B → 12 B); the
+    /// 24 B overhead is a modelled constant common to both widths.
     ///
-    /// **What this method is, and what it is not (plan 03-06).** The key width
-    /// now comes from [`KmerCounter::stored_key_bytes`], which reads the LIVE
-    /// table variant rather than re-deriving it from `kmer_length` — so the
-    /// number reported here does track what is actually stored. But the 24 B
-    /// overhead and the 4 B count are still a MODEL, not a measurement: the
-    /// value remains an estimate of a table this crate never lays out exactly.
-    /// `stored_key_bytes()` is the observation; this is the arithmetic around
-    /// it. The end-to-end evidence for DENSE-01 is the real-`KmerCounter`
-    /// bytes-per-entry measurement in `tests/dense_memory_tests.rs`.
+    /// **What this method is, and is not.** The key width comes from
+    /// [`KmerCounter::stored_key_bytes`] (the LIVE variant). The compact arm is a
+    /// real allocation measurement; the sharded arms' 24 B overhead + 4 B count
+    /// remain a MODEL. The end-to-end evidence for DENSE-01 is the real-
+    /// `KmerCounter` bytes-per-entry measurement in `tests/dense_memory_tests.rs`.
     pub fn memory_usage(&self) -> usize {
-        self.entry_count() * (HASH_OVERHEAD_PER_ENTRY + self.key_bytes() + COUNT_BYTES)
+        match &self.table {
+            CounterTable::Compact { table, spill, .. } => {
+                let mut usage = table.memory_usage();
+                if let Some(m) = spill.get() {
+                    usage += m.len()
+                        * (HASH_OVERHEAD_PER_ENTRY + core::mem::size_of::<u64>() + COUNT_BYTES);
+                }
+                usage
+            }
+            CounterTable::Dense(_) | CounterTable::Wide(_) => {
+                self.entry_count() * (HASH_OVERHEAD_PER_ENTRY + self.key_bytes() + COUNT_BYTES)
+            }
+        }
     }
 
     /// Modelled bytes for one k-mer key at this counter's storage width.
@@ -782,64 +1078,123 @@ impl KmerCounter {
             // `kmer_length` above, so `self` and `other` necessarily agree on
             // the width and this round-trip (`u64 -> u128 -> u64`) is exact.
             let mut delta_total: u64 = 0;
-            let overflow = match &self.table {
-                CounterTable::Dense(map) => bump_entry!(
-                    flag: overflow,
-                    map: map,
-                    key: self.narrow_to_dense(kmer),
-                    modify: |existing| {
-                        if *existing > u32::MAX - count {
-                            overflow = true;
-                        } else {
-                            *existing += count;
-                            delta_total = count as u64;
+            match &self.table {
+                CounterTable::Compact {
+                    table,
+                    spill,
+                    key_limit,
+                } => {
+                    let key = self.narrow_to_dense(kmer);
+                    if (key as u128) < *key_limit {
+                        match table.add_count(key, count) {
+                            Ok(AddOutcome::Inserted) => {
+                                merged_unique += 1;
+                                delta_total = count as u64;
+                            }
+                            Ok(AddOutcome::Added) => {
+                                delta_total = count as u64;
+                            }
+                            Err(e) => {
+                                // WR-02: publish partial atomics, then propagate
+                                // (verbatim overflow or typed HashFull). The core
+                                // leaves the key unchanged on overflow, so the
+                                // partial table stays consistent with the stats.
+                                self.publish_merge_partials(merged_total, merged_unique);
+                                return Err(e);
+                            }
                         }
-                    },
-                    insert: {
-                        merged_unique += 1;
-                        delta_total = count as u64;
-                        count
-                    },
-                ),
-                CounterTable::Wide(map) => bump_entry!(
-                    flag: overflow,
-                    map: map,
-                    key: kmer,
-                    modify: |existing| {
-                        if *existing > u32::MAX - count {
-                            overflow = true;
-                        } else {
-                            *existing += count;
-                            delta_total = count as u64;
+                    } else {
+                        let map = spill.get_or_init(|| DashMap::with_capacity(16));
+                        let overflow = bump_entry!(
+                            flag: overflow,
+                            map: map,
+                            key: key,
+                            modify: |existing| {
+                                if *existing > u32::MAX - count {
+                                    overflow = true;
+                                } else {
+                                    *existing += count;
+                                    delta_total = count as u64;
+                                }
+                            },
+                            insert: {
+                                merged_unique += 1;
+                                delta_total = count as u64;
+                                count
+                            },
+                        );
+                        if overflow {
+                            self.publish_merge_partials(merged_total, merged_unique);
+                            return Err(ProcessingError::new("Count overflow during merge"));
                         }
-                    },
-                    insert: {
-                        merged_unique += 1;
-                        delta_total = count as u64;
-                        count
-                    },
-                ),
-            };
-
-            if overflow {
-                // Publish the partial atomics before returning so the
-                // poisoned counter's stats match its (partial) contents.
-                self.total_kmers
-                    .fetch_add(merged_total, std::sync::atomic::Ordering::Relaxed);
-                self.unique_kmers
-                    .fetch_add(merged_unique, std::sync::atomic::Ordering::Relaxed);
-                return Err(ProcessingError::new("Count overflow during merge"));
+                    }
+                }
+                CounterTable::Dense(map) => {
+                    let overflow = bump_entry!(
+                        flag: overflow,
+                        map: map,
+                        key: self.narrow_to_dense(kmer),
+                        modify: |existing| {
+                            if *existing > u32::MAX - count {
+                                overflow = true;
+                            } else {
+                                *existing += count;
+                                delta_total = count as u64;
+                            }
+                        },
+                        insert: {
+                            merged_unique += 1;
+                            delta_total = count as u64;
+                            count
+                        },
+                    );
+                    if overflow {
+                        self.publish_merge_partials(merged_total, merged_unique);
+                        return Err(ProcessingError::new("Count overflow during merge"));
+                    }
+                }
+                CounterTable::Wide(map) => {
+                    let overflow = bump_entry!(
+                        flag: overflow,
+                        map: map,
+                        key: kmer,
+                        modify: |existing| {
+                            if *existing > u32::MAX - count {
+                                overflow = true;
+                            } else {
+                                *existing += count;
+                                delta_total = count as u64;
+                            }
+                        },
+                        insert: {
+                            merged_unique += 1;
+                            delta_total = count as u64;
+                            count
+                        },
+                    );
+                    if overflow {
+                        self.publish_merge_partials(merged_total, merged_unique);
+                        return Err(ProcessingError::new("Count overflow during merge"));
+                    }
+                }
             }
             merged_total += delta_total;
         }
 
         // Publish the accumulated totals on success.
-        self.total_kmers
-            .fetch_add(merged_total, std::sync::atomic::Ordering::Relaxed);
-        self.unique_kmers
-            .fetch_add(merged_unique, std::sync::atomic::Ordering::Relaxed);
+        self.publish_merge_partials(merged_total, merged_unique);
 
         Ok(())
+    }
+
+    /// WR-02: publish accumulated merge totals into the atomics — on success AND
+    /// on a mid-loop overflow, so a poisoned counter's stats match its partial
+    /// contents.
+    fn publish_merge_partials(&self, total: u64, unique: u64) {
+        self.total_kmers
+            .fetch_add(total, std::sync::atomic::Ordering::Relaxed);
+        self.unique_kmers
+            .fetch_add(unique, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -894,9 +1249,19 @@ impl KmerCounterBuilder {
     }
 
     /// Build the KmerCounter
+    ///
+    /// Phase 5 (plan 05-02): honours the builder's `max_count` ceiling (previously
+    /// dropped — `new()` always used `u32::MAX`). Routed through the same
+    /// width-selection + capacity-floor logic as `new()`.
     pub fn build(self) -> ProcessingResult<KmerCounter> {
         let capacity = self.initial_capacity.unwrap_or(1000);
-        KmerCounter::new(self.kmer_length, self.canonical_mode, capacity, 1)
+        KmerCounter::with_max_count(
+            self.kmer_length,
+            self.canonical_mode,
+            capacity,
+            1,
+            self.max_count,
+        )
     }
 }
 
@@ -935,6 +1300,25 @@ mod tests {
         match &counter.table {
             // Narrow through the SAME production helper `increment` uses, so the
             // T-03-09 debug guard covers test seeds too.
+            CounterTable::Compact {
+                table,
+                spill,
+                key_limit,
+            } => {
+                let key = counter.narrow_to_dense(kmer);
+                if (key as u128) < *key_limit {
+                    // The public merge API inserts at an arbitrary count on a
+                    // fresh slot — seeds u32::MAX WITHOUT touching compact.rs
+                    // internals. (All seed_saturated callers seed a fresh key.)
+                    table
+                        .add_count(key, u32::MAX)
+                        .expect("seed_saturated: fresh compact slot must accept u32::MAX");
+                } else {
+                    spill
+                        .get_or_init(|| DashMap::with_capacity(16))
+                        .insert(key, u32::MAX);
+                }
+            }
             CounterTable::Dense(map) => {
                 map.insert(counter.narrow_to_dense(kmer), u32::MAX);
             }
@@ -1461,28 +1845,36 @@ mod tests {
         }
     }
 
-    /// DENSE-01 (plan 03-03, tightened in plan 03-06): a k ≤ 32 counter must
-    /// model its per-key storage at the dense `u64` width — 8-byte key — while a
-    /// k > 32 counter keeps the 16-byte `u128` key.
+    /// DENSE-01 / Phase 5 (plan 05-02, pitfall 15): the dense (k ≤ 32) counter now
+    /// runs on the compact lock-free core, whose memory model is a CAPACITY-based
+    /// pre-allocation, not a per-entry amortization.
     ///
-    /// **Plan 03-06 tightened this test's claim.** It used to describe
-    /// `memory_usage()` as "a direct observation of which variant `new()`
-    /// selected". That was false: the key width inside `memory_usage()` was
-    /// derived from `kmer_length`, so the number was a restatement of the
-    /// branch condition and stayed green under the mutation "always build the
-    /// wide table". `memory_usage()` is still a MODEL (a 24 B overhead constant
-    /// plus the real stored key width plus a 4 B count) — [`KmerCounter::
-    /// stored_key_bytes`] is the observation, and it reads the live variant.
-    /// The assertion below therefore pins BOTH: the modelled arithmetic AND
-    /// that the width feeding it is the one the table really holds.
+    /// **DELIBERATE, DOCUMENTED UPDATE — not a silent deletion (pitfall 15 /
+    /// 05-V7).** The pre-Phase-5 test `dense_counter_memory_usage_halved_for_k21`
+    /// pinned the sharded `DashMap` per-entry model: `memory_usage ==
+    /// N * (24 + key_bytes + 4)`, a keyed-payload ratio band `0.4..=0.7`, and
+    /// `wide - dense == N * 8`. That model is OBSOLETE for the compact path: the
+    /// compact table pre-allocates `capacity` slots of 8 B packed word + 1 B
+    /// reprobe sidecar = 9 B/slot, so `memory_usage == capacity * 9` regardless of
+    /// occupancy, where `capacity = next_pow2(max(1024, ceil(N / 0.7)))` (target
+    /// load ~0.7). For N=4096 that is 8192 slots → 73728 B, vs the wide DashMap's
+    /// N*44 = 180224 B. The old `0.4..=0.7` payload band and `wide-dense==N*8`
+    /// equality are REPLACED by the exact capacity model + a strictly-cheaper
+    /// comparison. The sharded per-entry model (24 B overhead + key + 4 B count)
+    /// is retained for the below-floor DashMap fallback and the Wide path, and is
+    /// still asserted on the wide side here.
+    ///
+    /// DENSE-01 observation discipline: the capacity is read from the LIVE layout
+    /// via `compact_capacity()` (not restated from `kmer_length`), and
+    /// `stored_key_bytes()` / `uses_dense_storage()` confirm the dense width.
     #[test]
-    fn dense_counter_memory_usage_halved_for_k21() {
+    fn dense_counter_memory_usage_follows_compact_capacity_model() {
         const N: usize = 4096;
-        // 24 B modelled hash/shard overhead, shared by both widths.
+        // Sharded per-entry model, retained for the Wide path + below-floor fallback.
         const OVERHEAD: usize = 24;
-        // key + count payload: 8 + 4 dense, 16 + 4 wide.
-        const DENSE_PAYLOAD: usize = 8 + 4;
         const WIDE_PAYLOAD: usize = 16 + 4;
+        // Compact layout: 8 B packed word + 1 B reprobe sidecar per slot.
+        const COMPACT_BYTES_PER_SLOT: usize = 8 + 1;
 
         let dense = KmerCounter::new(21, false, N, 1).unwrap();
         let wide = KmerCounter::new(64, false, N, 1).unwrap();
@@ -1519,48 +1911,46 @@ mod tests {
         assert_eq!(dense.unique_kmers(), N as u64);
         assert_eq!(wide.unique_kmers(), N as u64);
 
+        // DENSE-01: observe the LIVE compact capacity (non-vacuous). k=21 at
+        // N=4096 maps to 8192 slots, well above the floor 2^(2*21-32) = 2^10.
+        let capacity = dense
+            .compact_capacity()
+            .expect("k=21 at N=4096 must engage the compact core");
+        assert_eq!(
+            capacity, 8192,
+            "capacity must be next_pow2(max(1024, ceil(4096/0.7))) = 8192"
+        );
+        assert_eq!(
+            wide.compact_capacity(),
+            None,
+            "the wide path stays on the sharded table, not compact"
+        );
+
         let dense_usage = dense.memory_usage();
         let wide_usage = wide.memory_usage();
 
-        // The modelled per-entry cost follows the key width.
+        // Compact: capacity-based pre-allocation, occupancy-INDEPENDENT.
         assert_eq!(
             dense_usage,
-            N * (OVERHEAD + DENSE_PAYLOAD),
-            "a k=21 counter must model 8-byte keys (DENSE-01), i.e. {} bytes/entry",
-            OVERHEAD + DENSE_PAYLOAD
+            capacity * COMPACT_BYTES_PER_SLOT,
+            "compact memory_usage must equal capacity*9 (8 B word + 1 B sidecar)"
         );
+        // Wide: the retained sharded per-entry model (44 B/entry).
         assert_eq!(
             wide_usage,
             N * (OVERHEAD + WIDE_PAYLOAD),
-            "a k=64 counter must keep 16-byte keys, i.e. {} bytes/entry",
-            OVERHEAD + WIDE_PAYLOAD
+            "a k=64 counter must keep the 44 B/entry sharded model"
         );
 
-        // DENSE-01's "roughly half": compare the *keyed payload* — the part of
-        // the entry this plan actually shrinks — rather than the total, because
-        // the 24-byte hash/shard overhead is common to both widths and does not
-        // narrow. Asserting half on the total would be measuring a constant
-        // this plan does not touch.
-        let dense_payload = dense_usage - N * OVERHEAD;
-        let wide_payload = wide_usage - N * OVERHEAD;
-        let payload_ratio = dense_payload as f64 / wide_payload as f64;
-        assert!(
-            (0.4..=0.7).contains(&payload_ratio),
-            "DENSE-01: k<=32 keyed payload must be roughly half the u128 payload \
-             (expected ~0.6 for 12/20 bytes; got {})",
-            payload_ratio
-        );
-
-        // And the reported total must strictly decrease, by exactly the 8 bytes
-        // per key that 16 -> 8 saves.
+        // Strictly cheaper at this occupancy (replaces the obsolete 0.4..=0.7
+        // keyed-payload band and the wide-dense==N*8 equality, which described
+        // the per-entry DashMap model the compact path no longer uses).
         assert!(
             dense_usage < wide_usage,
-            "the dense counter must report strictly lower memory usage"
-        );
-        assert_eq!(
-            wide_usage - dense_usage,
-            N * 8,
-            "the saving must be exactly the 8-byte per-key key shrink"
+            "the compact dense counter must report strictly lower memory usage \
+             ({} vs {})",
+            dense_usage,
+            wide_usage
         );
     }
 }

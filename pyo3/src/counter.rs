@@ -105,9 +105,13 @@ pub struct PyCounter {
     /// Internal Rust PyCounter, wrapped in `Arc` so it can be cloned into the
     /// `py.allow_threads(..)` closures used by the heavy counting methods
     /// (`add_from_fastq` / `add_from_fasta`). `RustPyCounter` (a re-export of
-    /// `rustkmer::hash::KmerCounter`) uses `dashmap::DashMap` for storage, which
-    /// gives interior mutability — so incrementing counts through `&self` is
-    /// sound under rayon's parallel workers (Phase 2, PCOUNT-03 / D-08).
+    /// `rustkmer::hash::KmerCounter`) stores dense (k ≤ 32) counts in the compact
+    /// lock-free core (`CompactTable`), whose `AtomicU64` words + `AtomicU8`
+    /// reprobe sidecar give interior mutability — so incrementing counts through
+    /// `&self` is sound under rayon's parallel workers (Phase 5, plan 05-02;
+    /// PCOUNT-03 / D-08). The below-floor DashMap fallback and the wide (k > 32)
+    /// path keep DashMap's sharded interior mutability. The `Arc<RustPyCounter>`
+    /// + `&self` API is unchanged.
     counter: Arc<RustPyCounter>,
 }
 
