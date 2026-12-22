@@ -45,7 +45,7 @@ Close BENCH-02/SC2: make rustkmer match/beat Jellyfish2 on CRR1936095 counting (
 **Downstream agents MUST read these before planning or implementing.**
 
 ### Jellyfish design reference (local source — pure-Rust reimplementation, D-05)
-- `/home/forrest/Github/Jellyfish/include/jellyfish/large_hash_array.hpp` — open-addressing main table; `usage_info` memory math; **implied high key bits** `raw_key_len = key_len - lsize` (~line 110) — the top log2(size) key bits are recoverable from the slot index, so only low bits are stored (the main memory win).
+- `/home/forrest/Github/Jellyfish/include/jellyfish/large_hash_array.hpp` — open-addressing main table; `usage_info` memory math; **implied key bits (store-high / imply-low)** `raw_key_len = key_len - lsize` (~line 110) — the LOW log2(size) key bits are recoverable from the slot index, so only the HIGH raw bits are stored (the main memory win; source-verified `large_hash_array.hpp:521-534` stores MSB, implies low).
 - `/home/forrest/Github/Jellyfish/include/jellyfish/offsets_key_value.hpp` — bit-packed (key,value) layout in atomic words; key 0x0 = empty marker; "large" bit back-pointer scheme for far-reprobed keys.
 - `/home/forrest/Github/Jellyfish/include/jellyfish/atomic_field.hpp` + `compare_and_swap.hpp` — CAS `a_update` load-compute-CAS loop (Rust: `AtomicU64::fetch_update`).
 - `/home/forrest/Github/Jellyfish/include/jellyfish/rectangular_binary_matrix.hpp` — invertible GF(2) binary-matrix universal hash.
@@ -91,7 +91,7 @@ Close BENCH-02/SC2: make rustkmer match/beat Jellyfish2 on CRR1936095 counting (
 <specifics>
 ## Specific Ideas
 
-- jellyfish's proven design (local source, reimplement in pure Rust per D-05): bit-pack (key,count) into one atomic u64 with CAS increment; **store only the low key bits** since the top log2(size) bits are implied by the slot index (`raw_key_len = key_len - lsize`); quadratic reprobing; a "large" bit back-pointer for far-reprobed keys; key 0x0 = empty marker. For k=31 (62-bit key) + ~20-bit count this fits a u64 and is the ~20 B/entry target that gets 2.27 B distinct into ~45 GiB (matching jellyfish's measured 45.2 GiB). The implied-high-bit packing is why off-the-shelf Rust hashmaps (full keys + per-entry overhead) won't match the memory target — a custom table is the likely path.
+- jellyfish's proven design (local source, reimplement in pure Rust per D-05): bit-pack (key,count) into one atomic u64 with CAS increment; **store only the HIGH raw key bits** since the LOW log2(size) bits are implied by the slot index (`raw_key_len = key_len - lsize`; source-verified stores MSB / implies low, `large_hash_array.hpp:521-534`); quadratic reprobing; a "large" bit back-pointer for far-reprobed keys; key 0x0 = empty marker. For k=31 (62-bit key) + ~20-bit count this fits a u64 and is the ~20 B/entry target that gets 2.27 B distinct into ~45 GiB (matching jellyfish's measured 45.2 GiB). The implied-high-bit packing is why off-the-shelf Rust hashmaps (full keys + per-entry overhead) won't match the memory target — a custom table is the likely path.
 - Chorus3 `dense.rs` is direct-addressed (`4^k`); explicitly NOT applicable at k=31 — adapt the *packing* idea to a sparse open-addressed table, not the addressing.
 - Measure peak RSS via self-built cgroup sampling (journal memory peak is unreliable on this host); `/usr/bin/time -f rss_kb=%M` for slice runs.
 
