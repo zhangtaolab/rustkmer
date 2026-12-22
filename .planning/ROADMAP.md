@@ -156,7 +156,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 2. Parallel Counting | 5/5 | Complete    | 2026-07-01 |
 | 3. Memory Safety | 16/16 | Complete    | 2026-12-20 |
 | 4. Benchmark & Validation | 5/5 | Complete    | 2026-12-21 |
-| 5. Counting Throughput Optimization | 0/4 | Not started | - |
+| 5. Counting Throughput Optimization | 4/4 | Executed + verified; BENCH-02 fair verdict pending | - |
 
 ### Phase 5: Counting Throughput Optimization
 
@@ -179,3 +179,5 @@ Plans:
 - [x] 05-04-PLAN.md — GATED prefix-bucketed sorted write (D-03 measure-first follow-up, fires only if keys-only CRR-projected end-to-end RSS > jellyfish 45.19 GiB) + byte-identity + re-measure (wave 4) — EXECUTED `b46f5df`/`797dcac` (gate FIRED: keys-only projection 52.901 GiB > 45.19)
 
 **Verification (2026-12-22)**: implementation EXECUTED + VERIFIED — gsd-verifier `human_needed`, 14/15 must-haves (T15 BENCH-02 fair CRR measurement UNCERTAIN → human), 0 gaps/0 overrides (`05-VERIFICATION.md`, digest `v4:sha256:de0c89d7…`). SECURED threats_open 0 (10/10); VALIDATED nyquist_compliant (V1–V10, 9 automated + V9 manual); REVIEW 0 critical/high (1 med P5-M1 + 4 low deferred). Full suite 639/0/3, golden 5/5 unchanged, differential 18/0, clippy 0, byte-identity micro sha `9c3c20a6…`. 4M slice counting peak 9.309 GiB (9 B/slot×2^30 model validated), bucketed process RSS 9.082 GiB / wall 79.28s. **BENCH-02/SC2 remain OPEN**: bucketed CRR end-to-end PROJECTION 36.116 GiB = 0.7992× jellyfish 45.19 (BEATS on memory) is methodology_validation ONLY — the fair CRR1936095 verdict is user-scheduled (D-04, `scripts/bench/CRR_VERDICT.md`); closure needs peak RSS ≤45.19 GiB AND wall ratio<3.04/stretch≤1.0. Route `/gsd-verify-work 05`.
+
+**CRR rustkmer-only measurement (2026-12-22, user option 2 — single-side, NOT restarting jellyfish D-04)**: REAL full CRR1936095 read-1 measured via `scripts/bench/crr_rk_only.py` (`38d1a5c`, unit-fix `1e5c22c`), median of 3 cold-cache repeats under `systemd-run --user --scope MemoryMax=100G`, count_validation PASS all 3 (24827078404/2268474698). **Process peak RSS (GNU time, FAIR) median 36.752 GiB = 0.813× jellyfish ref 45.19 → BEATS memory**; wall median 1659.68s = 1.841× jellyfish ref 901.34 / 0.607× pre-Phase-5 2735.79 (−39.3%); RSS −56.7% vs pre-Phase-5 84.91; bucketed temp-disk spill 25.352 GiB (Plan-04 write ran at human scale). **Projection 36.116 GiB HOLDS** (measured +1.76%). cgroup counting 51.674 GiB / e2e 100.0 GiB (MemoryMax-capped upper bound, page-cache inclusive, disclosed). LABEL `rustkmer_only_measurement` — jellyfish prior baseline reference only, NOT a fair same-conditions verdict. **BENCH-02 memory criterion empirically SUPPORTED; wall improved (3.0352→1.841) but not ≤1.0 parity; formal closure still pending the fair both-tools run (option 1, D-04).** Evidence `05-CRR-MEASUREMENT.md` + gitignored `target/benchmarks/crr-rk-only/report.{json,md}`. Phase checkbox stays open until the fair verdict.
