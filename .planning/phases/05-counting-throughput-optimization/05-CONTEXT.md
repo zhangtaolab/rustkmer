@@ -16,6 +16,9 @@ Close BENCH-02/SC2: make rustkmer match/beat Jellyfish2 on CRR1936095 counting (
 ### Table architecture
 - **D-01:** Replace the sharded `DashMap<u64,u32>` / `DashMap<u128,u32>` with a custom open-addressing lock-free table that packs key+count into a single atomic word (jellyfish-style), targeting ~20 B/entry (vs DashMap ~37 B/entry → 85 GiB) so 2.27 B distinct fits ~45 GiB, and eliminating per-shard `RwLock` contention. CAS-based increment, linear probing, power-of-two capacity with a bounded load factor. — **Reversibility:** costly — undo touches the `KmerCounter` storage core, every increment/query call site, and `pyo3/src/counter.rs`; reverting means restoring the DashMap core.
 
+### Implementation language (user hard constraint)
+- **D-05:** Implementation MUST be pure Rust — NO C or C++ FFI; do not bind/link/compile jellyfish C++ code. Reference jellyfish's design/algorithms/bit-layout (local source `/home/forrest/Github/Jellyfish`) and Chorus3, but reimplement in Rust. Evaluate Rust crates (flurry / scc / papaya / dashmap / atomig / crossbeam-epoch / elsa) against a custom bit-packed `AtomicU64` open-addressing table; most crates store full keys + per-entry overhead and will NOT match jellyfish's implied-high-bit packing, so a custom table is the likely path. — **Reversibility:** reversible.
+
 ### Storage-path scope
 - **D-02:** Rewrite the Dense path (k≤32, u64 key) first — CRR1936095 is k=31 (Dense). Keep the Wide path (k>32, u128 key) compatible and differential-aligned (same counts/semantics), not rewritten this phase. — **Reversibility:** reversible — Wide can be migrated later behind the same trait.
 
@@ -40,6 +43,13 @@ Close BENCH-02/SC2: make rustkmer match/beat Jellyfish2 on CRR1936095 counting (
 ## Canonical References
 
 **Downstream agents MUST read these before planning or implementing.**
+
+### Jellyfish design reference (local source — pure-Rust reimplementation, D-05)
+- `/home/forrest/Github/Jellyfish/include/jellyfish/large_hash_array.hpp` — open-addressing main table; `usage_info` memory math; **implied high key bits** `raw_key_len = key_len - lsize` (~line 110) — the top log2(size) key bits are recoverable from the slot index, so only low bits are stored (the main memory win).
+- `/home/forrest/Github/Jellyfish/include/jellyfish/offsets_key_value.hpp` — bit-packed (key,value) layout in atomic words; key 0x0 = empty marker; "large" bit back-pointer scheme for far-reprobed keys.
+- `/home/forrest/Github/Jellyfish/include/jellyfish/atomic_field.hpp` + `compare_and_swap.hpp` — CAS `a_update` load-compute-CAS loop (Rust: `AtomicU64::fetch_update`).
+- `/home/forrest/Github/Jellyfish/include/jellyfish/rectangular_binary_matrix.hpp` — invertible GF(2) binary-matrix universal hash.
+- `/home/forrest/Github/Jellyfish/include/jellyfish/mer_dna.hpp` — 2-bit canonical k-mer encoding; `hash_counter.hpp` — counter wrapper.
 
 ### Chorus3 memory-optimization reference (the design source for this phase)
 - `/home/forrest/Github/Chorus3/crates/chorus-kmer/src/dense.rs` — direct-addressed 2-bit packed table; NOTE: `4^k` sizing is infeasible for k=31 (1 EiB) and it saturates at 3 — use as packing inspiration only, NOT a drop-in (rustkmer needs exact u32 counts + sparse open addressing).
@@ -81,7 +91,7 @@ Close BENCH-02/SC2: make rustkmer match/beat Jellyfish2 on CRR1936095 counting (
 <specifics>
 ## Specific Ideas
 
-- jellyfish's proven design: pack the k-mer key (62 bits for k=31) and a count into one atomic u64, open-address with linear probing, CAS to increment — this is the ~20 B/entry target that gets 2.27 B distinct into ~45 GiB (matching jellyfish's measured 45.2 GiB).
+- jellyfish's proven design (local source, reimplement in pure Rust per D-05): bit-pack (key,count) into one atomic u64 with CAS increment; **store only the low key bits** since the top log2(size) bits are implied by the slot index (`raw_key_len = key_len - lsize`); quadratic reprobing; a "large" bit back-pointer for far-reprobed keys; key 0x0 = empty marker. For k=31 (62-bit key) + ~20-bit count this fits a u64 and is the ~20 B/entry target that gets 2.27 B distinct into ~45 GiB (matching jellyfish's measured 45.2 GiB). The implied-high-bit packing is why off-the-shelf Rust hashmaps (full keys + per-entry overhead) won't match the memory target — a custom table is the likely path.
 - Chorus3 `dense.rs` is direct-addressed (`4^k`); explicitly NOT applicable at k=31 — adapt the *packing* idea to a sparse open-addressed table, not the addressing.
 - Measure peak RSS via self-built cgroup sampling (journal memory peak is unreliable on this host); `/usr/bin/time -f rss_kb=%M` for slice runs.
 
