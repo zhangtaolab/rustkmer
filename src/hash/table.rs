@@ -105,14 +105,14 @@ macro_rules! bump_entry {
 /// Map an expected-distinct `initial_capacity` hint to the compact slot count:
 /// `next_pow2(max(1024, ceil(initial_capacity / 0.7)))` (target load ~0.7,
 /// decision 1). Computed with exact integer arithmetic — `ceil(n/0.7) ==
-/// ceil(10n/7) == (10n + 6) / 7` in `u128` — which yields the same power of two
+/// ceil(10n/7)` via `u128::div_ceil` — which yields the same power of two
 /// as the float formula for every integer `n` (the next-power-of-two rounding
 /// absorbs the float's sub-ulp error, and `10n/7` is never itself a power of two).
 /// A mapped capacity above the compact max (2^32) is left for `CompactTable::new`
 /// to reject, so `new()` falls back to the sharded table rather than over-filling.
 fn compact_target_capacity(initial_capacity: usize) -> usize {
     let n = initial_capacity as u128;
-    let scaled = ((n * 10 + 6) / 7).max(1024u128);
+    let scaled = (n * 10).div_ceil(7).max(1024u128);
     let pow2 = scaled.next_power_of_two();
     if pow2 > usize::MAX as u128 {
         usize::MAX
@@ -239,9 +239,7 @@ impl KmerCounter {
                 // core cannot represent (> 2^32): keep today's cheap sharded
                 // Dense table (decision 6). `validate_capacity` is pure arithmetic
                 // and runs before any allocation, so the fallback wastes nothing.
-                Err(_) => {
-                    CounterTable::Dense(DashMap::<u64, u32>::with_capacity(initial_capacity))
-                }
+                Err(_) => CounterTable::Dense(DashMap::<u64, u32>::with_capacity(initial_capacity)),
             }
         } else {
             CounterTable::Wide(DashMap::<u128, u32>::with_capacity(initial_capacity))
@@ -938,9 +936,9 @@ impl KmerCounter {
     ///
     /// On the **sharded** Dense fallback (below the compact floor) and the Wide
     /// path the per-entry model is unchanged: 24 B (modelled hash/shard overhead)
-    /// + 4 B (`u32` count) + the stored key — 36 B/entry for k ≤ 32, 44 B/entry
-    /// above k=32. The keyed *payload* is what DENSE-01 halves (20 B → 12 B); the
-    /// 24 B overhead is a modelled constant common to both widths.
+    /// plus 4 B (`u32` count) plus the stored key — 36 B/entry for k ≤ 32, 44
+    /// B/entry above k=32. The keyed *payload* is what DENSE-01 halves (20 B →
+    /// 12 B); the 24 B overhead is a modelled constant common to both widths.
     ///
     /// **What this method is, and is not.** The key width comes from
     /// [`KmerCounter::stored_key_bytes`] (the LIVE variant). The compact arm is a

@@ -588,17 +588,57 @@ fn assert_compact_matches_oracle(k: usize, canonical: bool) -> Result<()> {
     let m64 = counter_to_decoded_map(&compact64, k, Width::U64);
     let mo = counter_to_decoded_map(&oracle, k, Width::U128);
 
-    assert_eq!(m128, reference, "{}: compact(u128) decoded map != u128 reference", label);
-    assert_eq!(m64, reference, "{}: compact(u64) decoded map != u128 reference", label);
+    assert_eq!(
+        m128, reference,
+        "{}: compact(u128) decoded map != u128 reference",
+        label
+    );
+    assert_eq!(
+        m64, reference,
+        "{}: compact(u64) decoded map != u128 reference",
+        label
+    );
     assert_eq!(m128, mo, "{}: compact decoded map != DashMap oracle", label);
-    assert_eq!(t128, to, "{}: windows counted (u128) differ from oracle", label);
-    assert_eq!(t64, to, "{}: windows counted (u64) differ from oracle", label);
-    assert_eq!(compact128.total_kmers(), oracle.total_kmers(), "{}: total_kmers atomic differs", label);
-    assert_eq!(compact64.total_kmers(), oracle.total_kmers(), "{}: total_kmers(u64) atomic differs", label);
-    assert_eq!(compact128.unique_kmers(), oracle.unique_kmers(), "{}: unique_kmers atomic differs", label);
-    assert_eq!(compact128.unique_kmers(), reference.len() as u64, "{}: unique != reference len", label);
+    assert_eq!(
+        t128, to,
+        "{}: windows counted (u128) differ from oracle",
+        label
+    );
+    assert_eq!(
+        t64, to,
+        "{}: windows counted (u64) differ from oracle",
+        label
+    );
+    assert_eq!(
+        compact128.total_kmers(),
+        oracle.total_kmers(),
+        "{}: total_kmers atomic differs",
+        label
+    );
+    assert_eq!(
+        compact64.total_kmers(),
+        oracle.total_kmers(),
+        "{}: total_kmers(u64) atomic differs",
+        label
+    );
+    assert_eq!(
+        compact128.unique_kmers(),
+        oracle.unique_kmers(),
+        "{}: unique_kmers atomic differs",
+        label
+    );
+    assert_eq!(
+        compact128.unique_kmers(),
+        reference.len() as u64,
+        "{}: unique != reference len",
+        label
+    );
     let sum: u64 = m128.values().map(|c| *c as u64).sum();
-    assert_eq!(sum, t128, "{}: counts must sum to the windows counted", label);
+    assert_eq!(
+        sum, t128,
+        "{}: counts must sum to the windows counted",
+        label
+    );
     Ok(())
 }
 
@@ -662,7 +702,11 @@ fn forced_overflow_compact_matches_oracle() -> Result<()> {
     for i in 0..5u32 {
         let r = compact.increment(key);
         if i < ceiling {
-            assert!(r.is_ok(), "increment {} below the ceiling must succeed", i + 1);
+            assert!(
+                r.is_ok(),
+                "increment {} below the ceiling must succeed",
+                i + 1
+            );
         } else {
             let e = r.expect_err("increment past the ceiling must Err");
             let msg = format!("{}", e);
@@ -673,12 +717,27 @@ fn forced_overflow_compact_matches_oracle() -> Result<()> {
             );
         }
     }
-    assert_eq!(compact.get_count(key), Some(3), "compact count must saturate at the ceiling");
+    assert_eq!(
+        compact.get_count(key),
+        Some(3),
+        "compact count must saturate at the ceiling"
+    );
     assert_eq!(ref_count, 3);
-    assert!(ref_overflow, "the reference must flag overflow past the ceiling");
-    assert_eq!(compact.get_count(key), Some(ref_count), "compact saturated count == independent reference");
+    assert!(
+        ref_overflow,
+        "the reference must flag overflow past the ceiling"
+    );
+    assert_eq!(
+        compact.get_count(key),
+        Some(ref_count),
+        "compact saturated count == independent reference"
+    );
     // WR-03: only the 3 successful increments count toward the total.
-    assert_eq!(compact.total_kmers(), 3, "overflow must not count toward the total (WR-03)");
+    assert_eq!(
+        compact.total_kmers(),
+        3,
+        "overflow must not count toward the total (WR-03)"
+    );
     assert_eq!(compact.unique_kmers(), 1);
 
     // Live DashMap-oracle cross-check: fed to the same ceiling (3), no overflow
@@ -688,7 +747,11 @@ fn forced_overflow_compact_matches_oracle() -> Result<()> {
         oracle.increment(key)?;
     }
     assert_eq!(oracle.get_count(key), Some(3));
-    assert_eq!(compact.get_count(key), oracle.get_count(key), "compact saturated count == DashMap oracle count at the ceiling");
+    assert_eq!(
+        compact.get_count(key),
+        oracle.get_count(key),
+        "compact saturated count == DashMap oracle count at the ceiling"
+    );
     Ok(())
 }
 
@@ -732,11 +795,19 @@ fn fallback_routing_k31_k32_below_floor() -> Result<()> {
                 "{}: below the floor must route to the DashMap fallback",
                 label
             );
-            assert!(counter.uses_dense_storage(), "{}: still the dense width", label);
+            assert!(
+                counter.uses_dense_storage(),
+                "{}: still the dense width",
+                label
+            );
             assert_eq!(counter.stored_key_bytes(), 8, "{}: dense 8-byte key", label);
 
             let oracle = KmerCounter::new_dashmap_oracle(k, canonical, 1000, 1)?;
-            assert!(oracle.compact_capacity().is_none(), "{}: oracle is DashMap", label);
+            assert!(
+                oracle.compact_capacity().is_none(),
+                "{}: oracle is DashMap",
+                label
+            );
 
             let corpus = synthetic_corpus();
             let tc = count_corpus(&counter, &corpus, k, canonical, Width::U128)?;
@@ -745,10 +816,24 @@ fn fallback_routing_k31_k32_below_floor() -> Result<()> {
             let mo = counter_to_decoded_map(&oracle, k, Width::U128);
             let reference = reference_map_from_corpus(&corpus, k, canonical)?;
             assert_eq!(mc, mo, "{}: fallback decoded map != oracle", label);
-            assert_eq!(mc, reference, "{}: fallback decoded map != u128 reference", label);
+            assert_eq!(
+                mc, reference,
+                "{}: fallback decoded map != u128 reference",
+                label
+            );
             assert_eq!(tc, to, "{}: windows counted differ", label);
-            assert_eq!(counter.total_kmers(), oracle.total_kmers(), "{}: total differs", label);
-            assert_eq!(counter.unique_kmers(), oracle.unique_kmers(), "{}: unique differs", label);
+            assert_eq!(
+                counter.total_kmers(),
+                oracle.total_kmers(),
+                "{}: total differs",
+                label
+            );
+            assert_eq!(
+                counter.unique_kmers(),
+                oracle.unique_kmers(),
+                "{}: unique differs",
+                label
+            );
         }
     }
     Ok(())
@@ -760,14 +845,20 @@ fn fallback_routing_k31_k32_below_floor() -> Result<()> {
 fn wide_alignment_k64_unchanged() -> Result<()> {
     for canonical in [true, false] {
         let counter = KmerCounter::new(64, canonical, 4096, 1)?;
-        assert!(counter.compact_capacity().is_none(), "k=64 must not engage compact");
+        assert!(
+            counter.compact_capacity().is_none(),
+            "k=64 must not engage compact"
+        );
         assert!(!counter.uses_dense_storage(), "k=64 must be the wide path");
         assert_eq!(counter.stored_key_bytes(), 16, "k=64 wide 16-byte key");
         let corpus = synthetic_corpus();
         count_corpus(&counter, &corpus, 64, canonical, Width::U128)?;
         let reference = reference_map_from_corpus(&corpus, 64, canonical)?;
         let map = counter_to_decoded_map(&counter, 64, Width::U128);
-        assert_eq!(map, reference, "k=64 wide path must equal the u128 reference (D-02)");
+        assert_eq!(
+            map, reference,
+            "k=64 wide path must equal the u128 reference (D-02)"
+        );
     }
     Ok(())
 }
@@ -782,7 +873,10 @@ fn sorted_rkdb_bytes_compact_equals_oracle() -> Result<()> {
     let corpus = synthetic_corpus();
 
     let compact = KmerCounter::new(k, canonical, 4096, 1)?;
-    assert!(compact.compact_capacity().is_some(), "compact must be engaged");
+    assert!(
+        compact.compact_capacity().is_some(),
+        "compact must be engaged"
+    );
     count_corpus(&compact, &corpus, k, canonical, Width::U128)?;
     let oracle = KmerCounter::new_dashmap_oracle(k, canonical, 4096, 1)?;
     count_corpus(&oracle, &corpus, k, canonical, Width::U128)?;
@@ -801,9 +895,15 @@ fn sorted_rkdb_bytes_compact_equals_oracle() -> Result<()> {
     let compact_bytes = sorted_bytes(&compact)?;
     let oracle_bytes = sorted_bytes(&oracle)?;
     assert!(!compact_bytes.is_empty(), "sorted output must be non-empty");
-    assert_eq!(compact_bytes, oracle_bytes, "compact sorted .rkdb bytes must equal the oracle bytes");
+    assert_eq!(
+        compact_bytes, oracle_bytes,
+        "compact sorted .rkdb bytes must equal the oracle bytes"
+    );
     let compact_sha = Sha256::digest(&compact_bytes);
     let oracle_sha = Sha256::digest(&oracle_bytes);
-    assert_eq!(compact_sha, oracle_sha, "compact sorted .rkdb sha256 must equal the oracle sha256");
+    assert_eq!(
+        compact_sha, oracle_sha,
+        "compact sorted .rkdb sha256 must equal the oracle sha256"
+    );
     Ok(())
 }

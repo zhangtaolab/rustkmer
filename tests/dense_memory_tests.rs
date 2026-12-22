@@ -440,8 +440,8 @@ fn compact_memory_usage_follows_capacity_model() {
         .compact_capacity()
         .expect("k=21 at MEASUREMENT_ENTRIES must engage the compact core");
     // capacity = next_pow2(max(1024, ceil(entries / 0.7))), integer-exact
-    // (ceil(10n/7) == (10n + 6) / 7), matching the facade sizing rule.
-    let scaled = (((entries as u128) * 10 + 6) / 7).max(1024);
+    // (ceil(10n/7) via u128::div_ceil), matching the facade sizing rule.
+    let scaled = ((entries as u128) * 10).div_ceil(7).max(1024);
     let expected_capacity = scaled.next_power_of_two() as usize;
     assert_eq!(
         capacity, expected_capacity,
