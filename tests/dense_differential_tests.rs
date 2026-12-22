@@ -42,11 +42,12 @@
 
 use anyhow::Result;
 use rustkmer::database::format::RKDatabase;
-use rustkmer::hash::table::KmerCounter;
+use rustkmer::hash::table::{KmerCounter, KmerCounterBuilder};
 use rustkmer::kmer::canonical::{canonical_kmer, canonical_kmer_u128};
 use rustkmer::kmer::encoding::{
     decode_kmer, decode_kmer_u128, encode_kmer_bytes, encode_kmer_bytes_u128,
 };
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
 /// Fixed, deterministic DNA input — MUST match
@@ -422,4 +423,387 @@ fn dense_u128_unchanged_k64_canon() -> Result<()> {
 #[test]
 fn dense_u128_unchanged_k64_noncanon() -> Result<()> {
     assert_wide_cell_unchanged(64, false)
+}
+
+// ============================================================================
+// Phase 5 (plan 05-02, 05-V1): compact-vs-oracle differential extension.
+//
+// The dense (k <= 32) production path now runs on CompactTable. These tests
+// prove it is differential-identical to TWO independent references — the
+// retained DashMap oracle (new_dashmap_oracle) and a pure u128 BTreeMap
+// accumulator — across canonical/non-canonical, overflow, small-capacity,
+// Wide, and below-floor-fallback regimes. The compact table is NEVER compared
+// to itself: compact_capacity().is_some() asserts it is actually engaged, and
+// the references are independent (the 03-06 self-fulfilling-oracle lesson).
+// ============================================================================
+
+/// Seeded synthetic corpus (deterministic, CI-safe) stressing the differential:
+/// invalid bases (N), lowercase, short reads, empty records, palindromic-rich
+/// repeats, and long records so k up to 64 still yields windows. A fixed
+/// literal/repeat construction is reproducible without an RNG (seed-equivalent).
+fn synthetic_corpus() -> Vec<String> {
+    let mut v: Vec<String> = vec![
+        String::new(),                              // empty record
+        "AC".to_string(),                           // short read (< k for k >= 5)
+        "N".to_string(),                            // single invalid base
+        "acgtacgtacgtacgtacgtacgt".to_string(),     // lowercase
+        "ACGTNACGTACGTNACGTACGTACGT".to_string(),   // embedded invalid bases
+        "TTTTTTTTTTTTTTTTTTTTTTTTTT".to_string(),   // homopolymer
+        "ACACACACACACACACACACACACACAC".to_string(), // dinucleotide repeat
+        "GTGTGTGTGTGTGTGTGTGTGTGTGTGT".to_string(),
+        "AAAACCCCGGGGTTTTAAAACCCCGGGG".to_string(), // blocky
+        "NNNNACGTNNNNACGTNNNNACGTNN".to_string(),   // N-interspersed
+        "acgtnACGTNacgt".to_string(),               // mixed case + N
+        "AGCTAGCTAGCTAGCTAGCTAGCTAG".to_string(),   // palindromic
+    ];
+    // Long records (>= 70 bases) so k in {31, 32, 64} still produce windows.
+    v.push("ACGT".repeat(20)); // 80 bases, palindromic-rich
+    v.push("GATTACA".repeat(12)); // 84 bases
+    v.push("acgt".repeat(18)); // 72 bases, lowercase
+    v.push("ACGTN".repeat(16)); // 80 bases, N-interspersed
+    v.push("AAAAACCCCCGGGGGTTTTT".repeat(5)); // 100 bases, blocky
+    v
+}
+
+/// Feed a corpus through a counter via the chosen encoder family, skipping
+/// invalid-base windows exactly as production count.rs does (encode returns Err
+/// on N / non-ACGT; lowercase is uppercased by the encoder). Returns the number
+/// of windows successfully counted.
+fn count_corpus(
+    counter: &KmerCounter,
+    corpus: &[String],
+    k: usize,
+    canonical: bool,
+    width: Width,
+) -> Result<u64> {
+    let mut counted = 0u64;
+    for seq in corpus {
+        let bytes = seq.as_bytes();
+        if bytes.len() < k {
+            continue;
+        }
+        for window in bytes.windows(k) {
+            let kmer = match width {
+                Width::U64 => {
+                    let encoded = match encode_kmer_bytes(window) {
+                        Ok(e) => e,
+                        Err(_) => continue,
+                    };
+                    if canonical {
+                        canonical_kmer(encoded, k)? as u128
+                    } else {
+                        encoded as u128
+                    }
+                }
+                Width::U128 => {
+                    let encoded = match encode_kmer_bytes_u128(window) {
+                        Ok(e) => e,
+                        Err(_) => continue,
+                    };
+                    if canonical {
+                        canonical_kmer_u128(encoded, k)?
+                    } else {
+                        encoded
+                    }
+                }
+            };
+            counter.increment(kmer)?;
+            counted += 1;
+        }
+    }
+    Ok(counted)
+}
+
+/// Independent u128 reference over an arbitrary corpus (BTreeMap accumulator,
+/// no KmerCounter), skipping invalid-base windows.
+fn reference_map_from_corpus(
+    corpus: &[String],
+    k: usize,
+    canonical: bool,
+) -> Result<HashMap<String, u32>> {
+    let mut acc: BTreeMap<u128, u32> = BTreeMap::new();
+    for seq in corpus {
+        let bytes = seq.as_bytes();
+        if bytes.len() < k {
+            continue;
+        }
+        for window in bytes.windows(k) {
+            let encoded = match encode_kmer_bytes_u128(window) {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let kmer = if canonical {
+                canonical_kmer_u128(encoded, k)?
+            } else {
+                encoded
+            };
+            *acc.entry(kmer).or_insert(0) += 1;
+        }
+    }
+    Ok(decoded_map_from_pairs(
+        &acc.into_iter().collect::<Vec<_>>(),
+        k,
+        Width::U128,
+    ))
+}
+
+/// 05-V1 core: compact (production, both encoder families) == independent
+/// DashMap oracle == independent u128 reference, over the synthetic corpus, for
+/// one (k, canonical) cell. Asserts compact is ACTUALLY engaged (non-vacuous).
+fn assert_compact_matches_oracle(k: usize, canonical: bool) -> Result<()> {
+    let label = format!("k={} {}", k, canon_label(canonical));
+    let corpus = synthetic_corpus();
+
+    let compact128 = KmerCounter::new(k, canonical, 4096, 1)?;
+    let compact64 = KmerCounter::new(k, canonical, 4096, 1)?;
+    assert!(
+        compact128.compact_capacity().is_some(),
+        "{}: compact core must be engaged (u128 production path) — non-vacuous",
+        label
+    );
+    assert!(
+        compact64.compact_capacity().is_some(),
+        "{}: compact core must be engaged (u64 packing path) — non-vacuous",
+        label
+    );
+    let t128 = count_corpus(&compact128, &corpus, k, canonical, Width::U128)?;
+    let t64 = count_corpus(&compact64, &corpus, k, canonical, Width::U64)?;
+
+    let oracle = KmerCounter::new_dashmap_oracle(k, canonical, 4096, 1)?;
+    assert!(
+        oracle.compact_capacity().is_none(),
+        "{}: the oracle must be the retained sharded DashMap path, not compact",
+        label
+    );
+    let to = count_corpus(&oracle, &corpus, k, canonical, Width::U128)?;
+
+    let reference = reference_map_from_corpus(&corpus, k, canonical)?;
+    assert!(
+        !reference.is_empty(),
+        "{}: corpus produced no k-mers — differential would be vacuous",
+        label
+    );
+
+    let m128 = counter_to_decoded_map(&compact128, k, Width::U128);
+    let m64 = counter_to_decoded_map(&compact64, k, Width::U64);
+    let mo = counter_to_decoded_map(&oracle, k, Width::U128);
+
+    assert_eq!(m128, reference, "{}: compact(u128) decoded map != u128 reference", label);
+    assert_eq!(m64, reference, "{}: compact(u64) decoded map != u128 reference", label);
+    assert_eq!(m128, mo, "{}: compact decoded map != DashMap oracle", label);
+    assert_eq!(t128, to, "{}: windows counted (u128) differ from oracle", label);
+    assert_eq!(t64, to, "{}: windows counted (u64) differ from oracle", label);
+    assert_eq!(compact128.total_kmers(), oracle.total_kmers(), "{}: total_kmers atomic differs", label);
+    assert_eq!(compact64.total_kmers(), oracle.total_kmers(), "{}: total_kmers(u64) atomic differs", label);
+    assert_eq!(compact128.unique_kmers(), oracle.unique_kmers(), "{}: unique_kmers atomic differs", label);
+    assert_eq!(compact128.unique_kmers(), reference.len() as u64, "{}: unique != reference len", label);
+    let sum: u64 = m128.values().map(|c| *c as u64).sum();
+    assert_eq!(sum, t128, "{}: counts must sum to the windows counted", label);
+    Ok(())
+}
+
+// --- 05-V1 compact-vs-oracle matrix: k in {1,5,15,21} x canonical {on,off} ---
+
+#[test]
+fn compact_matches_oracle_k1() -> Result<()> {
+    assert_compact_matches_oracle(1, true)?;
+    assert_compact_matches_oracle(1, false)
+}
+
+#[test]
+fn compact_matches_oracle_k5() -> Result<()> {
+    assert_compact_matches_oracle(5, true)?;
+    assert_compact_matches_oracle(5, false)
+}
+
+#[test]
+fn compact_matches_oracle_k15() -> Result<()> {
+    assert_compact_matches_oracle(15, true)?;
+    assert_compact_matches_oracle(15, false)
+}
+
+#[test]
+fn compact_matches_oracle_k21() -> Result<()> {
+    assert_compact_matches_oracle(21, true)?;
+    assert_compact_matches_oracle(21, false)
+}
+
+/// Forced overflow (builder max_count(3)) on repetitive input: Err + saturated
+/// count, identical between compact and the independent saturating u128
+/// reference, with a live DashMap-oracle cross-check of the saturated value.
+#[test]
+fn forced_overflow_compact_matches_oracle() -> Result<()> {
+    let compact = KmerCounterBuilder::new(21)
+        .canonical(false)
+        .capacity(4096)
+        .max_count(3)
+        .build()?;
+    assert!(
+        compact.compact_capacity().is_some(),
+        "the overflow test must engage the compact core"
+    );
+
+    // Independent u128 reference with saturation modeled at the SAME ceiling.
+    // new_dashmap_oracle uses the u32::MAX ceiling, so the saturating reference
+    // is the independent oracle for the overflow regime (not compact itself).
+    let ceiling: u32 = 3;
+    let mut ref_count: u32 = 0;
+    let mut ref_overflow = false;
+    for _ in 0..5 {
+        if ref_count == ceiling {
+            ref_overflow = true;
+        } else {
+            ref_count += 1;
+        }
+    }
+
+    // Repetitive input: one fixed 21-mer fed 5 times.
+    let key = encode_kmer_bytes_u128(b"ACGTACGTACGTACGTACGTA")?;
+    for i in 0..5u32 {
+        let r = compact.increment(key);
+        if i < ceiling {
+            assert!(r.is_ok(), "increment {} below the ceiling must succeed", i + 1);
+        } else {
+            let e = r.expect_err("increment past the ceiling must Err");
+            let msg = format!("{}", e);
+            assert!(
+                msg.contains("K-mer count overflow reached maximum value 3"),
+                "overflow message must be verbatim, got: {}",
+                msg
+            );
+        }
+    }
+    assert_eq!(compact.get_count(key), Some(3), "compact count must saturate at the ceiling");
+    assert_eq!(ref_count, 3);
+    assert!(ref_overflow, "the reference must flag overflow past the ceiling");
+    assert_eq!(compact.get_count(key), Some(ref_count), "compact saturated count == independent reference");
+    // WR-03: only the 3 successful increments count toward the total.
+    assert_eq!(compact.total_kmers(), 3, "overflow must not count toward the total (WR-03)");
+    assert_eq!(compact.unique_kmers(), 1);
+
+    // Live DashMap-oracle cross-check: fed to the same ceiling (3), no overflow
+    // at u32::MAX, the count value matches compact's saturated count.
+    let oracle = KmerCounter::new_dashmap_oracle(21, false, 4096, 1)?;
+    for _ in 0..3 {
+        oracle.increment(key)?;
+    }
+    assert_eq!(oracle.get_count(key), Some(3));
+    assert_eq!(compact.get_count(key), oracle.get_count(key), "compact saturated count == DashMap oracle count at the ceiling");
+    Ok(())
+}
+
+/// Forced small capacity: compact at k=21 capacity 1024 filled past the load
+/// guard returns the typed HashFull error. Compact-only assertion (the DashMap
+/// oracle does not HashFull at this load) — assert the error type/message.
+#[test]
+fn forced_small_capacity_returns_hashfull() -> Result<()> {
+    let compact = KmerCounter::new(21, false, 1024, 1)?;
+    let cap = compact
+        .compact_capacity()
+        .expect("k=21 at capacity 1024 must engage compact (2048 slots >= floor 1024)");
+    let mut err = None;
+    for i in 0..(cap as u128 + 256) {
+        if let Err(e) = compact.increment(i) {
+            err = Some(e);
+            break;
+        }
+    }
+    let e = err.expect("compact must return HashFull when filled past capacity");
+    let msg = format!("{}", e);
+    assert!(
+        msg.contains("Compact hash table full") || msg.contains("raise --size"),
+        "expected the typed HashFull message, got: {}",
+        msg
+    );
+    Ok(())
+}
+
+/// Fallback routing: k=31/32 at small capacity (below the compact floor) route
+/// to the retained DashMap Dense path (compact_capacity().is_none()) and stay
+/// differential-identical to the oracle + u128 reference (routing-boundary guard).
+#[test]
+fn fallback_routing_k31_k32_below_floor() -> Result<()> {
+    for k in [31usize, 32] {
+        for canonical in [true, false] {
+            let label = format!("k={} {}", k, canon_label(canonical));
+            let counter = KmerCounter::new(k, canonical, 1000, 1)?;
+            assert!(
+                counter.compact_capacity().is_none(),
+                "{}: below the floor must route to the DashMap fallback",
+                label
+            );
+            assert!(counter.uses_dense_storage(), "{}: still the dense width", label);
+            assert_eq!(counter.stored_key_bytes(), 8, "{}: dense 8-byte key", label);
+
+            let oracle = KmerCounter::new_dashmap_oracle(k, canonical, 1000, 1)?;
+            assert!(oracle.compact_capacity().is_none(), "{}: oracle is DashMap", label);
+
+            let corpus = synthetic_corpus();
+            let tc = count_corpus(&counter, &corpus, k, canonical, Width::U128)?;
+            let to = count_corpus(&oracle, &corpus, k, canonical, Width::U128)?;
+            let mc = counter_to_decoded_map(&counter, k, Width::U128);
+            let mo = counter_to_decoded_map(&oracle, k, Width::U128);
+            let reference = reference_map_from_corpus(&corpus, k, canonical)?;
+            assert_eq!(mc, mo, "{}: fallback decoded map != oracle", label);
+            assert_eq!(mc, reference, "{}: fallback decoded map != u128 reference", label);
+            assert_eq!(tc, to, "{}: windows counted differ", label);
+            assert_eq!(counter.total_kmers(), oracle.total_kmers(), "{}: total differs", label);
+            assert_eq!(counter.unique_kmers(), oracle.unique_kmers(), "{}: unique differs", label);
+        }
+    }
+    Ok(())
+}
+
+/// Wide alignment (D-02): k=64 stays DashMap<u128> (compact NOT engaged),
+/// differential-identical to the independent u128 reference.
+#[test]
+fn wide_alignment_k64_unchanged() -> Result<()> {
+    for canonical in [true, false] {
+        let counter = KmerCounter::new(64, canonical, 4096, 1)?;
+        assert!(counter.compact_capacity().is_none(), "k=64 must not engage compact");
+        assert!(!counter.uses_dense_storage(), "k=64 must be the wide path");
+        assert_eq!(counter.stored_key_bytes(), 16, "k=64 wide 16-byte key");
+        let corpus = synthetic_corpus();
+        count_corpus(&counter, &corpus, 64, canonical, Width::U128)?;
+        let reference = reference_map_from_corpus(&corpus, 64, canonical)?;
+        let map = counter_to_decoded_map(&counter, 64, Width::U128);
+        assert_eq!(map, reference, "k=64 wide path must equal the u128 reference (D-02)");
+    }
+    Ok(())
+}
+
+/// Sorted .rkdb byte/sha equality: the compact-produced sorted output bytes
+/// equal the oracle-produced sorted output bytes for a fixed literal corpus
+/// (DENSE-02 byte-identity through the compact write path).
+#[test]
+fn sorted_rkdb_bytes_compact_equals_oracle() -> Result<()> {
+    let k = 21usize;
+    let canonical = true;
+    let corpus = synthetic_corpus();
+
+    let compact = KmerCounter::new(k, canonical, 4096, 1)?;
+    assert!(compact.compact_capacity().is_some(), "compact must be engaged");
+    count_corpus(&compact, &corpus, k, canonical, Width::U128)?;
+    let oracle = KmerCounter::new_dashmap_oracle(k, canonical, 4096, 1)?;
+    count_corpus(&oracle, &corpus, k, canonical, Width::U128)?;
+
+    let sorted_bytes = |counter: &KmerCounter| -> Result<Vec<u8>> {
+        let mut pairs: Vec<(u128, u32)> = Vec::new();
+        counter.for_each_entry(&None, true, |key, count| {
+            pairs.push((key, count));
+            Ok(())
+        })?;
+        let db = RKDatabase::from_kmer_pairs(pairs, k as u8, canonical, true)?;
+        let mut buf: Vec<u8> = Vec::new();
+        db.write_to(&mut buf)?;
+        Ok(buf)
+    };
+    let compact_bytes = sorted_bytes(&compact)?;
+    let oracle_bytes = sorted_bytes(&oracle)?;
+    assert!(!compact_bytes.is_empty(), "sorted output must be non-empty");
+    assert_eq!(compact_bytes, oracle_bytes, "compact sorted .rkdb bytes must equal the oracle bytes");
+    let compact_sha = Sha256::digest(&compact_bytes);
+    let oracle_sha = Sha256::digest(&oracle_bytes);
+    assert_eq!(compact_sha, oracle_sha, "compact sorted .rkdb sha256 must equal the oracle sha256");
+    Ok(())
 }
