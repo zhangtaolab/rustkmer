@@ -1,15 +1,15 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: 04
-status: completed
-stopped_at: Phase 04 complete — all phases complete
-last_updated: "2026-12-21T21:39:20.000Z"
-last_activity: 2026-12-21
-last_activity_desc: BENCH-02 CRR1936095 human-scale verdict measured (slower)
-state_head: 31ef7fd1640e3c01f86d9495e7e838215b1431c4
+current_phase: 05
+status: planning
+stopped_at: Phase 05 context gathered — ready for planning
+last_updated: "2026-12-22T03:43:19.000Z"
+last_activity: 2026-12-22
+last_activity_desc: Phase 5 added + discuss-phase context captured (compact lock-free k-mer table)
+state_head: b600850e18ea4e5ad06704aa1a8ed7052110f791
 progress:
-  total_phases: 4
+  total_phases: 5
   completed_phases: 4
   total_plans: 16
   completed_plans: 9
@@ -24,7 +24,7 @@ milestone_name: milestone
 See: .planning/PROJECT.md (updated 2026-06-30)
 
 **Core value:** Count, query, and merge k-mers at genome scale within practical memory — fast and lean enough to compete with best-in-class tools, from both the CLI and Python.
-**Current focus:** Phase 4 — Benchmark & Validation
+**Current focus:** Phase 5 — Counting Throughput Optimization
 
 ## Current Position
 
