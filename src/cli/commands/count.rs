@@ -15,8 +15,7 @@ use crate::hash::table::KmerCounter;
 use crate::io::discovery::{DiscoveryConfig, FileDiscovery};
 use crate::io::fasta::{validate_fasta_file, FastaProcessor};
 use crate::io::fastq::{validate_fastq_file, FastqProcessor};
-use crate::kmer::canonical::canonical_kmer_u128;
-use crate::kmer::encoding::encode_kmer_bytes_u128;
+use crate::kmer::encoding::RollingKmerEncoder;
 
 /// Bounded record-chunk size for the intra-file per-record rayon `par_iter`
 /// (D-01). The producer loop reads+decompresses sequentially (gzip stays
@@ -386,21 +385,18 @@ fn process_one_record(
     let mut counted: u64 = 0;
     let mut skipped: u64 = 0;
 
-    // Extract and count k-mers
-    for i in 0..=(seq.len() - k) {
-        let kmer_seq = &seq[i..i + k];
-
-        match encode_kmer_bytes_u128(kmer_seq) {
-            Ok(encoded_kmer) => {
-                let final_kmer = if canonical {
-                    match canonical_kmer_u128(encoded_kmer, k) {
-                        Ok(canonical) => canonical,
-                        Err(_) => continue, // Skip invalid k-mers
-                    }
-                } else {
-                    encoded_kmer
-                };
-
+    // Rolling canonical encoder: O(1) per base instead of the previous O(k)
+    // re-encode + O(k) reverse-complement per window (Chorus3 dense.rs
+    // RollingEncoder pattern). Codes are byte-identical to the per-window
+    // encode_kmer_bytes_u128 + canonical_kmer_u128 path (differential battery:
+    // test_rolling_encoder_matches_per_window). A window is emitted only after
+    // k consecutive valid bases; windows overlapping an invalid base are
+    // skipped, matching the old per-window encode-failure accounting.
+    let mut encoder = RollingKmerEncoder::new(k)
+        .map_err(|e| KmerError::ProcessingError(format!("Invalid k-mer size: {}", e)))?;
+    for (j, &byte) in seq.iter().enumerate() {
+        match encoder.push(byte, canonical) {
+            Some(final_kmer) => {
                 // increment_no_total keeps the per-key atomic overflow invariant
                 // (PCOUNT-04); the global total is flushed per chunk by the
                 // producer (add_total_kmers), not per k-mer.
@@ -409,9 +405,12 @@ fn process_one_record(
                 })?;
                 counted += 1;
             }
-            Err(_) => {
-                // Skip k-mers with invalid characters (N, etc.)
-                skipped += 1;
+            None => {
+                // A complete window ends at index j >= k-1; if no valid k-mer
+                // was emitted it contained an invalid character (N, etc.).
+                if j >= k - 1 {
+                    skipped += 1;
+                }
             }
         }
     }

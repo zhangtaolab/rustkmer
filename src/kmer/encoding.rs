@@ -349,9 +349,185 @@ pub fn reverse_complement_u128(encoded: u128, length: usize) -> u128 {
     rc
 }
 
+/// Rolling canonical k-mer encoder — O(1) work per base.
+///
+/// Maintains the forward 2-bit code and its reverse complement incrementally
+/// as bases stream in, replacing the O(k) re-encode (`encode_kmer_bytes_u128`)
+/// plus O(k) reverse-complement (`canonical_kmer_u128`) that the per-window
+/// loop used to do for every k-mer. The emitted codes are **byte-identical** to
+/// that reference path: same A=0/C=1/G=2/T=3 packing, MSB-first within the low
+/// `2k` bits, canonical = lexicographic (numeric) min of forward and reverse
+/// complement.
+///
+/// Recurrences (mask = `(1 << 2k) - 1`, rc_shift = `2*(k-1)`):
+/// * forward = `((forward << 2) | value) & mask` — drops the oldest base.
+/// * reverse = `(reverse >> 2) | ((3 - value) << rc_shift)` — prepends the new
+///   complement at the top, dropping the oldest complement at the bottom.
+///
+/// An invalid base (anything but A/C/G/T, case-insensitive) resets the valid
+/// run; a window is emitted only once `k` consecutive valid bases have been
+/// seen, so windows overlapping an invalid base are skipped exactly as the
+/// per-window `encode` failure path skipped them. Call [`reset`](Self::reset)
+/// between records (the encoder must not carry state across records).
+pub struct RollingKmerEncoder {
+    k: usize,
+    mask: u128,
+    rc_shift: u32,
+    forward: u128,
+    reverse: u128,
+    valid_run: usize,
+}
+
+impl RollingKmerEncoder {
+    /// Create an encoder for k-mers of length `k` (1..=64).
+    pub fn new(k: usize) -> Result<Self, KmerError> {
+        if k == 0 || k > MAX_KMER_SIZE_IN_U128 {
+            return Err(KmerError::InvalidKmerSize(k as u32));
+        }
+        let bits = 2 * k;
+        let mask = if bits >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << bits) - 1
+        };
+        Ok(Self {
+            k,
+            mask,
+            rc_shift: (2 * (k - 1)) as u32,
+            forward: 0,
+            reverse: 0,
+            valid_run: 0,
+        })
+    }
+
+    /// Reset all state (call between records).
+    #[inline]
+    pub fn reset(&mut self) {
+        self.forward = 0;
+        self.reverse = 0;
+        self.valid_run = 0;
+    }
+
+    /// Push one raw base byte. Returns `Some(code)` when a valid k-mer window
+    /// completes (the canonical min if `canonical`, else the forward code), or
+    /// `None` while still building up the first `k` bases or after an invalid
+    /// base reset the run.
+    #[inline]
+    pub fn push(&mut self, byte: u8, canonical: bool) -> Option<u128> {
+        let value = match byte.to_ascii_uppercase() {
+            b'A' => A as u128,
+            b'C' => C as u128,
+            b'G' => G as u128,
+            b'T' => T as u128,
+            _ => {
+                self.reset();
+                return None;
+            }
+        };
+        self.forward = ((self.forward << 2) | value) & self.mask;
+        self.reverse = ((self.reverse >> 2) | ((3 - value) << self.rc_shift)) & self.mask;
+        if self.valid_run < self.k {
+            self.valid_run += 1;
+        }
+        if self.valid_run == self.k {
+            Some(if canonical {
+                self.forward.min(self.reverse)
+            } else {
+                self.forward
+            })
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Differential battery: the rolling encoder must emit byte-identical codes
+    /// to the per-window `encode_kmer_bytes_u128` + `canonical_kmer_u128`
+    /// reference, and the same counted/skipped window accounting, across k
+    /// (incl. the k=32 u64/u128 boundary and k=64 full-width), random sequences,
+    /// invalid bases (N) and lowercase input.
+    #[test]
+    fn test_rolling_encoder_matches_per_window() {
+        use crate::kmer::canonical::canonical_kmer_u128;
+
+        // Deterministic xorshift64 PRNG (no external dep).
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let alphabet = [b'A', b'C', b'G', b'T', b'N', b'a', b'c', b'g', b't', b'n'];
+
+        for &k in &[1usize, 2, 3, 4, 17, 31, 32, 33, 63, 64] {
+            for canonical in [true, false] {
+                for _ in 0..300 {
+                    let len = (next() % 256) as usize;
+                    let seq: Vec<u8> = (0..len)
+                        .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                        .collect();
+
+                    // Reference: per-window encode (+ canonical).
+                    let mut ref_codes: Vec<u128> = Vec::new();
+                    let mut ref_skipped: u64 = 0;
+                    if seq.len() >= k {
+                        for i in 0..=(seq.len() - k) {
+                            match encode_kmer_bytes_u128(&seq[i..i + k]) {
+                                Ok(enc) => {
+                                    let code = if canonical {
+                                        canonical_kmer_u128(enc, k).unwrap()
+                                    } else {
+                                        enc
+                                    };
+                                    ref_codes.push(code);
+                                }
+                                Err(_) => ref_skipped += 1,
+                            }
+                        }
+                    }
+
+                    // Rolling.
+                    let mut encoder = RollingKmerEncoder::new(k).unwrap();
+                    let mut roll_codes: Vec<u128> = Vec::new();
+                    let mut roll_skipped: u64 = 0;
+                    for (j, &byte) in seq.iter().enumerate() {
+                        match encoder.push(byte, canonical) {
+                            Some(code) => roll_codes.push(code),
+                            None => {
+                                if j >= k - 1 {
+                                    roll_skipped += 1;
+                                }
+                            }
+                        }
+                    }
+
+                    assert_eq!(roll_codes, ref_codes, "k={k} canonical={canonical} codes");
+                    assert_eq!(
+                        roll_skipped, ref_skipped,
+                        "k={k} canonical={canonical} skipped"
+                    );
+                    assert_eq!(
+                        roll_codes.len() as u64 + roll_skipped,
+                        (seq.len().saturating_sub(k - 1)) as u64,
+                        "k={k} window accounting"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Invalid k is rejected; k=64 (full u128 width) is accepted.
+    #[test]
+    fn test_rolling_encoder_k_bounds() {
+        assert!(RollingKmerEncoder::new(0).is_err());
+        assert!(RollingKmerEncoder::new(65).is_err());
+        assert!(RollingKmerEncoder::new(64).is_ok());
+    }
 
     #[test]
     fn test_encode_decode_simple() {
