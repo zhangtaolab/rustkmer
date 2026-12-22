@@ -156,14 +156,24 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 | 2. Parallel Counting | 5/5 | Complete    | 2026-07-01 |
 | 3. Memory Safety | 16/16 | Complete    | 2026-12-20 |
 | 4. Benchmark & Validation | 5/5 | Complete    | 2026-12-21 |
-| 5. Counting Throughput Optimization | 0/0 | Not started | - |
+| 5. Counting Throughput Optimization | 0/4 | Not started | - |
 
 ### Phase 5: Counting Throughput Optimization
 
 **Goal:** Close BENCH-02/SC2 (match/beat Jellyfish2 on CRR1936095) by replacing the sharded DashMap with a compact open-addressing lock-free k-mer table (Chorus3-inspired), cutting peak RSS toward jellyfish's ~45 GiB and counting wall toward parity, while preserving the `.rkdb` format and CLI+Python compatibility. Builds on the landed `--threads` fix + batched global total (`c8dd57c`) and rolling canonical encoder (`19bec60`).
 **Requirements**: BENCH-02 (primary); BENCH-01/03/04 as regression guards
 **Depends on:** Phase 4
-**Plans:** 0 plans
+**Plans:** 4 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 5 to break down)
+**Wave 1**
+- [ ] 05-01-PLAN.md — Compact counting core (corrected Design A1': GF(2) store-high/imply-low + AtomicU64 word [raw|count] + AtomicU8 reprobe sidecar + triangular CAS) + tracer byte-identity + unit gates V3/V4/V5 (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 05-02-PLAN.md — KmerCounter facade Dense->Compact integration (API preserved, DashMap oracle + below-floor fallback retained) + differential V1 + deliberate memory-model update V7 + Wide alignment (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 05-03-PLAN.md — Concurrency stress V6 + golden V2 + cgroup peak-RSS measurement infra V8 (slice, scope escape) + deps/FFI/wheel gates V10 + user-scheduled CRR verdict runbook V9 (wave 3)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 05-04-PLAN.md — GATED prefix-bucketed sorted write (D-03 measure-first follow-up, fires only if keys-only CRR-projected end-to-end RSS > jellyfish 45.19 GiB) + byte-identity + re-measure (wave 4)

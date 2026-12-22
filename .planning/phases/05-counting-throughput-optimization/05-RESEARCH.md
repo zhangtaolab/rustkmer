@@ -10,6 +10,8 @@ confidence: HIGH on design/memory math (local-source VERIFIED + executed probes)
 
 # Phase 05 Research: Counting Throughput Optimization
 
+> **DESIGN CORRECTION (planner, executed-probe grounded — implement A1′, NOT A1):** Design A1 below (§2, §10.3–10.4) is **SUPERSEDED by A1′** in `05-01-PLAN.md`. A1's single word `[raw|count]` carries no reprobe index, so (a) iteration j-search is vacuous (the acceptance `home(K)==s-T_j` holds for EVERY j → j=0 always wins → mis-reconstructs reprobed entries; probe k=21/load 0.366 → 553/3000 wrong) and (b) raw-only lookup aliases distinct keys sharing high bits. The research's own "5000/5000" probe ran at load ~5.8e-7 (no reprobing) so never exercised this. **A1′ adds an `AtomicU8` reprobe sidecar (1 B/slot, value j+1)**; lookup uses home-compare verification, iteration reconstructs from stored j. Probe-verified recon/lookup/falsehit=0 across k∈{1,5,15,21,31,32}, load≤1.0, incl same-raw aliasing stress. Revised memory: counting **36 GiB** (9 B/slot), keys-only end-to-end **52.9 GiB**, bucketed **36.1 GiB**. Also §10.3's "Inv·T_j linearity" shortcut is **INVALID** (triangular probing is integer addition mod 2^lsize, not GF(2) XOR). Capacity floor: raw_bits=2k−lsize≤32 → k=31 needs lsize≥30; below floor the facade keeps DashMap. This is D-01 layout discretion; counts/format/API unchanged.
+
 ## 1. Phase Requirements
 
 | ID | Status | Requirement (abridged, verbatim source in REQUIREMENTS.md) | Phase-05 obligation |
@@ -596,15 +598,15 @@ Locked methodology [VERIFIED: PROTOCOL.md §2/§2a/§2b/§5 + report.md]:
 | A8 | Wall parity plausible | lock-free vs RwLock + locality | gzip/sort dominate ⇒ ratio stays >1 | verdict run (user); --no-sort secondary variant isolates counting |
 | A9 | GF(2) matrix hash uniform enough for probe stats | random-matrix theory + simulation | clustering at scale | slice probe-length histogram vs §10.5 |
 
-## 18. Open Questions (planner decisions)
+## 18. Open Questions (planner decisions) — ALL RESOLVED (annotated 2026-12-22, plan revision iteration 1)
 
-1. `--size` → capacity mapping constant (0.7 target load recommended) and HashFull error wording/exit code.
-2. Doubling: defer (recommended) vs implement barrier pattern now. If deferred, error-path test is mandatory.
-3. Bucketed sorted write: gated in-phase follow-up (recommended, D-03 style) vs separate phase. Keys-only first either way.
-4. `dense_memory_tests.rs` constant update strategy (pitfall 15) — deliberate model change, documented in commit.
-5. Relaxed-ordering A/B: in-phase micro-task vs deferred (recommended deferred; AcqRel first on aarch64).
-6. Oracle retention: keep DashMap path as test-only cfg until verdict lands (recommended) vs feature flag surface.
-7. Matrix seed: fixed constant (reproducible) + optional env override for fuzzing — confirm no CLI flag addition needed.
+1. `--size` → capacity mapping constant (0.7 target load recommended) and HashFull error wording/exit code. (RESOLVED — load 0.7 + HashFull: 05-02 `<routing_decision>` (capacity = next_pow2(max(1024, ceil(size/0.7))), decision 1) + 05-01 Task 1 step 4 (typed HashFull error `KmerError::HashTableOverflow("...raise --size...")`, decision 1); 05-02 Task 1 step 2 maps Full → HashTableOverflow through the existing processing-error path.)
+2. Doubling: defer (recommended) vs implement barrier pattern now. If deferred, error-path test is mandatory. (RESOLVED — DEFERRED: 05-01 fixed-capacity design, no growth/rehash; mandatory error-path coverage in 05-01 Task 2 (forced overflow via max_count(3), capacity-floor/clamp units) + 05-02 Task 2 (small-capacity/overflow differential regimes).)
+3. Bucketed sorted write: gated in-phase follow-up (recommended, D-03 style) vs separate phase. Keys-only first either way. (RESOLVED — 05-04 (decision 3): gated in-phase follow-up, fires only if 05-03's measured CRR-projected keys-only end-to-end RSS > 45.19 GiB; keys-only lands first in 05-02/03.)
+4. `dense_memory_tests.rs` constant update strategy (pitfall 15) — deliberate model change, documented in commit. (RESOLVED — 05-02 Task 3: deliberate documented update to the compact capacity model (capacity*9), justification in test doc + commit message, all three existing tests retained.)
+5. Relaxed-ordering A/B: in-phase micro-task vs deferred (recommended deferred; AcqRel first on aarch64). (RESOLVED — DEFERRED: 05-01 `<locked_constraints>` (start AcqRel insert CAS + Acquire loads on aarch64; Relaxed A/B DEFERRED).)
+6. Oracle retention: keep DashMap path as test-only cfg until verdict lands (recommended) vs feature flag surface. (RESOLVED — 05-02 Task 1 step 7 (decision 6): DashMap retained as `#[doc(hidden)] new_dashmap_oracle()` + below-floor fallback until the BENCH-02 verdict; no feature-flag surface.)
+7. Matrix seed: fixed constant (reproducible) + optional env override for fuzzing — confirm no CLI flag addition needed. (RESOLVED — 05-01 Task 1 step 1 (decision 7): fixed seed constant + `RUSTKMER_COMPACT_HASH_SEED` env override for fuzzing ONLY; NO new CLI flag.)
 
 ## 19. Environment Availability (all VERIFIED this session)
 

@@ -2,12 +2,13 @@
 gsd_state_version: "1.0"
 milestone: v1.0
 current_phase: 05
+current_phase_name: Counting Throughput Optimization
 status: planning
-stopped_at: Phase 05 context gathered — ready for planning
-last_updated: "2026-12-22T03:43:19.000Z"
+stopped_at: Phase 05 planned — 4 plans (waves 1-4), plan-checker PASS, ready to execute
+last_updated: "2026-12-22T05:34:10.000Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 5 added + discuss-phase context captured (compact lock-free k-mer table)
-state_head: b600850e18ea4e5ad06704aa1a8ed7052110f791
+last_activity_desc: Phase 5 planning complete — 4 plans (compact A1' core / facade / measurement / gated bucketed write), checker PASS after 2 revision iterations
+state_head: 05d7ce266a90e384683ee5ff5909e6f187d05963
 progress:
   total_phases: 5
   completed_phases: 4
@@ -28,11 +29,11 @@ See: .planning/PROJECT.md (updated 2026-06-30)
 
 ## Current Position
 
-Phase: 04 (complete)
-Plan: 5/5 complete
-Total Plans in Phase: 5
-Status: Phase 4 verified + complete — UAT 10/10 pass, 0 issues; SECURITY 9/9 CLOSED; full suite 598/0/3. All 4 phases executed. BENCH-02 CRR1936095 verdict now MEASURED on this host = `slower` (rustkmer 3.0352× slower, 1.879× peak RSS vs jellyfish 2.3.1; criterion match/beat NOT met → BENCH-02 stays open).
-Last activity: 2026-12-21 — Phase 04 verified (agent-driven UAT) + complete
+Phase: 05 (Counting Throughput Optimization) — READY TO EXECUTE
+Plan: 0/4 executed (planning complete)
+Total Plans in Phase: 4
+Status: Phase 05 planning complete — 4 plans (waves 1→4: compact A1' lock-free core / facade Dense→Compact / concurrency+RSS measurement / gated prefix-bucketed write), plan-checker PASS after 2 revision iterations. BENCH-02 CRR1936095 verdict MEASURED on this host = `slower` (rustkmer 3.0352× wall, 1.879× peak RSS vs jellyfish 2.3.1) → stays open; Phase 5 targets closing it (compact table ~36 GiB counting / ~36.1 GiB bucketed end-to-end vs jellyfish 45.19 GiB, modelled not yet measured).
+Last activity: 2026-12-22 — Phase 05 planning complete (4 plans checked PASS)
 
 Progress: [██████████] 4/4 phases complete (plan counters 16/9 stale — milestone v1.0 heading mismatch #3354/#3642, left at stored values)
 
