@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Phase-resolved peak-RSS measurement for rustkmer (05-V8, plan 05-03).
+"""Phase-resolved peak-RSS measurement for rustkmer (05-V8, plans 05-03/05-04).
+
+Plan 05-04 re-measures the SAME slices after the prefix-bucketed sorted write
+landed (T1): the write phase no longer materializes a full keys-only sort Vec
+(~16.9 GiB at CRR scale); it spills 256 top-8-bit prefix buckets to RAII temp
+files and sorts ONE bucket resident at a time (~0.1 GiB). This script records
+the bucketed counting/write/end-to-end peaks + wall + sampled temp-disk
+high-water, compares against the recorded plan-05-03 keys-only baseline, and
+emits the revised CRR projection (labelled methodology_validation, NEVER
+BENCH-02). The keys-only constants/baseline are retained for the comparison.
 
 Runs the RELEASE rustkmer count CLI inside a memory-bounded systemd user
 scope — the >4 GiB escape from the Hermes worker's 4 GiB cap (RESEARCH
@@ -123,6 +132,40 @@ CRR_KEYS_MODEL_BYTES = CRR_DISTINCT * 8    # keys-only sort Vec<u64> ~16.9 GiB
 JELLYFISH_RSS_GIB = 45.19             # measured jellyfish 2.3.1 CRR peak
 TODAY_RK_END_TO_END_GIB = 84.91       # pre-Phase-5 rustkmer CRR end-to-end
 
+# --- Plan 05-04 prefix-bucketed write model (RESEARCH §10.8 / §11). -----------
+# 256 top-8-bit prefix buckets; ONE bucket resident at a time. The bucket sort
+# Vec holds ceil(distinct/256) records x 12 B (u64 key + u32 count). Fixed
+# buffers: 256 x 64 KiB spill writers + 1 MiB read buffer + 96 KiB read chunk.
+CRR_BUCKET_PREFIX_BITS = 8
+CRR_N_BUCKETS = 2 ** CRR_BUCKET_PREFIX_BITS         # 256
+CRR_BUCKET_RECORD_BYTES = 12
+CRR_BUCKET_VEC_BYTES = (
+    (CRR_DISTINCT + CRR_N_BUCKETS - 1) // CRR_N_BUCKETS * CRR_BUCKET_RECORD_BYTES
+)
+CRR_BUCKET_BUF_BYTES = (
+    CRR_N_BUCKETS * 64 * 1024      # spill BufWriters (BUCKET_SPILL_BUF_BYTES)
+    + 1 * 1024 * 1024              # read BufReader (BUCKET_READ_BUF_BYTES)
+    + 8192 * CRR_BUCKET_RECORD_BYTES   # read chunk (BUCKET_READ_CHUNK_RECORDS)
+)
+CRR_BUCKET_MODEL_BYTES = CRR_BUCKET_VEC_BYTES + CRR_BUCKET_BUF_BYTES
+
+# --- Recorded plan-05-03 KEYS-ONLY baseline (git 155dde5, report-rss-compact).
+# Retained verbatim for the bucketed-vs-keys-only comparison; these are the
+# measured 4M-slice medians BEFORE the bucketed write landed.
+KEYS_ONLY_BASELINE = {
+    "git_sha": "155dde5a082e17ce198ca0e6facb3c07da4cc994",
+    "counting_peak_gib": 9.309,
+    "write_peak_sampled_gib": 16.0,      # cgroup, page-cache-inclusive, capped
+    "end_to_end_peak_gib": 16.0,         # cgroup, capped at MemoryMax
+    "process_peak_rss_gib": 10.955,      # GNU time maxrss — the FAIR metric
+    "wall_median_s": 122.24,
+    "unique_kmers": 261863892,
+    "total_kmers": 479271168,
+    "crr_keys_only_e2e_gib_model": 52.901,
+    "crr_keys_only_e2e_gib_proc_scaled": 50.26,
+    "crr_keys_only_e2e_gib_cgroup_scaled": 93.964,
+}
+
 
 def log(msg):
     print(f"[measure_rss] {msg}", flush=True)
@@ -162,6 +205,40 @@ def _read_int(path):
         return int(Path(path).read_text().strip())
     except (OSError, ValueError):
         return None
+
+
+def _temp_root():
+    """The spill root the rustkmer process uses (std::env::temp_dir == TMPDIR)."""
+    return Path(os.environ.get("TMPDIR", "/tmp"))
+
+
+def _bucket_temp_bytes(root):
+    """Sampled temp-disk high-water: total size of live ``rustkmer-merge-*``
+    bucket subdirs' ``.chunk`` files under the spill root. The prefix-bucketed
+    writer (Plan 05-04) creates ONE process-unique ``rustkmer-merge-*`` subdir
+    per sorted write holding 256 ``rustkmer_sort_*.chunk`` files; RAII removes
+    the whole tree at write end, so this captures the spill high-water while
+    the write phase is live. Best-effort: unreadable entries are skipped."""
+    total = 0
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return 0
+    for d in entries:
+        if not d.name.startswith("rustkmer-merge-"):
+            continue
+        try:
+            if not d.is_dir():
+                continue
+            for f in d.iterdir():
+                if f.name.endswith(".chunk"):
+                    try:
+                        total += f.stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total
 
 
 def fresh_build():
@@ -267,17 +344,27 @@ def run_scoped(argv, unit, memory_max, log_prefix, sample_interval=0.1):
     reader.start()
 
     samples = []
+    temp_root = _temp_root()
+    temp_peak = 0
+    last_temp_check = 0.0
     while True:
         cur = _read_int(cg / "memory.current")
         peak = _read_int(peak_file) if has_peak_file else None
         if cur is not None:
             samples.append((round(time.monotonic() - t0, 3), cur, peak))
+        # Sample the bucketed temp-disk high-water ~4x/s (cheap: one iterdir +
+        # <=256 stats). Throttled so a large TMPDIR does not dominate the loop.
+        now = time.monotonic()
+        if now - last_temp_check >= 0.25:
+            temp_peak = max(temp_peak, _bucket_temp_bytes(temp_root))
+            last_temp_check = now
         if proc.poll() is not None:
             # One final read before --collect tears the scope down.
             cur = _read_int(cg / "memory.current")
             peak = _read_int(peak_file) if has_peak_file else None
             if cur is not None:
                 samples.append((round(time.monotonic() - t0, 3), cur, peak))
+            temp_peak = max(temp_peak, _bucket_temp_bytes(temp_root))
             break
         time.sleep(sample_interval)
     reader.join(timeout=5.0)
@@ -328,6 +415,8 @@ def run_scoped(argv, unit, memory_max, log_prefix, sample_interval=0.1):
         "write_peak_sampled_bytes": write_peak_sampled,
         "end_to_end_peak_bytes": end_to_end_peak,
         "gnu_time_maxrss_kb": time_fields.get("maxrss_kb"),
+        "temp_bucket_peak_bytes": temp_peak,
+        "temp_root": str(temp_root),
         "n_samples": len(samples),
         "samples": samples,
     }
@@ -502,6 +591,8 @@ def micro_slice(size, threads, memory_max):
         "end_to_end_peak_bytes": res["end_to_end_peak_bytes"],
         "end_to_end_peak_gib": _gib(res["end_to_end_peak_bytes"]),
         "gnu_time_maxrss_kb": res["gnu_time_maxrss_kb"],
+        "temp_bucket_peak_bytes": res["temp_bucket_peak_bytes"],
+        "temp_root": res["temp_root"],
         "wall_s": wall,
         "write_marker_t": res["write_marker_t"],
         "completion_marker_t": res["completion_marker_t"],
@@ -515,7 +606,8 @@ def micro_slice(size, threads, memory_max):
     log(f"micro-slice {'PASS' if ok else 'FAIL'}: {json.dumps(checks)}")
     log(f"  totals={stats['total_kmers']}/{stats['unique_kmers']} "
         f"sha={out_sha[:16]}... counting_peak={_gib(cp)} GiB "
-        f"end_to_end={_gib(res['end_to_end_peak_bytes'])} GiB wall={wall:.2f}s")
+        f"end_to_end={_gib(res['end_to_end_peak_bytes'])} GiB wall={wall:.2f}s "
+        f"temp_spill_peak={res['temp_bucket_peak_bytes']} B")
     if not ok:
         log("  ENGAGEMENT/IDENTITY GATE FAILED — see "
             "target/benchmarks/report-rss-micro-slice.json")
@@ -562,6 +654,7 @@ def slice_4m(size, threads, memory_max, repeats):
             "write_peak_sampled_bytes": res["write_peak_sampled_bytes"],
             "end_to_end_peak_bytes": res["end_to_end_peak_bytes"],
             "gnu_time_maxrss_kb": res["gnu_time_maxrss_kb"],
+            "temp_bucket_peak_bytes": res["temp_bucket_peak_bytes"],
             "wall_s": float(res["time_fields"].get(
                 "elapsed_s", res["wall_monotonic_s"])),
             "total_kmers": stats["total_kmers"],
@@ -573,6 +666,8 @@ def slice_4m(size, threads, memory_max, repeats):
         log(f"  counting={_gib(runs[-1]['counting_peak_bytes'])} GiB "
             f"write(sampled)={_gib(runs[-1]['write_peak_sampled_bytes'])} GiB "
             f"end-to-end={_gib(runs[-1]['end_to_end_peak_bytes'])} GiB "
+            f"procRSS={_gib(int(runs[-1]['gnu_time_maxrss_kb']) * 1024 if runs[-1]['gnu_time_maxrss_kb'] is not None else None)} GiB "
+            f"temp_spill={_gib(runs[-1]['temp_bucket_peak_bytes'])} GiB "
             f"wall={runs[-1]['wall_s']:.2f}s "
             f"totals={stats['total_kmers']}/{stats['unique_kmers']}")
 
@@ -607,6 +702,9 @@ def _report_4m(runs, size, threads, memory_max, repeats, meta):
         if r["gnu_time_maxrss_kb"] is not None else None
         for r in runs
     ])
+    # Sampled bucketed temp-disk high-water (rustkmer-merge-* .chunk under
+    # TMPDIR). Direct evidence the prefix-bucketed spill path actually ran.
+    temp_peak = _agg([r.get("temp_bucket_peak_bytes") for r in runs])
 
     # Engagement gate (plan 05-03 anti-vacuity, physically valid at high
     # load): at load ~0.28 essentially every word page of the 2^30 table is
@@ -623,6 +721,17 @@ def _report_4m(runs, size, threads, memory_max, repeats, meta):
             and write["median"] > counting["median"]
         ),
         "totals_deterministic_across_repeats": True,
+        # Plan 05-04: the bucketed spill must actually have run (temp-disk
+        # high-water > 0), and the FAIR process peak RSS must drop below the
+        # recorded keys-only baseline (the full sort Vec is no longer resident).
+        "bucketed_temp_spill_observed": (
+            temp_peak["median"] is not None and temp_peak["median"] > 0
+        ),
+        "process_peak_below_keys_only_baseline": (
+            proc_rss["median"] is not None
+            and proc_rss["median"]
+            < KEYS_ONLY_BASELINE["process_peak_rss_gib"] * GIB
+        ),
     }
     if not all(checks.values()):
         log(f"ERROR: 4M engagement/phase checks failed: {checks} — "
@@ -659,6 +768,17 @@ def _report_4m(runs, size, threads, memory_max, repeats, meta):
                        if scaled_keys is not None else None)
     proj_proc_scaled_e2e = (CRR_TABLE_BYTES + proc_scaled_keys
                             if proc_scaled_keys is not None else None)
+
+    # --- Plan 05-04 BUCKETED projection (the landed write path). -------------
+    # Model: counting table (36 GiB) + ONE resident bucket sort Vec
+    # (ceil(distinct/256) x 12 B) + fixed spill/read buffers (~17 MiB).
+    bucketed_model_e2e = CRR_TABLE_BYTES + CRR_BUCKET_MODEL_BYTES
+    # Measurement-scaled (process RSS): scale THIS slice's process write delta
+    # onto CRR distinct. Upper-ish: the delta includes fixed I/O buffers and
+    # sort scratch scaled by distinct, so it over-estimates the pure bucket Vec
+    # (which is the dominant, linearly-scaling term). The model above is cleaner.
+    bucketed_proc_scaled_e2e = (CRR_TABLE_BYTES + proc_scaled_keys
+                                if proc_scaled_keys is not None else None)
     projection = {
         "label": "methodology_validation",
         "crr_distinct": CRR_DISTINCT,
@@ -672,28 +792,59 @@ def _report_4m(runs, size, threads, memory_max, repeats, meta):
         "slice_bytes_per_distinct_write": (
             round(write_delta / distinct, 3)
             if write_delta is not None and distinct else None),
-        "crr_keys_bytes_measurement_scaled": (
-            int(scaled_keys) if scaled_keys is not None else None),
+        # Keys-only MODEL projection (constant 8 B/distinct — genuinely the
+        # pre-05-04 keys-only sort cost, independent of this bucketed run).
         "crr_end_to_end_gib_model": _gib(proj_model_e2e),
-        "crr_end_to_end_gib_measurement_scaled": _gib(proj_scaled_e2e),
+        # Keys-only process-RSS-scaled / cgroup-scaled projections are the
+        # RECORDED plan-05-03 measurements (git 155dde5), NOT recomputed from
+        # this bucketed run (whose write delta is now ~0). Sourced verbatim
+        # from the baseline so the comparison is honest.
+        "crr_keys_only_e2e_gib_proc_scaled":
+            KEYS_ONLY_BASELINE["crr_keys_only_e2e_gib_proc_scaled"],
+        "crr_keys_only_e2e_gib_cgroup_scaled":
+            KEYS_ONLY_BASELINE["crr_keys_only_e2e_gib_cgroup_scaled"],
         "slice_process_write_minus_counting_bytes": proc_write_delta,
-        "crr_keys_bytes_process_rss_scaled": (
+        # Current-run (BUCKETED) measurement-scaled write extra: cgroup delta
+        # (page-cache-inclusive UPPER BOUND) and process-RSS delta (cleaner).
+        "crr_bucketed_write_extra_cgroup_scaled": (
+            int(scaled_keys) if scaled_keys is not None else None),
+        "crr_bucketed_write_extra_proc_scaled": (
             int(proc_scaled_keys) if proc_scaled_keys is not None else None),
-        "crr_end_to_end_gib_process_rss_scaled": _gib(proj_proc_scaled_e2e),
+        "crr_bucketed_end_to_end_gib_cgroup_scaled": _gib(proj_scaled_e2e),
         "jellyfish_rss_gib": JELLYFISH_RSS_GIB,
         "pre_phase5_rk_end_to_end_gib": TODAY_RK_END_TO_END_GIB,
         "keys_only_projection_exceeds_jellyfish": (
             proj_model_e2e > JELLYFISH_RSS_GIB * GIB),
         "plan04_bucketed_write_gate_fires": (
             proj_model_e2e > JELLYFISH_RSS_GIB * GIB),
+        # --- Plan 05-04 bucketed (landed) projection ---
+        "write_path": "prefix_bucketed_256",
+        "crr_bucket_prefix_bits": CRR_BUCKET_PREFIX_BITS,
+        "crr_n_buckets": CRR_N_BUCKETS,
+        "crr_bucket_record_bytes": CRR_BUCKET_RECORD_BYTES,
+        "crr_bucket_vec_bytes_model": CRR_BUCKET_VEC_BYTES,
+        "crr_bucket_vec_gib_model": _gib(CRR_BUCKET_VEC_BYTES),
+        "crr_bucket_buf_bytes_model": CRR_BUCKET_BUF_BYTES,
+        "crr_bucket_write_extra_gib_model": _gib(CRR_BUCKET_MODEL_BYTES),
+        "crr_bucketed_end_to_end_gib_model": _gib(bucketed_model_e2e),
+        "crr_bucketed_end_to_end_gib_process_rss_scaled": _gib(
+            bucketed_proc_scaled_e2e),
+        "bucketed_projection_beats_jellyfish": (
+            bucketed_model_e2e < JELLYFISH_RSS_GIB * GIB),
+        "bucketed_vs_jellyfish_ratio_model": round(
+            bucketed_model_e2e / (JELLYFISH_RSS_GIB * GIB), 4),
+        "keys_only_baseline_05_03": KEYS_ONLY_BASELINE,
         "note": ("Projection only — NOT a measured CRR result. BENCH-02 is "
                  "NOT claimed; the CRR1936095 verdict run is user-scheduled "
-                 "(D-04, 05-V9 MANUAL). Three keys-only end-to-end estimates: "
-                 "model (8 B/distinct), process-RSS-scaled (cleaner, from GNU "
-                 "time maxrss), and cgroup-scaled (UPPER BOUND — the cgroup "
-                 "write peak is page-cache-inclusive and capped at MemoryMax). "
-                 "All exceed jellyfish 45.19 GiB, so Plan 04's prefix-bucketed "
-                 "write gate is engaged."),
+                 "(D-04, 05-V9 MANUAL). The KEYS-ONLY projections (model "
+                 "8 B/distinct = 52.901 GiB, process-RSS-scaled 50.26 GiB, "
+                 "cgroup-scaled upper bound 93.964 GiB) all exceed jellyfish "
+                 "45.19 GiB, so Plan 04's prefix-bucketed write gate FIRED and "
+                 "the bucketed write was implemented. The BUCKETED projection "
+                 "(counting 36 GiB + ONE resident bucket ~0.1 GiB) is ~36.1 GiB "
+                 "model = 0.80x jellyfish — BELOW 45.19 GiB. This is a "
+                 "projection, NOT a measured CRR result; wall parity remains "
+                 "MEDIUM/LOW confidence until the user-scheduled verdict run."),
     }
 
     summary = {
@@ -716,6 +867,9 @@ def _report_4m(runs, size, threads, memory_max, repeats, meta):
         "end_to_end_peak_gib": {k: _gib(v) for k, v in e2e.items()},
         "process_peak_rss_bytes": proc_rss,
         "process_peak_rss_gib": {k: _gib(v) for k, v in proc_rss.items()},
+        "write_path": "prefix_bucketed_256",
+        "temp_bucket_peak_bytes": temp_peak,
+        "temp_bucket_peak_gib": {k: _gib(v) for k, v in temp_peak.items()},
         "wall_s": wall,
         "runs": runs,
         "checks": checks,
@@ -737,11 +891,18 @@ def _report_4m(runs, size, threads, memory_max, repeats, meta):
     log(f"4M slice DONE: counting median={_gib(counting['median'])} GiB, "
         f"write(sampled) median={_gib(write['median'])} GiB, "
         f"end-to-end median={_gib(e2e['median'])} GiB, "
+        f"procRSS median={_gib(proc_rss['median'])} GiB, "
+        f"temp_spill median={_gib(temp_peak['median'])} GiB, "
         f"wall median={wall['median']:.2f}s")
-    log(f"  CRR projection (methodology_validation): model end-to-end "
-        f"{_gib(proj_model_e2e)} GiB vs jellyfish {JELLYFISH_RSS_GIB} GiB "
-        "-> Plan-04 bucketed gate fires" if projection[
-            "plan04_bucketed_write_gate_fires"] else "  projection below gate")
+    log(f"  keys-only baseline (05-03): procRSS "
+        f"{KEYS_ONLY_BASELINE['process_peak_rss_gib']} GiB -> bucketed procRSS "
+        f"{_gib(proc_rss['median'])} GiB (drop "
+        f"{round(KEYS_ONLY_BASELINE['process_peak_rss_gib'] - (proc_rss['median'] or 0) / GIB, 3)} GiB)")
+    log(f"  CRR projection (methodology_validation): BUCKETED model end-to-end "
+        f"{_gib(bucketed_model_e2e)} GiB ({projection['bucketed_vs_jellyfish_ratio_model']}x "
+        f"jellyfish {JELLYFISH_RSS_GIB} GiB) -> beats jellyfish: "
+        f"{projection['bucketed_projection_beats_jellyfish']}; keys-only model "
+        f"{_gib(proj_model_e2e)} GiB (gate fired)")
     log("  reports: target/benchmarks/report-rss-compact.{json,md}")
     return 0
 
@@ -781,6 +942,7 @@ def report_only_4m(size, threads, memory_max, repeats):
             "write_peak_sampled_bytes": res["write_peak_sampled_bytes"],
             "end_to_end_peak_bytes": res["end_to_end_peak_bytes"],
             "gnu_time_maxrss_kb": res["gnu_time_maxrss_kb"],
+            "temp_bucket_peak_bytes": res.get("temp_bucket_peak_bytes"),
             "wall_s": float(res["time_fields"].get(
                 "elapsed_s", res["wall_monotonic_s"])),
             "total_kmers": stats["total_kmers"],
@@ -798,13 +960,25 @@ def _write_markdown(s):
     cp, wp, ep, wall = (s["counting_peak_gib"], s["write_peak_sampled_gib"],
                         s["end_to_end_peak_gib"], s["wall_s"])
     pr = s["process_peak_rss_gib"]
+    tp = s.get("temp_bucket_peak_gib", {"median": None, "min": None, "max": None})
     p = s["crr_projection"]
+    base = p.get("keys_only_baseline_05_03", {})
     lines = [
-        "# rustkmer compact-core peak-RSS report (plan 05-03, 05-V8)",
+        "# rustkmer compact-core peak-RSS report — PREFIX-BUCKETED write "
+        "(plan 05-04, 05-V8 re-measure)",
         "",
         f"**Label: `methodology_validation`** — 4M-record CRR1936095 slice, "
         "NOT the BENCH-02 milestone. BENCH-02 is NOT claimed; the CRR "
         "verdict run is user-scheduled (D-04, 05-V9 MANUAL).",
+        "",
+        f"**Write path: `{s.get('write_path', 'prefix_bucketed_256')}`** — the "
+        "pure-compact sorted branch partitions canonical keys by their top 8 "
+        "bits into 256 prefix buckets, spills each to a RAII temp file "
+        "(TempFileManager + temp_lifecycle startup sweep, NEVER memory-mapped, "
+        "bounded read_exact), and sorts ONE bucket resident at a time "
+        "(~0.1 GiB at CRR) in ascending bucket order → globally sorted → "
+        "BYTE-IDENTICAL .rkdb. The keys-only full-sort Vec (~16.9 GiB at CRR) "
+        "is no longer materialized.",
         "",
         f"- git: `{s['git_sha']}`  rustc: `{s['rustc']}`",
         f"- host: {s['host'].get('nproc', '?')} cores, "
@@ -830,6 +1004,8 @@ def _write_markdown(s):
         f"{ep['min']} | {ep['max']} |",
         f"| **process peak RSS (GNU time maxrss)** | {pr['median']} | "
         f"{pr['min']} | {pr['max']} |",
+        f"| bucketed temp-disk high-water (sampled) | {tp['median']} | "
+        f"{tp['min']} | {tp['max']} |",
         "",
         f"Wall median {wall['median']:.2f}s (min {wall['min']:.2f}s, "
         f"max {wall['max']:.2f}s).",
@@ -837,16 +1013,41 @@ def _write_markdown(s):
         "**Metric caveat (honest reporting):** the cgroup `memory.peak` / "
         "`memory.current` rows are a SUPERSET of process RSS — the scope also "
         "charges reclaimable page cache (input `.gz` reads + output `.rkdb` "
-        "writes) and `gunzip` decompression children, and the write/end-to-end "
-        "cgroup peaks plateau at the `MemoryMax` cap (16 GiB), so they are "
-        "page-cache-inclusive UPPER BOUNDS, not clean process RSS. The "
-        "**GNU-time process maxrss** row is the fair-comparison metric (matches "
-        "how jellyfish's 45.19 GiB was measured). The counting-phase cgroup "
-        "peak (~9 GiB compact table, sampled at the write-start marker before "
-        "the output write fills page cache) is the clean compact-engagement "
-        "signal (>= 8 GiB anti-vacuity floor).",
+        "writes + the bucketed temp `.chunk` spill) and `gunzip` decompression "
+        "children, and the write/end-to-end cgroup peaks plateau at the "
+        "`MemoryMax` cap (16 GiB), so they are page-cache-inclusive UPPER "
+        "BOUNDS, not clean process RSS. The **GNU-time process maxrss** row is "
+        "the fair-comparison metric (matches how jellyfish's 45.19 GiB was "
+        "measured). The counting-phase cgroup peak (~9 GiB compact table, "
+        "sampled at the write-start marker before the output write fills page "
+        "cache) is the clean compact-engagement signal (>= 8 GiB anti-vacuity "
+        "floor). The temp-disk row is the sampled spill high-water "
+        "(`rustkmer-merge-*` `.chunk` under TMPDIR), direct evidence the "
+        "bucketed path ran.",
         "",
         s["phase_boundary_note"],
+        "",
+        "## Bucketed vs keys-only (4M slice, process peak RSS — the fair metric)",
+        "",
+        "| metric | keys-only (05-03 baseline) | bucketed (05-04, this run) |",
+        "|---|---|---|",
+        f"| process peak RSS GiB | {base.get('process_peak_rss_gib', '?')} | "
+        f"{pr['median']} |",
+        f"| counting peak GiB (cgroup) | {base.get('counting_peak_gib', '?')} | "
+        f"{cp['median']} |",
+        f"| write peak GiB (cgroup, capped) | "
+        f"{base.get('write_peak_sampled_gib', '?')} | {wp['median']} |",
+        f"| wall median s | {base.get('wall_median_s', '?')} | "
+        f"{wall['median']:.2f} |",
+        f"| temp-disk spill GiB | 0 (in-memory sort) | {tp['median']} |",
+        "",
+        f"The keys-only baseline (git `{base.get('git_sha', '?')[:12]}`) "
+        f"materialized a full sort Vec on top of the counting table → process "
+        f"peak RSS {base.get('process_peak_rss_gib', '?')} GiB. The bucketed "
+        f"write holds only ONE bucket resident → process peak RSS "
+        f"{pr['median']} GiB. The cgroup write/e2e peaks remain capped at "
+        "MemoryMax (page cache from the temp spill + output write), so the "
+        "process-RSS row is the meaningful improvement signal.",
         "",
         "## CRR projection (methodology_validation — projection, NOT measured)",
         "",
@@ -854,36 +1055,52 @@ def _write_markdown(s):
         f"{p['crr_size_hint']:,} -> capacity 2^32 slots",
         f"- counting table model: 2^32 x 9 B = "
         f"{p['crr_counting_table_gib_model']} GiB",
+        "",
+        "**Keys-only (pre-05-04, gate input — retained for comparison):**",
         f"- keys-only sort model: 8 B/distinct = {p['crr_keys_gib_model']} GiB",
-        f"- cgroup-scaled write delta (UPPER BOUND, page-cache-inclusive): "
-        f"{p['slice_bytes_per_distinct_write']} B/distinct -> "
-        f"{_gib(p['crr_keys_bytes_measurement_scaled'])} GiB at CRR scale",
-        f"- process-RSS-scaled write delta (cleaner, GNU time): "
-        f"{_gib(p['crr_keys_bytes_process_rss_scaled'])} GiB at CRR scale",
         f"- **projected keys-only end-to-end: "
         f"{p['crr_end_to_end_gib_model']} GiB (model) / "
-        f"{p['crr_end_to_end_gib_process_rss_scaled']} GiB (process-RSS-scaled) "
-        f"/ {p['crr_end_to_end_gib_measurement_scaled']} GiB "
-        "(cgroup-scaled upper bound)**",
-        f"- jellyfish 2.3.1 measured CRR peak: {p['jellyfish_rss_gib']} GiB; "
-        f"pre-Phase-5 rustkmer end-to-end: {p['pre_phase5_rk_end_to_end_gib']} GiB",
+        f"{p['crr_keys_only_e2e_gib_proc_scaled']} GiB (process-RSS-scaled, "
+        f"05-03 recorded) / {p['crr_keys_only_e2e_gib_cgroup_scaled']} GiB "
+        "(cgroup-scaled upper bound, 05-03 recorded)**",
         f"- keys-only projection exceeds jellyfish: "
         f"{p['keys_only_projection_exceeds_jellyfish']} -> Plan-04 "
-        "prefix-bucketed write gate FIRES",
+        "prefix-bucketed write gate FIRED (implemented)",
+        "",
+        "**Bucketed (05-04, landed write path):**",
+        f"- {p['crr_n_buckets']} top-{p['crr_bucket_prefix_bits']}-bit prefix "
+        f"buckets; ONE resident bucket sort Vec = "
+        f"ceil(distinct/{p['crr_n_buckets']}) x {p['crr_bucket_record_bytes']} B "
+        f"= {p['crr_bucket_vec_gib_model']} GiB",
+        f"- fixed spill/read buffers model: "
+        f"{_gib(p['crr_bucket_buf_bytes_model'])} GiB; total bucketed write "
+        f"extra = {p['crr_bucket_write_extra_gib_model']} GiB",
+        f"- **projected BUCKETED end-to-end: "
+        f"{p['crr_bucketed_end_to_end_gib_model']} GiB (model) / "
+        f"{p['crr_bucketed_end_to_end_gib_process_rss_scaled']} GiB "
+        f"(process-RSS-scaled) / {p['crr_bucketed_end_to_end_gib_cgroup_scaled']} "
+        "GiB (cgroup-scaled upper bound, page-cache-inclusive)**",
+        f"- jellyfish 2.3.1 measured CRR peak: {p['jellyfish_rss_gib']} GiB; "
+        f"pre-Phase-5 rustkmer end-to-end: {p['pre_phase5_rk_end_to_end_gib']} GiB",
+        f"- **bucketed model {p['crr_bucketed_end_to_end_gib_model']} GiB = "
+        f"{p['bucketed_vs_jellyfish_ratio_model']}x jellyfish -> beats "
+        f"jellyfish: {p['bucketed_projection_beats_jellyfish']}**",
         "",
         p["note"],
         "",
         "## Per-repeat detail",
         "",
-        "| repeat | counting GiB | write GiB | end-to-end GiB | proc RSS GiB | wall s |",
-        "|---|---|---|---|---|---|",
+        "| repeat | counting GiB | write GiB | end-to-end GiB | proc RSS GiB "
+        "| temp GiB | wall s |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in s["runs"]:
         lines.append(
             f"| {r['repeat']} | {_gib(r['counting_peak_bytes'])} | "
             f"{_gib(r['write_peak_sampled_bytes'])} | "
             f"{_gib(r['end_to_end_peak_bytes'])} | "
-            f"{_gib(int(r['gnu_time_maxrss_kb']) * 1024 if r['gnu_time_maxrss_kb'] is not None else None)} | {r['wall_s']:.2f} |"
+            f"{_gib(int(r['gnu_time_maxrss_kb']) * 1024 if r['gnu_time_maxrss_kb'] is not None else None)} | "
+            f"{_gib(r.get('temp_bucket_peak_bytes'))} | {r['wall_s']:.2f} |"
         )
     lines += [
         "",
