@@ -83,6 +83,8 @@ nav:
       - Concepts: user-guide/concepts.md
       - N-read Semantics: user-guide/n-read-semantics.md
       - Examples: user-guide/examples.md
+      - Genome Profile: guides/genomescope.md
+      - Smudgeplot: guides/smudgeplot.md
   - API Reference:
       - Overview: api-reference/overview.md
       - KmerCounter: api-reference/kmercounter.md
@@ -98,6 +100,7 @@ nav:
       - Statistics: examples/statistics.md
       - Data Export: examples/data-export.md
       - Advanced Features: examples/advanced.md
+      - Genome Profiling: examples/genome-profiling.md
   - Developer Guide:
       - Development: guides/development.md
       - Testing: guides/testing.md

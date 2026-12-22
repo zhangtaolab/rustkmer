@@ -147,6 +147,7 @@ python/rustkmer/*.so
 python/rustkmer/*.cpython-*.so
 #
 .claude/
+.opencode/
 .serena/
 .spekrit/
 .specify/
@@ -242,3 +243,6 @@ merged_test*.rkd
 
 # Benchmark harness scratch artifacts (slices, .rkdb, scratch results)
 scripts/bench/scratch/
+
+# Local raw-data acceptance runs (FASTQ, RKDB, reports; never commit)
+/data/SRR3265401/
