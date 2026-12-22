@@ -649,6 +649,98 @@ impl RollingEncoder {
     }
 }
 
+/// Rolling canonical k-mer encoder — O(1) work per base.
+///
+/// Maintains the forward 2-bit code and its reverse complement incrementally
+/// as bases stream in, replacing the O(k) re-encode (`encode_kmer_bytes_u128`)
+/// plus O(k) reverse-complement (`canonical_kmer_u128`) that the per-window
+/// loop used to do for every k-mer. The emitted codes are **byte-identical** to
+/// that reference path: same A=0/C=1/G=2/T=3 packing, MSB-first within the low
+/// `2k` bits, canonical = lexicographic (numeric) min of forward and reverse
+/// complement.
+///
+/// Recurrences (mask = `(1 << 2k) - 1`, rc_shift = `2*(k-1)`):
+/// * forward = `((forward << 2) | value) & mask` — drops the oldest base.
+/// * reverse = `(reverse >> 2) | ((3 - value) << rc_shift)` — prepends the new
+///   complement at the top, dropping the oldest complement at the bottom.
+///
+/// An invalid base (anything but A/C/G/T, case-insensitive) resets the valid
+/// run; a window is emitted only once `k` consecutive valid bases have been
+/// seen, so windows overlapping an invalid base are skipped exactly as the
+/// per-window `encode` failure path skipped them. Call [`reset`](Self::reset)
+/// between records (the encoder must not carry state across records).
+pub struct RollingKmerEncoder {
+    k: usize,
+    mask: u128,
+    rc_shift: u32,
+    forward: u128,
+    reverse: u128,
+    valid_run: usize,
+}
+
+impl RollingKmerEncoder {
+    /// Create an encoder for k-mers of length `k` (1..=64).
+    pub fn new(k: usize) -> Result<Self, KmerError> {
+        if k == 0 || k > MAX_KMER_SIZE_IN_U128 {
+            return Err(KmerError::InvalidKmerSize(k as u32));
+        }
+        let bits = 2 * k;
+        let mask = if bits >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << bits) - 1
+        };
+        Ok(Self {
+            k,
+            mask,
+            rc_shift: (2 * (k - 1)) as u32,
+            forward: 0,
+            reverse: 0,
+            valid_run: 0,
+        })
+    }
+
+    /// Reset all state (call between records).
+    #[inline]
+    pub fn reset(&mut self) {
+        self.forward = 0;
+        self.reverse = 0;
+        self.valid_run = 0;
+    }
+
+    /// Push one raw base byte. Returns `Some(code)` when a valid k-mer window
+    /// completes (the canonical min if `canonical`, else the forward code), or
+    /// `None` while still building up the first `k` bases or after an invalid
+    /// base reset the run.
+    #[inline]
+    pub fn push(&mut self, byte: u8, canonical: bool) -> Option<u128> {
+        let value = match byte.to_ascii_uppercase() {
+            b'A' => A as u128,
+            b'C' => C as u128,
+            b'G' => G as u128,
+            b'T' => T as u128,
+            _ => {
+                self.reset();
+                return None;
+            }
+        };
+        self.forward = ((self.forward << 2) | value) & self.mask;
+        self.reverse = ((self.reverse >> 2) | ((3 - value) << self.rc_shift)) & self.mask;
+        if self.valid_run < self.k {
+            self.valid_run += 1;
+        }
+        if self.valid_run == self.k {
+            Some(if canonical {
+                self.forward.min(self.reverse)
+            } else {
+                self.forward
+            })
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

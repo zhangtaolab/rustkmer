@@ -4,6 +4,7 @@
 
 pub mod args;
 pub mod count;
+pub mod count_compact;
 pub mod dump;
 pub mod fuzzy;
 pub mod merge;
