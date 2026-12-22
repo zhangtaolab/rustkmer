@@ -95,6 +95,10 @@ Progress: [██████████] 4/4 phases complete (plan counters 16
 
 ## Accumulated Context
 
+### Roadmap Evolution
+
+- Phase 5 added: Counting Throughput Optimization (close BENCH-02/SC2 via compact lock-free k-mer table; Chorus3 memory-optimization reference)
+
 ### Decisions
 
 Decisions are logged in PROJECT.md Key Decisions table.

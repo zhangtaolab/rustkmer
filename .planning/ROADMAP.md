@@ -17,6 +17,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Parallel Counting** - Implement lock-free concurrent counting for multi-core speedup (completed 2026-07-01)
 - [x] **Phase 3: Memory Safety** - Bounded merge routing and dense k-mer storage (completed 2026-12-20)
 - [x] **Phase 4: Benchmark & Validation** - Reproducible harness and Jellyfish2 comparison on CRR1936095 (completed 2026-12-21)
+- [ ] **Phase 5: Counting Throughput Optimization**
 
 ## Phase Details
 
@@ -147,7 +148,7 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -155,3 +156,14 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 2. Parallel Counting | 5/5 | Complete    | 2026-07-01 |
 | 3. Memory Safety | 16/16 | Complete    | 2026-12-20 |
 | 4. Benchmark & Validation | 5/5 | Complete    | 2026-12-21 |
+| 5. Counting Throughput Optimization | 0/0 | Not started | - |
+
+### Phase 5: Counting Throughput Optimization
+
+**Goal:** Close BENCH-02/SC2 (match/beat Jellyfish2 on CRR1936095) by replacing the sharded DashMap with a compact open-addressing lock-free k-mer table (Chorus3-inspired), cutting peak RSS toward jellyfish's ~45 GiB and counting wall toward parity, while preserving the `.rkdb` format and CLI+Python compatibility. Builds on the landed `--threads` fix + batched global total (`c8dd57c`) and rolling canonical encoder (`19bec60`).
+**Requirements**: BENCH-02 (primary); BENCH-01/03/04 as regression guards
+**Depends on:** Phase 4
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 5 to break down)
