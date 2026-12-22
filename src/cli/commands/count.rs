@@ -747,13 +747,13 @@ fn output_binary_format(
         magic: *DATABASE_MAGIC,
         version: DATABASE_VERSION,
         kmer_size: counter.get_kmer_length() as u8,
-        total_kmers: kmer_count as u64,
+        total_kmers: kmer_count,
         sorted: sort,
         data_offset: 42, // Fixed header size for RKDB format
         index_offset: 0,
         canonical: counter.canonical_mode(),
-        unique_kmers: kmer_count as u64, // Same as total_kmers for now
-        file_size: 0, // In-memory only; not serialized (matches canonical writer)
+        unique_kmers: kmer_count, // Same as total_kmers for now
+        file_size: 0,             // In-memory only; not serialized (matches canonical writer)
     };
 
     if !quiet {

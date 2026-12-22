@@ -67,7 +67,7 @@ fn generated_corpus(n_reads: usize, read_len: usize, seed: u64) -> Vec<String> {
         state ^= state << 17;
         state
     };
-    let bases = [b'A', b'C', b'G', b'T'];
+    let bases = *b"ACGT";
     (0..n_reads)
         .map(|_| {
             (0..read_len)

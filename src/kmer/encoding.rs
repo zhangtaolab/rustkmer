@@ -462,7 +462,7 @@ mod tests {
             state ^= state << 17;
             state
         };
-        let alphabet = [b'A', b'C', b'G', b'T', b'N', b'a', b'c', b'g', b't', b'n'];
+        let alphabet = *b"ACGTNacgtn";
 
         for &k in &[1usize, 2, 3, 4, 17, 31, 32, 33, 63, 64] {
             for canonical in [true, false] {
