@@ -31,6 +31,9 @@ pub mod io;
 pub mod kmer;
 pub mod memory;
 pub mod output;
+pub mod profile;
+pub mod report;
+pub mod smudgeplot;
 
 // Re-export key types for convenience
 pub use error::{KmerError, ProcessingError, ProcessingResult};

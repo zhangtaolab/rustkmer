@@ -24,6 +24,21 @@ fn main() -> anyhow::Result<()> {
 
     // Execute the appropriate command
     match args.command {
+        rustkmer::cli::args::Commands::Histogram(args) => {
+            rustkmer::cli::commands::histogram::execute_histogram(args)?;
+        }
+        rustkmer::cli::args::Commands::FastqStats(args) => {
+            rustkmer::cli::commands::fastq_stats::execute_fastq_stats(args)?;
+        }
+        rustkmer::cli::args::Commands::LineageAudit(args) => {
+            rustkmer::cli::commands::lineage_audit::execute_lineage_audit(args)?;
+        }
+        rustkmer::cli::args::Commands::Profile(args) => {
+            rustkmer::cli::commands::profile::execute_profile(args)?;
+        }
+        rustkmer::cli::args::Commands::Smudgeplot(args) => {
+            rustkmer::cli::commands::smudgeplot::execute_smudgeplot(args)?;
+        }
         rustkmer::cli::args::Commands::Count { .. } => {
             rustkmer::cli::commands::count::execute_count(&args)?;
         }
