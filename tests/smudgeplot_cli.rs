@@ -78,13 +78,19 @@ fn normalized_files(directory: &Path) -> Vec<(String, String)> {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
+    let raw_directory = directory.display().to_string();
+    // JSON strings escape Windows path separators (\ -> \\); replace the
+    // escaped form first so raw replacement cannot match half a separator.
+    let escaped_directory = raw_directory.replace('\\', "\\\\");
     names
         .into_iter()
         .map(|name| {
             let content = fs::read_to_string(directory.join(&name)).unwrap();
             (
                 name,
-                content.replace(&directory.display().to_string(), "<OUTPUT>"),
+                content
+                    .replace(&escaped_directory, "<OUTPUT>")
+                    .replace(&raw_directory, "<OUTPUT>"),
             )
         })
         .collect()
