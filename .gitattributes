@@ -1,0 +1,3 @@
+# Golden fixture manifest is pinned by SHA-256 of its raw committed bytes.
+# Force LF on every platform so a Windows checkout hashes to the same value.
+tests/fixtures/golden_manifest.sha256 text eol=lf

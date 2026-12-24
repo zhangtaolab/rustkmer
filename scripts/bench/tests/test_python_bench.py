@@ -643,7 +643,7 @@ class TestBaselineIdentityGuards(unittest.TestCase):
 
     def test_provenance_platform_mismatch_raises(self):
         baseline = self.fresh()
-        baseline["provenance"]["platform"] = "linux-x86_64"
+        baseline["provenance"]["platform"] = f"{self.host}-mismatch"
         with self.assertRaises(ValueError):
             self.check(baseline)
 
