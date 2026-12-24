@@ -590,8 +590,14 @@ mod tests {
     use std::io::Write;
     use tempfile::NamedTempFile;
 
+    // Serialize tests that read process-global RUSTKMER_* env vars. `test_env_overrides`
+    // sets them; without this lock a concurrent config read can observe a leaked override
+    // (pre-existing parallel race: default_k 21 instead of the expected 25/31).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn test_default_config() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let manager = ConfigManager::new();
         let config = manager.get_config();
 
@@ -602,6 +608,7 @@ mod tests {
 
     #[test]
     fn test_env_overrides() {
+        let _guard = ENV_LOCK.lock().unwrap();
         // Set temporary environment variables
         unsafe {
             env::set_var("RUSTKMER_DEFAULT_K", "21");
@@ -625,6 +632,7 @@ mod tests {
 
     #[test]
     fn test_config_file_operations() -> Result<()> {
+        let _guard = ENV_LOCK.lock().unwrap();
         // Create a temporary config file
         let mut temp_file = NamedTempFile::new()?;
         let config_content = r#"
@@ -671,6 +679,7 @@ level = "info"
 
     #[test]
     fn test_operation_config() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let manager = ConfigManager::new();
         manager.load().unwrap();
 

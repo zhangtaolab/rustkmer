@@ -267,7 +267,7 @@ fn parse_rkdb_bytes(bytes: &[u8]) -> Result<(DatabaseHeader, Vec<(u128, u32)>)> 
         );
     }
     let body = &bytes[RKDB_V2_HEADER_BYTES..];
-    if body.len() % RKDB_V2_RECORD_BYTES != 0 {
+    if !body.len().is_multiple_of(RKDB_V2_RECORD_BYTES) {
         bail!(
             "data section is {} bytes, not a whole number of {RKDB_V2_RECORD_BYTES}-byte \
              records — trailing partial record",

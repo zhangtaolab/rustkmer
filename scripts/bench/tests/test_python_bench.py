@@ -829,6 +829,18 @@ class TestSyntheticController(ControllerHarness):
         self.assertIn("zero", err)
         self.assertFalse(self.out.exists())
 
+    def test_bare_python_name_resolves_via_path(self):
+        """--python python3 (bare command name) resolves through PATH."""
+        import shutil
+
+        if shutil.which("python3") is None:
+            self.skipTest("no bare python3 on PATH")
+        argv = self.synthetic_argv()
+        argv[argv.index("--python") + 1] = "python3"
+        code, out, err = self.run_main(argv)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.out.exists())
+
     def test_shadowed_module_exits_2(self):
         outside = self.root / "elsewhere" / "pyrustkmer.so"
         code, _, err = self.run_main(
