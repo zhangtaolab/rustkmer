@@ -3,6 +3,8 @@
 //! Provides concurrent hash table implementation for efficient k-mer counting
 //! with support for overflow storage and memory optimization.
 
+pub mod compact;
+pub mod compact_counter;
 pub mod filtering;
 pub mod local;
 pub mod matrix;
