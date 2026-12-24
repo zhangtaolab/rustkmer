@@ -20,9 +20,9 @@ rustkmer binary or an OS sampler for the unit-level cases:
     `proc-task`, anything else `unsupported` (exit 2, never a false PASS);
   * end-to-end negative controls run the real helper against small stub
     binaries: a stub that holds N+1 OS threads must produce a measured RED
-    (exit 1, observed=5, requested=4, child_returncode=0), and a stub that
-    exits immediately before any sample must produce exit 2 with no verdict
-    and no JSON.
+    (exit 1, observed=5, requested=4, child_returncode=0), and an unobservable
+    live child (observation timeout) must produce exit 2 with no verdict and
+    no JSON.
 
 Stdlib unittest only — no pytest, no conftest.
 """
@@ -438,29 +438,39 @@ class TestNegativeControls(unittest.TestCase):
                 "the stub must exit on its own well inside the timeout",
             )
 
-    def test_child_exiting_before_any_sample_is_exit_2(self):
-        """A child that exits before the first sample is unobservable: exit 2."""
-        false_binary = shutil.which("false")
-        if false_binary is None:
-            self.skipTest("no `false` binary available for the instant-exit stub")
+    def test_timeout_with_live_child_is_exit_2(self):
+        """A live child that never reaches the expected count is unobservable: exit 2."""
+        if platform.system() != "Linux":
+            self.skipTest("deterministic timeout stub relies on Linux /proc")
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
-            # A real executable that exits instantly: by the time the observer
-            # spawns `sample`, the pid is gone (or a zombie), so there is no
-            # successful first observation and no verdict is emitted.
-            stub = td_path / "instant_exit_stub"
-            shutil.copyfile(false_binary, stub)
+            # A live stub that never reaches the expected thread count. The
+            # timeout path must be exit 2 with no verdict and no JSON — never a
+            # spurious measured-RED from an observation-timeout race.
+            stub = td_path / "slow_stub"
+            stub.write_text("#!/bin/sh\nsleep 30\n")
             stub.chmod(0o755)
             dummy = td_path / "dummy.fastq"
             dummy.write_text("@r\nACGT\n+\nIIII\n")
             json_path = td_path / "records.json"
 
-            proc = self.run_helper(stub, dummy, json_path, 4)
+            proc = subprocess.run(
+                [sys.executable, str(HELPER),
+                 "--binary", str(stub),
+                 "--input", str(dummy),
+                 "--threads", "4",
+                 "--json", str(json_path),
+                 "--timeout-s", "0.05",
+                 "--build-profile", "debug"],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
 
             self.assertEqual(
                 proc.returncode,
                 2,
-                "a child that exits before any successful observation must be exit 2 "
+                "a child that is never successfully observed must be exit 2 "
                 f"(never a verdict), got {proc.returncode}\n"
                 f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
             )
@@ -469,6 +479,31 @@ class TestNegativeControls(unittest.TestCase):
                 json_path.exists(),
                 "exit-2 paths must not write a JSON verdict document",
             )
+
+    def test_zombie_task_entry_is_not_an_observation(self):
+        """A zombie's /proc/<pid>/task entry must not count as a live sample."""
+        if platform.system() != "Linux":
+            self.skipTest("zombie /proc check is Linux-specific")
+        mod = load_helper_module()
+        import time
+
+        false_binary = shutil.which("false")
+        if false_binary is None:
+            self.skipTest("no `false` binary available for the zombie fixture")
+        proc = subprocess.Popen([false_binary])
+        try:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                with open(f"/proc/{proc.pid}/stat", encoding="utf-8") as fh:
+                    stat = fh.read()
+                if stat[stat.rfind(")") + 2] == "Z":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("child never became a zombie before timeout")
+            self.assertIsNone(mod._thread_count(proc.pid, "proc-task"))
+        finally:
+            proc.wait()
 
 
 if __name__ == "__main__":

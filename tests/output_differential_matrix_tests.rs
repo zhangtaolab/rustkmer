@@ -553,7 +553,7 @@ proptest! {
         );
 
         let mut sorted = unfiltered.clone();
-        sorted.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        sorted.sort_unstable_by_key(|left| left.0);
         prop_assert!(
             sorted.windows(2).all(|pair| pair[0].0 < pair[1].0),
             "{}: sorting by numeric key must yield a strictly ascending sequence \
@@ -602,7 +602,7 @@ proptest! {
         // independent of the engine's partition/reduction order.
         let third = count_with_engine(&input, k, canonical);
         let mut again = third.into_filtered_pairs(&None);
-        again.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        again.sort_unstable_by_key(|left| left.0);
         prop_assert_eq!(
             again, sorted,
             "{}: two identical runs must yield the identical (key, count) multiset", context
