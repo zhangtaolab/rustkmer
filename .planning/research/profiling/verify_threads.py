@@ -127,6 +127,20 @@ def parse_thread_count(text):
 def _thread_count(pid, sampler):
     """One observation attempt; None means 'not observable yet, retry'."""
     if sampler == "proc-task":
+        # A zombie keeps its /proc/<pid>/task entry (1 task) after it has
+        # already exited but before the parent reaps it. That is not a live
+        # observation; counting it would turn an exited child into a spurious
+        # measured-RED instead of the exit-2 unobservable path.
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                stat = fh.read()
+        except OSError:
+            return None
+        rparen = stat.rfind(")")
+        if rparen == -1 or rparen + 2 >= len(stat):
+            return None
+        if stat[rparen + 2] in ("Z", "X", "x"):
+            return None
         try:
             return len(os.listdir(f"/proc/{pid}/task"))
         except OSError:

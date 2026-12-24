@@ -60,7 +60,7 @@ fn detect_file_type(path: &Path) -> Option<&'static str> {
 /// file fails with the same message instead of silently counting zero
 /// records). Unknown extensions fall back to the legacy filename-substring
 /// heuristic and are not pre-validated, exactly like the legacy `_ =>` arm.
-fn detect_sequence_kind(path: &Path) -> ProcessingResult<SequenceKind> {
+pub(crate) fn detect_sequence_kind(path: &Path) -> ProcessingResult<SequenceKind> {
     match detect_file_type(path) {
         Some("fasta") => {
             validate_fasta_file(path)?;
@@ -83,6 +83,14 @@ fn detect_sequence_kind(path: &Path) -> ProcessingResult<SequenceKind> {
 
 /// Execute the count command
 pub fn execute_count(args: &Args) -> ProcessingResult<()> {
+    // Dual-backend dispatch: `--engine compact` routes to the additive compact
+    // backend; the default (`countengine`) falls through to the unchanged
+    // CountEngine implementation below.
+    if let crate::cli::args::Commands::Count { engine, .. } = &args.command {
+        if matches!(engine, crate::cli::args::EngineArg::Compact) {
+            return crate::cli::commands::count_compact::execute_count_compact(args);
+        }
+    }
     match &args.command {
         crate::cli::args::Commands::Count {
             k,
@@ -108,6 +116,7 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             min_count: _,
             max_count: _,
             show_warnings,
+            engine: _engine,
         } => {
             // Validate k-mer size (u128 supports k up to 64)
             if *k < 1 || *k > 64 {
@@ -361,7 +370,7 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
 /// order is a strict total order and is therefore independent of the thread
 /// count and of the algorithm — that is what makes the emitted `.rkdb` bytes
 /// (and the text order) thread-count independent.
-fn sort_pairs_ascending(pairs: &mut [(u128, u32)]) {
+pub(crate) fn sort_pairs_ascending(pairs: &mut [(u128, u32)]) {
     pairs.par_sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 }
 
@@ -518,7 +527,7 @@ fn output_binary_format(
 }
 
 /// Decode a k-mer from encoded format back to DNA sequence
-fn decode_kmer(kmer: u128, k: usize) -> String {
+pub(crate) fn decode_kmer(kmer: u128, k: usize) -> String {
     let mut sequence = String::with_capacity(k);
     let mut encoded = kmer;
 
@@ -590,7 +599,7 @@ pub fn resolve_thread_count_from(
 /// pool, after which `build_global` returns `Err` and `--threads` silently
 /// does nothing (the v2.0 root cause this function exists to fix). Falling
 /// back to 1 on error keeps the pool well-formed on unsupported platforms.
-fn resolve_thread_count(args_threads: Option<usize>) -> usize {
+pub(crate) fn resolve_thread_count(args_threads: Option<usize>) -> usize {
     resolve_thread_count_from(
         args_threads,
         std::env::var("RUSTKMER_THREADS")

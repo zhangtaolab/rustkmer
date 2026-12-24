@@ -200,6 +200,20 @@ pub struct SmudgeplotArgs {
     pub no_mask_errors: bool,
 }
 
+/// Selectable k-mer counting backend.
+///
+/// `countengine` is the default and preserves the existing CountEngine path
+/// byte-for-byte. `compact` selects the memory-optimal lock-free compact
+/// table backend.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum EngineArg {
+    /// Existing CountEngine backend (default)
+    #[default]
+    Countengine,
+    /// Compact lock-free table backend (lower RSS, prefix-bucketed writes)
+    Compact,
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
     /// Convert an RKDB database to a full two-column k-mer histogram
@@ -304,6 +318,10 @@ pub enum Commands {
         #[arg(alias = "high-count")]
         #[arg(help = "Filter out k-mers with count above this threshold")]
         max_count: Option<u64>,
+
+        /// Counting backend engine (default: countengine)
+        #[arg(long = "engine", value_enum, default_value = "countengine")]
+        engine: EngineArg,
     },
 
     /// Query k-mer counts from a database

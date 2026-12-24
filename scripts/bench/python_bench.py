@@ -72,6 +72,7 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import time
@@ -892,7 +893,10 @@ def run_controller(args):
             f"arms itself; leave --threads at its default '1' (got "
             f"{args.threads!r})")
     if not Path(args.python).is_file():
-        raise ValueError(f"--python interpreter not found: {args.python}")
+        resolved = shutil.which(args.python)
+        if resolved is None:
+            raise ValueError(f"--python interpreter not found: {args.python}")
+        args.python = resolved
     if args.mode == "slice":
         if args.input is None:
             raise ValueError("slice mode requires --input <gz>")
