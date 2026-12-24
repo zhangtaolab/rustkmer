@@ -1239,8 +1239,8 @@ impl CompactTable {
     /// (preserves the d3f3b06 fix — never materializes `get_all_counts`).
     pub fn filtered_entry_count(&self, filter: &Option<CountFilter>) -> u64 {
         let mut n = 0u64;
-        for s in 0..self.words.len() {
-            let w = self.words[s].load(Ordering::Acquire);
+        for slot in &self.words {
+            let w = slot.load(Ordering::Acquire);
             if w == 0 {
                 continue;
             }
