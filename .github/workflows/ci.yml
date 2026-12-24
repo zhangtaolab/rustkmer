@@ -46,9 +46,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.82.0
           components: clippy
       - uses: actions/cache@v4
         with:
@@ -61,11 +60,9 @@ jobs:
           # key means whichever job finishes last overwrites the other's
           # partial-compile artifacts, racing cargo's own single-writer
           # invariant for `target/`. The job-name segment gives each job its
-          # own writable cache slot. The msrv182 restore prefix is also
-          # toolchain-specific: stable test artifacts never restore into or
-          # overwrite the Rust 1.82 clippy cache.
-          key: ${{ runner.os }}-cargo-clippy-msrv182-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-clippy-msrv182-
+          # own writable cache slot.
+          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-clippy-
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   test-root:
@@ -87,8 +84,7 @@ jobs:
             target
           # Distinct cache namespace per job (CR-04) — see clippy-root for
           # the rationale. test-root gets its own writable cache key and
-          # stable-only restore prefix, separate from clippy-root's msrv182
-          # namespace so artifacts built by different toolchains never mix.
+          # restore prefix so jobs never overwrite each other's artifacts.
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-root-
       - run: cargo test --locked
@@ -103,9 +99,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.82.0
           components: clippy
       - uses: actions/setup-python@v5
         with:
@@ -118,8 +113,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             pyo3/target
-          key: ${{ runner.os }}-cargo-pyo3-msrv182-${{ hashFiles('pyo3/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-pyo3-msrv182-
+          key: ${{ runner.os }}-cargo-pyo3-build-${{ hashFiles('pyo3/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-pyo3-build-
       - name: clippy (pyo3)
         working-directory: pyo3
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -162,8 +157,8 @@ jobs:
           # rationale): pyo3-pytest runs in parallel with pyo3-build against
           # the same pyo3/target dir, so it must not write pyo3-build's key.
           # The shared restore-keys prefix warm-restores stable pytest
-          # artifacts only; pyo3-build uses a separate msrv182 prefix so its
-          # Rust 1.82 artifacts cannot enter this stable job's cache.
+          # artifacts only; pyo3-build uses a separate prefix so its
+          # artifacts cannot enter this job's cache.
           key: ${{ runner.os }}-cargo-pyo3-test-${{ hashFiles('pyo3/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-pyo3-
       - name: maturin build (wheel)

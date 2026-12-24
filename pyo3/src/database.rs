@@ -24,7 +24,7 @@ use std::path::Path;
 use crate::fuzzy_query::PyFuzzyResult;
 
 /// Database loading modes
-#[pyclass(eq, eq_int)]
+#[pyclass(eq, eq_int, from_py_object)]
 #[derive(Clone, PartialEq)]
 pub enum LoadMode {
     /// Preload all k-mers into memory (fastest queries, higher memory usage)
@@ -95,7 +95,7 @@ impl PyQueryResult {
         Ok(tsv)
     }
 
-    fn to_dict(&self, py: Python<'_>) -> PyResult<pyo3::PyObject> {
+    fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         use pyo3::types::PyDict;
         let dict = PyDict::new(py);
         dict.set_item("kmer", &self.kmer)?;
@@ -1154,7 +1154,7 @@ impl PyDatabase {
         let mut results = Vec::new();
 
         for pattern_str in patterns {
-            let result = pyo3::Python::with_gil(|py| {
+            let result = pyo3::Python::attach(|py| {
                 let pattern_py = pyo3::types::PyString::new(py, &pattern_str);
                 self.query_hybrid(&pattern_py)
             })?;
@@ -1504,7 +1504,7 @@ impl PyDatabase {
         output_path: String,
         limit: Option<usize>,
         offset: usize,
-        progress_callback: Option<PyObject>,
+        progress_callback: Option<Py<PyAny>>,
     ) -> PyResult<u64> {
         if !self.is_loaded {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -1552,7 +1552,7 @@ impl PyDatabase {
                         current += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1573,7 +1573,7 @@ impl PyDatabase {
                         exported_count += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1595,9 +1595,9 @@ impl PyDatabase {
 
                             exported_count += 1;
 
-                            if exported_count % 1000 == 0 {
+                            if exported_count.is_multiple_of(1000) {
                                 if let Some(ref callback) = progress_callback {
-                                    pyo3::Python::with_gil(|py| {
+                                    pyo3::Python::attach(|py| {
                                         callback.call1(py, (exported_count, total_kmers)).ok();
                                     });
                                 }
@@ -1655,7 +1655,7 @@ impl PyDatabase {
         output_path: String,
         limit: Option<usize>,
         offset: usize,
-        progress_callback: Option<PyObject>,
+        progress_callback: Option<Py<PyAny>>,
     ) -> PyResult<u64> {
         if !self.is_loaded {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -1733,7 +1733,7 @@ impl PyDatabase {
                         current += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1775,7 +1775,7 @@ impl PyDatabase {
                         exported_count += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1818,9 +1818,9 @@ impl PyDatabase {
 
                             exported_count += 1;
 
-                            if exported_count % 1000 == 0 {
+                            if exported_count.is_multiple_of(1000) {
                                 if let Some(ref callback) = progress_callback {
-                                    pyo3::Python::with_gil(|py| {
+                                    pyo3::Python::attach(|py| {
                                         callback.call1(py, (exported_count, total_kmers)).ok();
                                     });
                                 }
@@ -1890,7 +1890,7 @@ impl PyDatabase {
         output_path: String,
         limit: Option<usize>,
         offset: usize,
-        progress_callback: Option<PyObject>,
+        progress_callback: Option<Py<PyAny>>,
     ) -> PyResult<u64> {
         if !self.is_loaded {
             return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
@@ -1945,7 +1945,7 @@ impl PyDatabase {
                         current += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1966,7 +1966,7 @@ impl PyDatabase {
                         exported_count += 1;
 
                         if let Some(ref callback) = progress_callback {
-                            pyo3::Python::with_gil(|py| {
+                            pyo3::Python::attach(|py| {
                                 callback.call1(py, (exported_count, total_kmers)).ok();
                             });
                         }
@@ -1988,9 +1988,9 @@ impl PyDatabase {
 
                             exported_count += 1;
 
-                            if exported_count % 1000 == 0 {
+                            if exported_count.is_multiple_of(1000) {
                                 if let Some(ref callback) = progress_callback {
-                                    pyo3::Python::with_gil(|py| {
+                                    pyo3::Python::attach(|py| {
                                         callback.call1(py, (exported_count, total_kmers)).ok();
                                     });
                                 }
