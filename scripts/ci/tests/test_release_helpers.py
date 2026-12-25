@@ -53,6 +53,40 @@ class CiGreenTests(unittest.TestCase):
         self.assertTrue(cg.check_runs(mac_fail))
 
 
+class FetchRetryTests(unittest.TestCase):
+    def test_transient_url_error_retried_then_succeeds(self):
+        import io
+        import urllib.error
+        from unittest.mock import patch
+
+        payload = b'{"check_runs": [{"name": "rustfmt", "status": "completed", "conclusion": "success", "id": 1}]}'
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        with patch("urllib.request.urlopen", side_effect=[urllib.error.URLError("ssl eof"), FakeResp(payload)]) as m_open:
+            with patch("time.sleep"):
+                runs = cg.fetch_check_runs("owner/repo", "abc123", "tok")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(m_open.call_count, 2)
+
+    def test_http_error_not_retried(self):
+        import io
+        import urllib.error
+        from unittest.mock import patch
+
+        err = urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {}, io.BytesIO(b"{}"))
+        with patch("urllib.request.urlopen", side_effect=err) as m_open:
+            with patch("time.sleep"):
+                with self.assertRaises(urllib.error.HTTPError):
+                    cg.fetch_check_runs("owner/repo", "abc123", "tok")
+        self.assertEqual(m_open.call_count, 1)
+
+
 class PackageBinaryTests(unittest.TestCase):
     def test_expected_macho_arch_mapping(self):
         self.assertEqual(prb.expected_macho_arch("x86_64-apple-darwin"), "x86_64")
