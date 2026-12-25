@@ -681,6 +681,7 @@ impl PyDatabase {
             exact_match,
             matches,
             total_matches,
+            total_count: 0,
             mutation_tolerance,
             query_time_ms,
             has_position_mutations,

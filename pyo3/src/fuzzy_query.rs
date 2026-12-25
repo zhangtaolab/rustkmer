@@ -28,10 +28,28 @@ pub struct PyFuzzyMatch {
     pub match_type: String,
     /// Positions involved in mutations (if applicable)
     pub mutation_positions: Vec<usize>,
+    pub effective_mutations: usize,
 }
 
 #[pymethods]
 impl PyFuzzyMatch {
+    /// DNA string of the matched database k-mer (alias of `kmer`).
+    #[getter]
+    fn sequence(&self) -> &str {
+        &self.kmer
+    }
+
+    /// Alias of `distance` (always populated integer distance).
+    #[getter]
+    fn hamming_distance(&self) -> Option<usize> {
+        self.distance
+    }
+
+    /// Non-N substitution count (mutation tolerance threshold criterion).
+    #[getter]
+    fn effective_mutations(&self) -> usize {
+        self.effective_mutations
+    }
     #[getter]
     fn kmer(&self) -> &str {
         &self.kmer
@@ -76,6 +94,8 @@ pub struct PyFuzzyResult {
     pub matches: Vec<PyFuzzyMatch>,
     /// Total number of matches found
     pub total_matches: usize,
+    /// Sum of database counts over matched keys
+    pub total_count: u64,
     /// Mutation tolerance used
     pub mutation_tolerance: u32,
     /// Query execution time in milliseconds
@@ -104,6 +124,11 @@ impl PyFuzzyResult {
     #[getter]
     fn total_matches(&self) -> usize {
         self.total_matches
+    }
+
+    #[getter]
+    fn total_count(&self) -> u64 {
+        self.total_count
     }
 
     #[getter]
@@ -189,11 +214,12 @@ impl PyFuzzyResult {
         }).collect();
 
         Ok(format!(
-            r#"{{"query_kmer": "{}", "exact_match": {}, "matches": [{}], "total_matches": {}, "mutation_tolerance": {}, "query_time_ms": {}, "has_position_mutations": {}}}"#,
+            r#"{{"query_kmer": "{}", "exact_match": {}, "matches": [{}], "total_matches": {}, "total_count": {}, "mutation_tolerance": {}, "query_time_ms": {}, "has_position_mutations": {}}}"#,
             self.query_kmer,
             exact_match_json,
             matches_json.join(", "),
             self.total_matches,
+            self.total_count,
             self.mutation_tolerance,
             self.query_time_ms,
             self.has_position_mutations
@@ -397,14 +423,17 @@ impl PyFuzzyQuery {
         }
 
         // Create fuzzy query configuration
+        // `max_results` bounds returned matches, not variant expansion size; keep a generous
+        // 1M variant expansion safety ceiling with exact combinatorial precheck inside engine.
+        let max_variants = Some(1_000_000usize);
         let query = if let Some(ref config) = parsed_config {
             FuzzyQuery::with_position_mutations(
                 &pattern_str,
                 self.kmer_size,
                 max_mutations as usize,
-                max_results,
-                false, // Sequential processing
-                1000,  // Default batch size
+                max_variants,
+                false,
+                1000,
                 Some(config.clone()),
             )
         } else {
@@ -412,9 +441,9 @@ impl PyFuzzyQuery {
                 &pattern_str,
                 self.kmer_size,
                 max_mutations as usize,
-                max_results,
-                false, // Sequential processing
-                1000,  // Default batch size
+                max_variants,
+                false,
+                1000,
             )
         };
 
@@ -441,44 +470,62 @@ impl PyFuzzyQuery {
 
         let query_time_ms = start_time.elapsed().as_millis() as u64;
 
-        // Convert Rust results to Python results
-        let py_matches: Vec<PyFuzzyMatch> = result
+        // Convert Rust results to Python results (lowercase match_type per PyO3 contract).
+        let query_upper = pattern_str.to_ascii_uppercase();
+        let q_bytes = query_upper.as_bytes();
+        let mut py_matches: Vec<PyFuzzyMatch> = result
             .individual_matches
             .into_iter()
             .map(|kmer_match| {
-                let match_type_str = match &kmer_match.match_type {
-                    MatchType::Exact => "exact".to_string(),
-                    MatchType::WildcardExpansion { wildcard_positions } => {
-                        format!("wildcard_expansion[{:?}]", wildcard_positions)
-                    }
-                    MatchType::MutationTolerance { mutation_positions } => {
-                        format!("mutation_tolerance[{:?}]", mutation_positions)
-                    }
-                    MatchType::LengthNormalization => "length_normalization".to_string(),
-                };
+                let match_type_str = match kmer_match.match_type {
+                    MatchType::Exact => "exact",
+                    MatchType::Wildcard => "wildcard",
+                    MatchType::Substitution => "substitution",
+                }
+                .to_string();
+                let mutation_positions: Vec<usize> = kmer_match
+                    .sequence
+                    .as_bytes()
+                    .iter()
+                    .zip(q_bytes.iter())
+                    .enumerate()
+                    .filter(|(_, (s_b, q_b))| **q_b != b'N' && s_b != q_b)
+                    .map(|(i, _)| i)
+                    .collect();
 
                 PyFuzzyMatch {
                     kmer: kmer_match.sequence,
                     count: kmer_match.count,
                     distance: kmer_match.hamming_distance,
                     match_type: match_type_str,
-                    mutation_positions: match kmer_match.match_type {
-                        MatchType::WildcardExpansion { wildcard_positions } => wildcard_positions,
-                        MatchType::MutationTolerance { mutation_positions } => mutation_positions,
-                        _ => vec![],
-                    },
+                    mutation_positions,
+                    effective_mutations: kmer_match.effective_mutations,
                 }
             })
             .collect();
 
-        // Find exact match if it exists
-        let exact_match = py_matches.iter().find(|m| m.match_type == "exact").cloned();
+        let exact_match = if !query_upper.contains('N') {
+            py_matches
+                .iter()
+                .find(|m| m.kmer == query_upper)
+                .cloned()
+        } else {
+            None
+        };
+
+        // `total_matches` = number of unique matched database keys; `total_count` = count sum.
+        let total_matches = py_matches.len();
+        let total_count = result.total_count;
+        if let Some(limit) = max_results {
+            py_matches.truncate(limit);
+        }
 
         Ok(PyFuzzyResult {
             query_kmer: pattern_str,
             exact_match,
             matches: py_matches,
-            total_matches: result.total_count as usize,
+            total_matches,
+            total_count,
             mutation_tolerance: max_mutations,
             query_time_ms,
             has_position_mutations: !position_mutations.is_empty(),

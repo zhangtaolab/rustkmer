@@ -164,6 +164,7 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
             quiet,
             progress,
             fail_fast,
+            allow_partial,
             include_headers,
         } => {
             let args = rustkmer::cli::commands::fuzzy::FuzzyQueryBatchArgs {
@@ -178,6 +179,7 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
                 quiet,
                 progress,
                 fail_fast,
+                allow_partial,
                 include_headers,
             };
             rustkmer::cli::commands::fuzzy::execute_fuzzy_query_batch(&args)?;
