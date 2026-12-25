@@ -9,6 +9,7 @@ pub mod filtering;
 pub mod local;
 pub mod matrix;
 pub mod overflow;
+pub mod soa_table;
 pub mod table;
 
 pub use filtering::{CountFilter, CountFilterConfig, FilteringResult};

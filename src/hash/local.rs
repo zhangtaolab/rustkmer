@@ -44,6 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::error::{ProcessingError, ProcessingResult};
+use crate::hash::soa_table::SoaDenseTable;
 use crate::kmer::encoding::MAX_KMER_SIZE_IN_U64;
 
 /// Per-worker preallocation hint for the dense/wide local table.
@@ -72,10 +73,10 @@ thread_local! {
 
 /// A single worker's private k-mer count table.
 ///
-/// The storage width mirrors [`crate::hash::table::KmerCounter`]: a plain
-/// `hashbrown` dense map keyed by `u64` for `k <= 32`, and a wide map keyed by
-/// `u128` for `33..=64`. Using `hashbrown`'s default (AHash) builder matters:
-/// this is the hot path, and the map stays cache-resident per worker.
+/// Storage width: for `k <= 32` a compact single-writer SoA table (`u64` keys +
+/// `u16` inline counts + packed 4-bit tag fingerprints + exact `u64` overflow side
+/// table, exact slot width `10.5 B`); for `33..=64` a wide `hashbrown` map keyed by
+/// `u128`. Public behavior and overflow semantics are identical.
 #[derive(Debug)]
 pub struct LocalKmerCounts {
     /// Width-selected accumulation table (no locking — the value is private to
@@ -99,8 +100,8 @@ pub struct LocalKmerCounts {
 /// `table.rs`, but with plain (non-concurrent) maps.
 #[derive(Debug)]
 enum LocalTable {
-    /// k <= 32: an 8-byte key plus a 4-byte count.
-    Dense(hashbrown::HashMap<u64, u32, ahash::RandomState>),
+    /// k <= 32: compact SoA dense count table.
+    Dense(SoaDenseTable),
     /// 33..=64: the wide layout.
     Wide(hashbrown::HashMap<u128, u32, ahash::RandomState>),
 }
@@ -128,10 +129,7 @@ impl LocalKmerCounts {
     /// Create an empty accumulator with an explicit capacity hint.
     pub fn with_capacity(kmer_length: usize, canonical_mode: bool, capacity: usize) -> Self {
         let table = if kmer_length <= MAX_KMER_SIZE_IN_U64 {
-            LocalTable::Dense(hashbrown::HashMap::with_capacity_and_hasher(
-                capacity,
-                ahash::RandomState::new(),
-            ))
+            LocalTable::Dense(SoaDenseTable::with_capacity(capacity))
         } else {
             LocalTable::Wide(hashbrown::HashMap::with_capacity_and_hasher(
                 capacity,
@@ -155,6 +153,7 @@ impl LocalKmerCounts {
     /// Returns the verbatim `K-mer count overflow reached maximum value
     /// <max>` error when this key is already at `u32::MAX`; the local total is
     /// not advanced in that case.
+    #[inline]
     pub fn increment(&mut self, kmer_encoded: u128) -> ProcessingResult<()> {
         // Compute the new total BEFORE mutating the table so a total overflow
         // can never leave a key advanced while the total is not (fail-loud,
@@ -172,22 +171,14 @@ impl LocalKmerCounts {
                      encoded value has bits set above bit 64",
                     self.kmer_length
                 );
-                match map.get_mut(&(kmer_encoded as u64)) {
-                    Some(count) => {
-                        if *count == self.max_count {
-                            return Err(Self::overflow_error(self.max_count));
-                        }
-                        *count += 1;
-                    }
-                    None => {
-                        let unique = new_unique.ok_or_else(|| {
-                            ProcessingError::new(
-                                "Unique k-mer count overflow during local accumulation",
-                            )
-                        })?;
-                        map.insert(kmer_encoded as u64, 1);
-                        self.unique_kmers = unique;
-                    }
+                let inserted = map.increment_checked(kmer_encoded as u64, self.max_count)?;
+                if inserted {
+                    let unique = new_unique.ok_or_else(|| {
+                        ProcessingError::new(
+                            "Unique k-mer count overflow during local accumulation",
+                        )
+                    })?;
+                    self.unique_kmers = unique;
                 }
             }
             LocalTable::Wide(map) => match map.get_mut(&kmer_encoded) {
@@ -266,7 +257,7 @@ impl LocalKmerCounts {
                      looked-up value has bits set above bit 64",
                     self.kmer_length
                 );
-                map.get(&(kmer_encoded as u64)).copied()
+                map.get(kmer_encoded as u64)
             }
             LocalTable::Wide(map) => map.get(&kmer_encoded).copied(),
         }
@@ -302,9 +293,7 @@ impl LocalKmerCounts {
     /// k <= 32 encoder leaves the upper 64 bits zero).
     pub fn iter(&self) -> Box<dyn Iterator<Item = (u128, u32)> + '_> {
         match &self.table {
-            LocalTable::Dense(map) => {
-                Box::new(map.iter().map(|(key, count)| (*key as u128, *count)))
-            }
+            LocalTable::Dense(map) => Box::new(map.iter().map(|(key, count)| (key as u128, count))),
             LocalTable::Wide(map) => Box::new(map.iter().map(|(key, count)| (*key, *count))),
         }
     }
@@ -329,7 +318,9 @@ impl LocalKmerCounts {
     pub fn into_pairs_into(self, out: &mut Vec<(u128, u32)>) {
         match self.table {
             LocalTable::Dense(map) => {
-                out.extend(map.into_iter().map(|(key, count)| (key as u128, count)));
+                for (key, count) in map.iter() {
+                    out.push((key as u128, count));
+                }
             }
             LocalTable::Wide(map) => out.extend(map),
         }
@@ -344,7 +335,7 @@ impl LocalKmerCounts {
     /// the drain temporary is dropped at the end of `extend`.
     pub fn drain_dense_into(self, out: &mut Vec<(u64, u32)>) {
         match self.table {
-            LocalTable::Dense(map) => out.extend(map),
+            LocalTable::Dense(map) => map.drain_into(out),
             LocalTable::Wide(map) => out.extend(map.into_iter().map(|(k, c)| (k as u64, c))),
         }
     }
@@ -369,7 +360,7 @@ impl LocalKmerCounts {
                     kmer_encoded <= u64::MAX as u128,
                     "seed_count on the dense u64 width received a key above bit 64"
                 );
-                Self::seed_in_map(map, kmer_encoded as u64, count)
+                map.seed(kmer_encoded as u64, count)
             }
             LocalTable::Wide(map) => Self::seed_in_map(map, kmer_encoded, count),
         };
@@ -415,10 +406,7 @@ impl LocalKmerCounts {
 
     /// The verbatim overflow error text preserved from `KmerCounter::increment`.
     fn overflow_error(max_count: u32) -> ProcessingError {
-        ProcessingError::new(format!(
-            "K-mer count overflow reached maximum value {}",
-            max_count
-        ))
+        crate::hash::soa_table::count_overflow_error(max_count)
     }
 }
 
