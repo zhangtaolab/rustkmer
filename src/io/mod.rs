@@ -6,3 +6,4 @@ pub mod discovery;
 pub mod fasta;
 pub mod fastq;
 pub mod mmap;
+pub mod system_info;

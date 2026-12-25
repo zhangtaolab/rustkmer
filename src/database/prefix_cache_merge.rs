@@ -721,8 +721,8 @@ impl ExternalSortMerger {
         );
 
         // Check available memory
-        if let Ok(mem_info) = sys_info::mem_info() {
-            let avail_mem_mb = mem_info.avail as f64 / 1024.0 / 1024.0;
+        if let Some(mem_info) = crate::io::system_info::memory_info_bytes() {
+            let avail_mem_mb = mem_info.available_bytes as f64 / 1024.0 / 1024.0;
             let required_mem_mb = total_size as f64 / 1024.0 / 1024.0 * 3.0; // account for HashMap overhead
 
             log::info!("   Available memory: {:.1} MB", avail_mem_mb);
@@ -745,13 +745,13 @@ impl ExternalSortMerger {
 
             // 检查内存使用
             if idx > 0 && idx % 5 == 0 {
-                if let Ok(mem_info) = sys_info::mem_info() {
+                if let Some(mem_info) = crate::io::system_info::memory_info_bytes() {
                     log::info!(
                         "   Progress: {}/{} | processed {} M k-mers | available memory: {:.1} MB",
                         idx,
                         files.len(),
                         processed_kmers / 1_000_000,
-                        mem_info.avail as f64 / 1024.0 / 1024.0
+                        mem_info.available_bytes as f64 / 1024.0 / 1024.0
                     );
                 }
             }
@@ -811,11 +811,11 @@ impl ExternalSortMerger {
         }
 
         // Check final memory usage
-        if let Ok(mem_info) = sys_info::mem_info() {
+        if let Some(mem_info) = crate::io::system_info::memory_info_bytes() {
             log::info!(
                 "   Merge complete: {} unique k-mers | available memory: {:.1} MB",
                 kmer_counts.len(),
-                mem_info.avail as f64 / 1024.0 / 1024.0
+                mem_info.available_bytes as f64 / 1024.0 / 1024.0
             );
         }
 
@@ -1163,12 +1163,12 @@ impl ExternalSortMerger {
         let start_time = Instant::now();
 
         // Monitor memory usage
-        if let Ok(mem_info) = sys_info::mem_info() {
+        if let Some(mem_info) = crate::io::system_info::memory_info_bytes() {
             log::info!(
                 "   Current memory usage: {:.1} GB / {:.1} GB (available {:.1} GB)",
-                (mem_info.total - mem_info.avail) as f64 / 1024.0 / 1024.0 / 1024.0,
-                mem_info.total as f64 / 1024.0 / 1024.0 / 1024.0,
-                mem_info.avail as f64 / 1024.0 / 1024.0 / 1024.0
+                (mem_info.total_bytes - mem_info.available_bytes) as f64 / 1024.0 / 1024.0 / 1024.0,
+                mem_info.total_bytes as f64 / 1024.0 / 1024.0 / 1024.0,
+                mem_info.available_bytes as f64 / 1024.0 / 1024.0 / 1024.0
             );
         }
 
@@ -1242,14 +1242,14 @@ impl ExternalSortMerger {
                 // Report progress and memory after each file
                 let processed = prefix + 1;
                 if processed % 16 == 0 || processed == self.num_buckets {
-                    if let Ok(mem_info) = sys_info::mem_info() {
+                    if let Some(mem_info) = crate::io::system_info::memory_info_bytes() {
                         log::info!(
                             "   Progress: {}/{} | data: {:.1} MB | k-mers: {} M | available memory: {:.1} MB",
                             processed,
                             self.num_buckets,
                             data_size as f64 / 1024.0 / 1024.0,
                             total_kmers_in_files / 1_000_000,
-                            mem_info.avail as f64 / 1024.0 / 1024.0
+                            mem_info.available_bytes as f64 / 1024.0 / 1024.0
                         );
                     }
                 }
@@ -1337,10 +1337,10 @@ impl ExternalSortMerger {
         }
 
         // Monitor memory usage
-        if let Ok(mem_info) = sys_info::mem_info() {
+        if let Some(mem_info) = crate::io::system_info::memory_info_bytes() {
             log::info!(
                 "   Current available memory: {:.1} GB",
-                mem_info.avail as f64 / 1024.0 / 1024.0 / 1024.0
+                mem_info.available_bytes as f64 / 1024.0 / 1024.0 / 1024.0
             );
         }
 
@@ -1385,12 +1385,12 @@ impl ExternalSortMerger {
                     if processed_kmers.is_multiple_of(1_000_000)
                         || last_report.elapsed().as_secs() >= 5
                     {
-                        if let Ok(mem_info) = sys_info::mem_info() {
+                        if let Some(mem_info) = crate::io::system_info::memory_info_bytes() {
                             log::info!(
                                 "   Progress: {} M / {} M k-mers | available memory: {:.1} MB",
                                 processed_kmers / 1_000_000,
                                 total_kmers / 1_000_000,
-                                mem_info.avail as f64 / 1024.0 / 1024.0
+                                mem_info.available_bytes as f64 / 1024.0 / 1024.0
                             );
                         }
                         last_report = std::time::Instant::now();

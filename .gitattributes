@@ -3,3 +3,6 @@
 tests/fixtures/golden_manifest.sha256 text eol=lf
 # Audit gate scripts, upstream snapshots and patch are SHA-256 pinned: keep exact LF bytes everywhere.
 scripts/audit_gate/** text eol=lf
+tests/fixtures/compressed/*.gz binary
+tests/fixtures/compressed/*.bz2 binary
+tests/fixtures/compressed/*.xz binary

@@ -27,7 +27,6 @@ rustkmer = { path = ".." }
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-bincode = "1.3"
 
 # Binary I/O
 byteorder = "1.5"
@@ -49,20 +48,14 @@ hashbrown = "0.14"
 # no-bloat direct declaration (the lockfile entry is shared).
 rayon = "1.8"
 
-# Compression support
-flate2 = "1.0"
-
 # Logging — surfaces the discarded `build_global` Err under RUST_LOG=warn
 # (IN-04). Already a transitive dependency via the rustkmer path dep, so
 # declaring it here shares the lockfile entry (no version bloat).
 log = "0.4"
 
-# bzip2 / xz decoders for `.bz2` / `.xz` FASTA/FASTQ inputs in the PyO3
-# bindings (WR-05: CLI-vs-Python parity — the CLI uses
-# DefaultCompressedFileReader which handles all three formats; the PyO3
-# path previously detected only `.gz`).
-bzip2 = "0.4"
-xz2 = "0.1"
+# Compression is delegated to rustkmer core (DefaultCompressedFileReader);
+# the previous direct flate2/bzip2/xz2 declarations were unused here and
+# pulled in C bzip2-sys / lzma-sys native libraries.
 
 [build-dependencies]
 # Emits the macOS extension-module link args from build.rs (already in the lockfile via pyo3).

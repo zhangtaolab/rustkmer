@@ -83,7 +83,10 @@ impl CompressedFileReader for DefaultCompressedFileReader {
                 Box::new(io::BufReader::new(decoder))
             }
             CompressionType::Xz => {
-                let decoder = xz2::read::XzDecoder::new(file);
+                // Pure Rust XzReader (lzma-rust2): allow_multiple_streams=true
+                // decodes concatenated .xz streams to EOF. Wrap inner file in
+                // BufReader to avoid tiny unbuffered header/block reads.
+                let decoder = lzma_rust2::XzReader::new(io::BufReader::new(file), true);
                 Box::new(io::BufReader::new(decoder))
             }
         };

@@ -190,6 +190,40 @@ fn dump_rkdb_database(path: &Path, output_path: Option<&str>) -> ProcessingResul
     Ok(())
 }
 
+/// Decode a legacy `(usize, Vec<(u64, u32)>)` tuple using the exact byte layout
+/// produced by `bincode` 1.x's default (`fixint`, little-endian, trailing bytes
+/// allowed) configuration: `u64` k-mer length, `u64` element count, followed by
+/// `count` little-endian `(u64, u32)` records.
+fn read_legacy_bincode_tuple<R: std::io::Read>(reader: &mut R) -> std::io::Result<(usize, Vec<(u64, u32)>)> {
+    use std::io::{Error, ErrorKind};
+
+    let mut len_buf = [0u8; 8];
+    reader.read_exact(&mut len_buf)?;
+    let kmer_length_u64 = u64::from_le_bytes(len_buf);
+    let kmer_length = usize::try_from(kmer_length_u64)
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "k-mer length does not fit usize"))?;
+    if !(1..=128).contains(&kmer_length) {
+        return Err(Error::new(ErrorKind::InvalidData, "unreasonable legacy k-mer length"));
+    }
+
+    reader.read_exact(&mut len_buf)?;
+    let count_u64 = u64::from_le_bytes(len_buf);
+    let count = usize::try_from(count_u64)
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "record count does not fit usize"))?;
+
+    // Cap initial reservation so a corrupt count cannot trigger a huge allocation;
+    // `read_exact` returns UnexpectedEof immediately if the stream is shorter.
+    let mut kmers: Vec<(u64, u32)> = Vec::with_capacity(count.min(65_536));
+    let mut rec_buf = [0u8; 12];
+    for _ in 0..count {
+        reader.read_exact(&mut rec_buf)?;
+        let kmer = u64::from_le_bytes(rec_buf[0..8].try_into().unwrap());
+        let count_val = u32::from_le_bytes(rec_buf[8..12].try_into().unwrap());
+        kmers.push((kmer, count_val));
+    }
+    Ok((kmer_length, kmers))
+}
+
 /// Dump bincode format database (legacy format)
 fn dump_bincode_database(path: &Path, output_path: Option<&str>) -> ProcessingResult<()> {
     use std::fs::File;
@@ -199,16 +233,16 @@ fn dump_bincode_database(path: &Path, output_path: Option<&str>) -> ProcessingRe
 
     let mut reader = BufReader::new(file);
 
-    // Try to deserialize as bincode (kmer_length, kmers) tuple
-    let bincode_data: (usize, Vec<(u64, u32)>) =
-        bincode::deserialize_from(&mut reader).map_err(|_| {
-            KmerError::ProcessingError(
-                "Failed to parse as bincode format. This might not be a valid rustkmer database."
-                    .to_string(),
-            )
-        })?;
-
-    let (kmer_length, kmers) = bincode_data;
+    // Legacy `(usize, Vec<(u64, u32)>)` layout encoded by bincode 1.x default
+    // config (little-endian fixint, allow_trailing_bytes): u64 k, u64 len,
+    // then len * (u64 key, u32 count). Decoded manually to avoid the
+    // archived bincode dependency and to guard against bogus huge lengths.
+    let (kmer_length, kmers) = read_legacy_bincode_tuple(&mut reader).map_err(|_| {
+        KmerError::ProcessingError(
+            "Failed to parse as bincode format. This might not be a valid rustkmer database."
+                .to_string(),
+        )
+    })?;
 
     eprintln!("Database info:");
     eprintln!("  K-mer size: {}", kmer_length);
@@ -292,6 +326,41 @@ fn decode_kmer_to_sequence_u128(kmer: u128, k: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_legacy_bincode_tuple_exact_layout_and_trailing_bytes() {
+        // bincode 1.x fixint little-endian: u64 k=5, u64 len=2, two (u64,u32) pairs.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&5u64.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&0x1234u64.to_le_bytes());
+        bytes.extend_from_slice(&7u32.to_le_bytes());
+        bytes.extend_from_slice(&0xABCDu64.to_le_bytes());
+        bytes.extend_from_slice(&42u32.to_le_bytes());
+        bytes.extend_from_slice(b"trailing bytes allowed by bincode default config");
+
+        let (k, items) = read_legacy_bincode_tuple(&mut &bytes[..]).unwrap();
+        assert_eq!(k, 5);
+        assert_eq!(items, vec![(0x1234, 7), (0xABCD, 42)]);
+    }
+
+    #[test]
+    fn test_legacy_bincode_tuple_rejects_truncated_and_huge_len() {
+        // Truncated mid-record must fail.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&5u64.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&0x1234u64.to_le_bytes());
+        assert!(read_legacy_bincode_tuple(&mut &bytes[..]).is_err());
+
+        // Corrupt exabyte-scale Vec length on a tiny file must fail fast (EOF),
+        // never attempt a giant allocation.
+        let mut evil = Vec::new();
+        evil.extend_from_slice(&5u64.to_le_bytes());
+        evil.extend_from_slice(&u64::MAX.to_le_bytes());
+        evil.extend_from_slice(&[0u8; 64]);
+        assert!(read_legacy_bincode_tuple(&mut &evil[..]).is_err());
+    }
 
     #[test]
     fn test_decode_kmer_to_sequence() {

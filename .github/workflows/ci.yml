@@ -110,8 +110,12 @@ jobs:
             pyo3/target
           key: ${{ runner.os }}-cargo-audit-gate-${{ hashFiles('Cargo.lock', 'pyo3/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-audit-gate-
-      - name: Gate runner unit tests
-        run: python3 -m unittest discover -s scripts/audit_gate/tests -v
+      - name: Gate and zero-C checker unit tests
+        run: |
+          python3 -m unittest discover -s scripts/audit_gate/tests -v
+          python3 -m unittest discover -s scripts/ci/tests -v
+      - name: Zero-C/C++ dependency gate
+        run: python3 scripts/ci/check_zero_c.py
       - name: Build PyO3 wheel
         working-directory: pyo3
         run: maturin build
