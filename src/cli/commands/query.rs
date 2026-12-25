@@ -1,15 +1,20 @@
-//! Query command implementation
+//! Unified `query` command implementation.
 //!
-//! Implements k-mer querying functionality with support for individual k-mers,
-//! multiple k-mers, sequence files, and interactive mode.
+//! All non-sequence entry modes (positional, `-b` batch, `-i` interactive) feed one
+//! [`QueryService`] with a shared `InvalidKeyPolicy` and `QueryFormat`. Sequence mode
+//! (`-s`) streams FASTA/FASTQ via `SequenceStream`, skips non-ACGT windows (never
+//! emitting literal `N` keys) and reports `valid_windows`/`skipped_windows` on stderr.
 
+use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use crate::cli::args::Args;
-use crate::database::{format::DatabaseHeader, UnifiedQueryReader};
+use crate::database::format::DatabaseHeader;
+use crate::database::query_service::{InvalidKeyPolicy, QueryFormat, QueryService, RowFormatter};
+use crate::database::UnifiedQueryReader;
 use crate::error::{KmerError, ProcessingError, ProcessingResult};
-use crate::io::fasta::{validate_fasta_file, FastaProcessor};
+use crate::io::sequence_stream::SequenceStream;
 
 /// Execute the query command
 pub fn execute_query(args: &Args) -> ProcessingResult<()> {
@@ -24,57 +29,77 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
             load,
             no_load,
             only_present,
+            format,
+            invalid_key_policy,
+            unique_keys,
         } => {
-            // Validate input parameters
-            if kmers.is_empty() && sequence.is_none() && batch.is_none() && !interactive {
-                return Err(KmerError::ProcessingError(
-                    "Must specify k-mers, sequence file, batch file, or interactive mode"
-                        .to_string(),
-                )
-                .into());
+            if let Err(errors) = validate_query_args(args) {
+                return Err(ProcessingError::invalid_input(errors.join("; ")));
+            }
+            if kmers.is_empty() && sequence.is_none() && batch.is_none() && !*interactive {
+                return Err(ProcessingError::usage(
+                    "Must specify k-mers, sequence file, batch file, or interactive mode",
+                ));
             }
 
-            // Determine preload strategy
+            let policy = InvalidKeyPolicy::parse(invalid_key_policy)?;
+            let query_format = QueryFormat::parse(format)?;
+
             let preload =
                 *load || (!*no_load && (*interactive || sequence.is_some() || batch.is_some()));
-
-            // Open database (strict content sniffing; preserves INPUT_INVALID exit code 4)
             let mut db_query = UnifiedQueryReader::open(database, preload)?;
+            let db_info = db_query.get_info().clone();
 
-            // Output setup
-            let mut writer: Box<dyn Write> = if let Some(output_file) = output {
-                let file = std::fs::File::create(output_file).map_err(|e| {
-                    KmerError::FileWriteError(format!("Failed to create output file: {}", e))
-                })?;
-                Box::new(std::io::BufWriter::new(file))
-            } else {
-                Box::new(std::io::stdout())
-            };
-
-            // Handle different query modes
-            if *interactive {
-                let db_info = db_query.get_info().clone();
-                handle_interactive_mode(&mut db_query, &mut writer, &db_info)?;
-            } else if let Some(sequence_file) = sequence {
-                let db_info = db_query.get_info().clone();
-                handle_sequence_query(&mut db_query, &mut writer, sequence_file, &db_info)?;
-            } else if let Some(batch_file) = batch {
-                let db_info = db_query.get_info().clone();
-                handle_batch_query(
+            // Sequence mode streams directly to the output writer.
+            if let Some(sequence_file) = sequence {
+                if *interactive {
+                    return Err(ProcessingError::usage(
+                        "Cannot combine --interactive and --sequence",
+                    ));
+                }
+                let mut writer = open_writer(output.as_deref())?;
+                handle_sequence_query(
                     &mut db_query,
                     &mut writer,
-                    batch_file,
+                    sequence_file,
                     &db_info,
+                    query_format,
                     *only_present,
+                    *unique_keys,
                 )?;
-            } else if !kmers.is_empty() {
-                let db_info = db_query.get_info().clone();
-                handle_kmer_queries(&mut db_query, &mut writer, kmers, &db_info, *only_present)?;
+                writer.flush().map_err(|e| {
+                    ProcessingError::with_context("Failed to flush query output", e)
+                })?;
+                return Ok(());
             }
 
+            // Token modes: collect whole batch, precheck atomically, then write.
+            let tokens: Vec<String> = if *interactive {
+                read_interactive_tokens()?
+            } else if let Some(batch_file) = batch {
+                read_batch_tokens(batch_file)?
+            } else {
+                kmers.clone()
+            };
+
+            let mut service = QueryService::new(&mut db_query);
+            let result = service.run_tokens(&tokens, policy, *only_present, query_format)?;
+            let mut writer = open_writer(output.as_deref())?;
             writer
-                .flush()
-                .map_err(|e| ProcessingError::with_context("Failed to flush query output", e))?;
+                .write_all(&result.output)
+                .and_then(|_| writer.flush())
+                .map_err(|e| ProcessingError::with_context("Failed to write query output", e))?;
+
+            match policy {
+                InvalidKeyPolicy::Skip if result.stats.invalid_keys > 0 => {
+                    eprintln!("skipped {} invalid lines", result.stats.invalid_keys);
+                }
+                InvalidKeyPolicy::Zero if result.stats.invalid_keys > 0 => {
+                    eprintln!("invalid_keys={}", result.stats.invalid_keys);
+                }
+                InvalidKeyPolicy::Skip | InvalidKeyPolicy::Zero => {}
+                InvalidKeyPolicy::Error => {}
+            }
 
             Ok(())
         }
@@ -84,262 +109,191 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
     }
 }
 
-/// Handle individual k-mer queries
-fn handle_kmer_queries(
-    db_query: &mut UnifiedQueryReader,
-    writer: &mut Box<dyn Write>,
-    kmers: &[String],
-    db_info: &DatabaseHeader,
-    only_present: bool,
-) -> ProcessingResult<()> {
-    eprintln!(
-        "Querying {} k-mers from database (k={})...",
-        kmers.len(),
-        db_info.kmer_size
-    );
-
-    let query_keys: Vec<String> = kmers
-        .iter()
-        .filter(|k| k.len() == db_info.kmer_size as usize)
-        .cloned()
-        .collect();
-    let batch_results = db_query.query_multiple(&query_keys)?;
-    let mut results_iter = batch_results.into_iter();
-
-    for kmer in kmers {
-        if kmer.len() != db_info.kmer_size as usize {
-            eprintln!(
-                "Warning: k-mer '{}' length {} != database k={}, reporting count 0",
-                kmer,
-                kmer.len(),
-                db_info.kmer_size
-            );
-            if !only_present {
-                writeln!(writer, "{}\t0", kmer)
-                    .map_err(|e| ProcessingError::with_context("Failed to write result", e))?;
-            }
-            continue;
-        }
-        let (_, count) = results_iter
-            .next()
-            .expect("one result per valid-length query key");
-        if count > 0 || !only_present {
-            writeln!(writer, "{}\t{}", kmer, count)
-                .map_err(|e| ProcessingError::with_context("Failed to write result", e))?;
-        }
+fn open_writer(output: Option<&str>) -> ProcessingResult<Box<dyn Write>> {
+    if let Some(path) = output {
+        let file = std::fs::File::create(path).map_err(|e| {
+            ProcessingError::with_context(format!("Failed to create output file: {}", path), e)
+        })?;
+        Ok(Box::new(io::BufWriter::with_capacity(256 * 1024, file)))
+    } else {
+        Ok(Box::new(io::BufWriter::new(io::stdout())))
     }
-
-    eprintln!("Query completed successfully");
-    Ok(())
 }
 
-/// Handle batch query from file
-fn handle_batch_query(
-    db_query: &mut UnifiedQueryReader,
-    writer: &mut Box<dyn Write>,
-    batch_file: &str,
-    _db_info: &DatabaseHeader,
-    only_present: bool,
-) -> ProcessingResult<()> {
-    eprintln!("Querying k-mers from batch file: {}", batch_file);
-
-    // Validate batch file
+fn read_batch_tokens(batch_file: &str) -> ProcessingResult<Vec<String>> {
     let path = Path::new(batch_file);
     if !path.exists() {
         return Err(KmerError::FileNotFound(batch_file.to_string()).into());
     }
-
-    // Read k-mers from file
     let file = std::fs::File::open(path).map_err(|e| KmerError::FileFormatError {
         file: batch_file.to_string(),
         reason: format!("Failed to open batch file: {}", e),
     })?;
-    let reader = std::io::BufReader::new(file);
-
-    let mut kmer_list = Vec::new();
-    let mut line_num = 0;
-
-    for line in reader.lines() {
-        line_num += 1;
-        let line = line.map_err(|e| KmerError::FileFormatError {
-            file: batch_file.to_string(),
-            reason: format!("Error reading line {}: {}", line_num, e),
+    let reader = io::BufReader::new(file);
+    let mut tokens = Vec::new();
+    for (idx, line) in reader.lines().enumerate() {
+        let line = line.map_err(|e| {
+            ProcessingError::invalid_input(format!(
+                "Failed reading batch file {} line {}: {}",
+                batch_file,
+                idx + 1,
+                e
+            ))
         })?;
         let trimmed = line.trim();
-
-        // Skip empty lines and comments
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-
-        // Validate k-mer format
-        if !trimmed.chars().all(|c| matches!(c, 'A' | 'T' | 'C' | 'G')) {
-            eprintln!(
-                "Warning: Invalid k-mer '{}' at line {}, skipping",
-                trimmed, line_num
-            );
-            continue;
-        }
-
-        kmer_list.push(trimmed.to_string());
+        tokens.push(trimmed.to_string());
     }
-
-    if kmer_list.is_empty() {
-        eprintln!("Warning: No valid k-mers found in batch file");
-        return Ok(());
-    }
-
-    eprintln!("Loaded {} k-mers from batch file", kmer_list.len());
-
-    // Query k-mers in batches for better performance
-    let batch_size = 1000; // Process 1000 k-mers at a time
-    let mut total_queries = 0;
-    let mut found_kmers = 0;
-
-    for chunk in kmer_list.chunks(batch_size) {
-        let results = db_query.query_multiple(chunk)?;
-
-        for (kmer, count) in results {
-            total_queries += 1;
-
-            // Always output the k-mer with its count (0 if not found), unless --only-present
-            if count > 0 || !only_present {
-                writeln!(writer, "{}\t{}", kmer, count)
-                    .map_err(|e| ProcessingError::with_context("Failed to write result", e))?;
-            }
-
-            if count > 0 {
-                found_kmers += 1;
-            }
-        }
-    }
-
-    eprintln!(
-        "Processed {} k-mers, found {} with non-zero counts",
-        total_queries, found_kmers
-    );
-    Ok(())
+    Ok(tokens)
 }
 
-/// Handle sequence file queries
+fn read_interactive_tokens() -> ProcessingResult<Vec<String>> {
+    let stdin = io::stdin();
+    let mut tokens = Vec::new();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| {
+            ProcessingError::with_context("Failed to read interactive input line", e)
+        })?;
+        for tok in line.split_whitespace() {
+            tokens.push(tok.to_string());
+        }
+    }
+    Ok(tokens)
+}
+
+fn is_acgt_base(b: u8) -> bool {
+    matches!(b, b'A' | b'C' | b'G' | b'T' | b'a' | b'c' | b'g' | b't')
+}
+
+/// Stream FASTA/FASTQ sequence windows, skipping N/non-ACGT windows without emitting them.
+/// Window validity matches `fastq-stats` (`ACGT`/`acgt` only; lowercase windows counted
+/// and queried as uppercase k-mers).
 fn handle_sequence_query(
     db_query: &mut UnifiedQueryReader,
-    writer: &mut Box<dyn Write>,
+    writer: &mut dyn Write,
     sequence_file: &str,
     db_info: &DatabaseHeader,
+    format: QueryFormat,
+    only_present: bool,
+    unique_keys: bool,
 ) -> ProcessingResult<()> {
-    eprintln!("Querying k-mers from sequence file: {}", sequence_file);
-
-    // Validate sequence file
     let path = Path::new(sequence_file);
     if !path.exists() {
         return Err(KmerError::FileNotFound(sequence_file.to_string()).into());
     }
 
-    validate_fasta_file(path)?;
+    let mut stream = SequenceStream::open(path)?;
+    let k = db_info.kmer_size as usize;
+    let mut record = crate::io::sequence_stream::SequenceRecord::default();
+    let mut service = QueryService::new(db_query);
 
-    // Process sequence file
-    let processor = FastaProcessor::new(path);
-    let mut total_queries = 0;
-    let mut found_kmers = 0;
+    let mut out_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+    let mut formatter = RowFormatter::new(format);
+    formatter.start(&mut out_buf);
 
-    processor.process_file(|record| {
-        let sequence = record.seq();
+    let mut valid_windows: u64 = 0;
+    let mut skipped_windows: u64 = 0;
+    let mut chunk_keys: Vec<String> = Vec::with_capacity(8192);
+    let mut all_seen: HashSet<String> = HashSet::new();
 
-        // Skip sequences shorter than k
-        if sequence.len() < db_info.kmer_size as usize {
+    let flush_chunk = |service: &mut QueryService<'_>,
+                       chunk_keys: &mut Vec<String>,
+                       out_buf: &mut Vec<u8>,
+                       formatter: &mut RowFormatter,
+                       writer: &mut dyn Write|
+     -> ProcessingResult<()> {
+        if chunk_keys.is_empty() {
             return Ok(());
         }
+        let counts = service.query_valid_upper(chunk_keys)?;
+        for (kmer, count) in chunk_keys.iter().zip(counts) {
+            if !only_present || count > 0 {
+                formatter.push_row(out_buf, kmer, count);
+            }
+        }
+        writer
+            .write_all(out_buf)
+            .map_err(|e| ProcessingError::with_context("Failed to write sequence query rows", e))?;
+        out_buf.clear();
+        chunk_keys.clear();
+        Ok(())
+    };
 
-        // Extract all k-mers from sequence
-        for i in 0..=(sequence.len() - db_info.kmer_size as usize) {
-            let kmer_seq = std::str::from_utf8(&sequence[i..i + db_info.kmer_size as usize])
-                .unwrap_or("INVALID");
-
-            total_queries += 1;
-
-            if let Ok(Some(count)) = db_query.query_kmer(kmer_seq) {
-                writeln!(writer, "{}\t{}", kmer_seq, count)?;
-                if count > 0 {
-                    found_kmers += 1;
+    loop {
+        let has_record = stream.next_into(&mut record)?;
+        if !has_record {
+            break;
+        }
+        let seq = record.seq();
+        if seq.len() < k || k == 0 {
+            continue;
+        }
+        let mut valid_run = 0usize;
+        for (i, &base) in seq.iter().enumerate() {
+            if is_acgt_base(base) {
+                valid_run += 1;
+            } else {
+                valid_run = 0;
+            }
+            if i + 1 < k {
+                continue;
+            }
+            if valid_run >= k {
+                valid_windows += 1;
+                let start = i + 1 - k;
+                let upper = std::str::from_utf8(&seq[start..i + 1])
+                    .map_err(|_| ProcessingError::new("Non-ASCII window"))?
+                    .to_ascii_uppercase();
+                if !unique_keys || all_seen.insert(upper.clone()) {
+                    chunk_keys.push(upper);
                 }
             } else {
-                // Show k-mer with 0 count
-                writeln!(writer, "{}\t0", kmer_seq)?;
+                skipped_windows += 1;
             }
         }
 
-        Ok(())
-    })?;
+        if chunk_keys.len() >= 8192 {
+            flush_chunk(
+                &mut service,
+                &mut chunk_keys,
+                &mut out_buf,
+                &mut formatter,
+                writer,
+            )?;
+        }
+    }
+
+    flush_chunk(
+        &mut service,
+        &mut chunk_keys,
+        &mut out_buf,
+        &mut formatter,
+        writer,
+    )?;
+    formatter.finish(&mut out_buf);
+    writer
+        .write_all(&out_buf)
+        .map_err(|e| ProcessingError::with_context("Failed to finish sequence query output", e))?;
 
     eprintln!(
-        "Processed {} k-mers, found {} with non-zero counts",
-        total_queries, found_kmers
+        "valid_windows={} skipped_windows={}",
+        valid_windows, skipped_windows
     );
     Ok(())
 }
 
-/// Handle interactive query mode
-fn handle_interactive_mode(
-    db_query: &mut UnifiedQueryReader,
-    writer: &mut Box<dyn Write>,
-    db_info: &DatabaseHeader,
-) -> ProcessingResult<()> {
-    eprintln!("Interactive query mode (k={})", db_info.kmer_size);
-    eprintln!("Enter k-mers to query (Ctrl+D to exit):");
-
-    let stdin = io::stdin();
-    let lines = stdin.lock().lines();
-
-    for line in lines {
-        let line =
-            line.map_err(|e| KmerError::ProcessingError(format!("Failed to read input: {}", e)))?;
-
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        // Handle multiple k-mers in one line
-        let kmer_strings: Vec<&str> = trimmed.split_whitespace().collect();
-
-        for kmer_str in kmer_strings {
-            if kmer_str.len() != db_info.kmer_size as usize {
-                eprintln!(
-                    "Warning: k-mer '{}' length {} != database k={}, reporting count 0",
-                    kmer_str,
-                    kmer_str.len(),
-                    db_info.kmer_size
-                );
-                writeln!(writer, "{}\t0", kmer_str)?;
-                continue;
-            }
-            match db_query.query_kmer(kmer_str) {
-                Ok(Some(count)) => {
-                    writeln!(writer, "{}\t{}", kmer_str, count)?;
-                }
-                Ok(None) => {
-                    writeln!(writer, "{}\t0", kmer_str)?;
-                }
-                Err(e) => {
-                    eprintln!("Query failed for '{}': {}", kmer_str, e);
-                    return Err(e);
-                }
-            }
-        }
-    }
-
-    eprintln!("Interactive mode ended");
-    Ok(())
-}
-
-/// Validate query parameters
+/// Validate structural query parameters (mode conflicts, option contradictions, DB path).
+/// Per-kmer character/length policy is handled by `InvalidKeyPolicy` inside `QueryService`,
+/// never by aborting the process before output.
 pub fn validate_query_args(args: &Args) -> Result<(), Vec<String>> {
     match &args.command {
         crate::cli::args::Commands::Query {
             database,
             kmers,
             sequence,
+            batch,
             interactive,
             load,
             no_load,
@@ -347,17 +301,12 @@ pub fn validate_query_args(args: &Args) -> Result<(), Vec<String>> {
         } => {
             let mut errors = Vec::new();
 
-            // Check if database file exists
             if !Path::new(database).exists() {
                 errors.push(format!("Database file not found: {}", database));
             }
-
-            // Check for contradictory options
             if *load && *no_load {
                 errors.push("Cannot specify both --load and --no-load".to_string());
             }
-
-            // Check for conflicting input modes
             if !kmers.is_empty() && sequence.is_some() {
                 errors.push("Cannot specify both k-mers and sequence file".to_string());
             }
@@ -367,17 +316,11 @@ pub fn validate_query_args(args: &Args) -> Result<(), Vec<String>> {
             if sequence.is_some() && *interactive {
                 errors.push("Cannot specify both sequence file and interactive mode".to_string());
             }
-
-            // Validate k-mer sequences if provided
-            for (i, kmer) in kmers.iter().enumerate() {
-                if kmer.is_empty() {
-                    errors.push(format!("Empty k-mer at position {}", i + 1));
-                } else if !kmer
-                    .chars()
-                    .all(|c| matches!(c, 'A' | 'T' | 'G' | 'C' | 'a' | 't' | 'g' | 'c'))
-                {
-                    errors.push(format!("Invalid characters in k-mer '{}'", kmer));
-                }
+            if batch.is_some() && *interactive {
+                errors.push("Cannot specify both batch file and interactive mode".to_string());
+            }
+            if batch.is_some() && sequence.is_some() {
+                errors.push("Cannot specify both batch file and sequence file".to_string());
             }
 
             if errors.is_empty() {
@@ -394,76 +337,66 @@ pub fn validate_query_args(args: &Args) -> Result<(), Vec<String>> {
 mod tests {
     use super::*;
     use crate::cli::args::{Args, Commands};
-    use std::io::Write;
 
-    // Helper function to create a temporary database file
+    fn query_args(database: String, kmers: Vec<String>) -> Args {
+        Args {
+            command: Commands::Query {
+                database,
+                kmers,
+                sequence: None,
+                output: None,
+                interactive: false,
+                load: false,
+                no_load: false,
+                batch: None,
+                only_present: false,
+                format: "tsv".to_string(),
+                invalid_key_policy: "zero".to_string(),
+                unique_keys: false,
+            },
+        }
+    }
+
     fn create_temp_db() -> tempfile::NamedTempFile {
         let temp_file = tempfile::NamedTempFile::new().unwrap();
-        // Write minimal valid content
         let mut file = temp_file.as_file();
-        // Write a minimal header (magic + version)
         file.write_all(b"RKDB").unwrap();
-        file.write_all(&[1u8; 8]).unwrap(); // placeholder for version and other fields
+        file.write_all(&[1u8; 8]).unwrap();
         temp_file
     }
 
     #[test]
     fn test_validate_query_args_valid() {
         let temp_db = create_temp_db();
-        let args = Args {
-            command: Commands::Query {
-                database: temp_db.path().to_str().unwrap().to_string(),
-                kmers: vec!["ATGCG".to_string()],
-                sequence: None,
-                output: None,
-                interactive: false,
-                load: false,
-                no_load: false,
-                batch: None,
-                only_present: false,
-            },
-        };
-
+        let args = query_args(
+            temp_db.path().to_str().unwrap().to_string(),
+            vec!["ATGCG".into()],
+        );
         assert!(validate_query_args(&args).is_ok());
     }
 
     #[test]
     fn test_validate_query_args_conflicting_options() {
         let temp_db = create_temp_db();
-        let args = Args {
-            command: Commands::Query {
-                database: temp_db.path().to_str().unwrap().to_string(),
-                kmers: vec!["ATGCG".to_string()],
-                sequence: Some("test.fa".to_string()),
-                output: None,
-                interactive: false,
-                load: false,
-                no_load: false,
-                batch: None,
-                only_present: false,
-            },
-        };
-
+        let mut args = query_args(
+            temp_db.path().to_str().unwrap().to_string(),
+            vec!["ATGCG".into()],
+        );
+        if let Commands::Query { sequence, .. } = &mut args.command {
+            *sequence = Some("test.fa".to_string());
+        }
         assert!(validate_query_args(&args).is_err());
     }
 
     #[test]
-    fn test_validate_query_args_invalid_kmer() {
+    fn test_validate_query_args_leaves_tokens_to_policy() {
         let temp_db = create_temp_db();
-        let args = Args {
-            command: Commands::Query {
-                database: temp_db.path().to_str().unwrap().to_string(),
-                kmers: vec!["ATXCG".to_string()], // Invalid character
-                sequence: None,
-                output: None,
-                interactive: false,
-                load: false,
-                no_load: false,
-                batch: None,
-                only_present: false,
-            },
-        };
-
-        assert!(validate_query_args(&args).is_err());
+        let args = query_args(
+            temp_db.path().to_str().unwrap().to_string(),
+            vec!["ATXCG".to_string(), "ACGTN".to_string()],
+        );
+        // Per-token validity is decided by InvalidKeyPolicy in QueryService, not
+        // rejected pre-dispatch (which used to wipe stdout and exit 1).
+        assert!(validate_query_args(&args).is_ok());
     }
 }

@@ -1,14 +1,14 @@
-//! FASTA file parsing using the bio crate
-//!
-//! Provides efficient FASTA file reading and processing capabilities.
+//! FASTA file processing backed by the pure Rust [`SequenceStream`] reader.
 
+#[cfg(test)]
 use std::io;
 use std::path::Path;
 
-use bio::io::fasta::Reader;
-use bio::io::fasta::Record;
-
 use crate::error::{ProcessingError, ProcessingResult};
+use crate::io::sequence_stream::{SequenceFormat, SequenceRecord, SequenceStream};
+
+/// FASTA record type returned by this module's processors.
+pub type FastaRecord = SequenceRecord;
 
 /// FASTA file processor for efficient genomic data reading
 pub struct FastaProcessor {
@@ -39,25 +39,33 @@ impl FastaProcessor {
     /// Processing result
     pub fn process_file<F>(&self, mut processor: F) -> ProcessingResult<()>
     where
-        F: FnMut(&Record) -> ProcessingResult<()>,
+        F: FnMut(&SequenceRecord) -> ProcessingResult<()>,
     {
-        let file = io::BufReader::new(std::fs::File::open(&self.file_path).map_err(|e| {
+        let path = Path::new(&self.file_path);
+        let mut stream = SequenceStream::open(path).map_err(|e| {
             ProcessingError::with_context(
-                format!("Failed to open FASTA file: {}", self.file_path),
+                format!("Error reading FASTA record from file: {}", self.file_path),
                 e,
             )
-        })?);
+        })?;
+        if stream.format() != SequenceFormat::Fasta {
+            return Err(ProcessingError::invalid_input(format!(
+                "Expected FASTA format in file: {}",
+                self.file_path
+            )));
+        }
 
-        let reader = Reader::new(file);
-
-        for record_result in reader.records() {
-            let record = record_result.map_err(|e| {
+        let mut record = SequenceRecord::default();
+        loop {
+            let has_record = stream.next_into(&mut record).map_err(|e| {
                 ProcessingError::with_context(
                     format!("Error reading FASTA record from file: {}", self.file_path),
                     e,
                 )
             })?;
-
+            if !has_record {
+                break;
+            }
             if let Err(e) = processor(&record) {
                 log::error!("Error processing record {}: {}", record.id(), e);
                 return Err(e);
@@ -71,7 +79,7 @@ impl FastaProcessor {
     ///
     /// # Returns
     /// Vector of sequence records
-    pub fn read_all(&self) -> ProcessingResult<Vec<Record>> {
+    pub fn read_all(&self) -> ProcessingResult<Vec<FastaRecord>> {
         let mut sequences = Vec::new();
 
         self.process_file(|record| {
@@ -122,46 +130,32 @@ pub fn validate_fasta_file<P: AsRef<Path>>(file_path: P) -> ProcessingResult<()>
         )));
     }
 
-    // WR-01: route through the compression-aware opener so that `.fa.gz` /
-    // `.fasta.gz` / `.fna.gz` / `.ffn.gz` inputs are decompressed before
-    // being handed to bio's FASTA reader. Previously this opened the file
-    // via plain `File::open`, which fed raw deflate bytes to bio and either
-    // errored on a UTF-8 decode ("stream did not contain valid UTF-8") or
-    // silently produced garbage records. The FASTQ sibling
-    // `validate_fastq_file` already used `open_compressed`; this brings the
-    // FASTA path to parity. (`CompressedFileReader` lives in `src/io/
-    // fastq.rs` but the implementation is format-agnostic.)
-    use crate::io::fastq::{CompressedFileReader, DefaultCompressedFileReader};
-    let (file, _compression) = DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
+    let mut stream = SequenceStream::open(path).map_err(|e| {
         ProcessingError::with_context(format!("Failed to open FASTA file: {:?}", path), e)
     })?;
+    if stream.format() != SequenceFormat::Fasta {
+        return Err(ProcessingError::new("File is not in FASTA format"));
+    }
 
-    let reader = Reader::new(file);
-    let mut record_count = 0;
-
-    for record_result in reader.records() {
-        let record = record_result.map_err(|e| {
+    let mut record_count = 0usize;
+    let mut record = SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|e| {
             ProcessingError::with_context(
-                format!(
-                    "Error reading FASTA record during validation: {:?}",
-                    file_path.as_ref()
-                ),
+                format!("Error reading FASTA record during validation: {:?}", path),
                 e,
             )
         })?;
-
+        if !has_record {
+            break;
+        }
         record_count += 1;
-
-        // Validate record structure
         if record.id().is_empty() {
             log::warn!("Warning: Record {} has empty ID", record_count);
         }
-
         if record.seq().is_empty() {
             log::warn!("Warning: Record {} has empty sequence", record_count);
         }
-
-        // Stop after reading a few records for validation
         if record_count >= 10 {
             break;
         }
@@ -184,18 +178,25 @@ pub fn validate_fasta_file<P: AsRef<Path>>(file_path: P) -> ProcessingResult<()>
 pub fn count_sequences<P: AsRef<Path>>(file_path: P) -> ProcessingResult<usize> {
     let path = file_path.as_ref();
 
-    // WR-03: route through the compression-aware opener so `.fa.gz` / `.bz2` /
-    // `.xz` inputs are decompressed before bio's reader parses them. This is
-    // the same fix WR-01 applied to `validate_fasta_file`.
-    use crate::io::fastq::{CompressedFileReader, DefaultCompressedFileReader};
-    let (file, _compression) = DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
+    let mut stream = SequenceStream::open(path).map_err(|e| {
         ProcessingError::with_context(format!("Failed to open FASTA file: {:?}", path), e)
     })?;
+    if stream.format() != SequenceFormat::Fasta {
+        return Err(ProcessingError::new("File is not in FASTA format"));
+    }
 
-    let reader = Reader::new(file);
-    let mut count = 0;
-
-    for _ in reader.records() {
+    let mut count = 0usize;
+    let mut record = SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|e| {
+            ProcessingError::with_context(
+                format!("Error reading FASTA record from file: {:?}", path),
+                e,
+            )
+        })?;
+        if !has_record {
+            break;
+        }
         count += 1;
     }
 
@@ -212,21 +213,22 @@ pub fn count_sequences<P: AsRef<Path>>(file_path: P) -> ProcessingResult<usize> 
 pub fn total_sequence_length<P: AsRef<Path>>(file_path: P) -> ProcessingResult<usize> {
     let path = file_path.as_ref();
 
-    // WR-03: route through the compression-aware opener so `.fa.gz` / `.bz2` /
-    // `.xz` inputs are decompressed before bio's reader parses them. This is
-    // the same fix WR-01 applied to `validate_fasta_file`.
-    use crate::io::fastq::{CompressedFileReader, DefaultCompressedFileReader};
-    let (file, _compression) = DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
+    let mut stream = SequenceStream::open(path).map_err(|e| {
         ProcessingError::with_context(format!("Failed to open FASTA file: {:?}", path), e)
     })?;
+    if stream.format() != SequenceFormat::Fasta {
+        return Err(ProcessingError::new("File is not in FASTA format"));
+    }
 
-    let reader = Reader::new(file);
-    let mut total_length = 0;
-
-    for record_result in reader.records() {
-        let record = record_result.map_err(|e| {
+    let mut total_length = 0usize;
+    let mut record = SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|e| {
             ProcessingError::with_context(format!("Error reading FASTA record: {:?}", path), e)
         })?;
+        if !has_record {
+            break;
+        }
         total_length += record.seq().len();
     }
 

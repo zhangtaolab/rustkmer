@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 
 use crate::cli::args::FastqStatsArgs;
-use crate::io::fastq::{CompressedFileReader, DefaultCompressedFileReader};
+use crate::io::sequence_stream::SequenceStream;
 
 #[derive(Debug, Default, Serialize)]
 struct Stats {
@@ -155,18 +155,26 @@ pub fn execute_fastq_stats(args: FastqStatsArgs) -> Result<()> {
 }
 
 fn read_stats(path: &Path, kmer_length: usize) -> Result<Stats> {
-    let (reader, compression) = DefaultCompressedFileReader::open_compressed(path)
-        .map_err(|error| anyhow!("Failed to open FASTQ {}: {error}", path.display()))?;
-    let reader = bio::io::fastq::Reader::new(reader);
+    let mut stream =
+        SequenceStream::open_with_hint(path, crate::io::sequence_stream::SequenceFormat::Fastq)
+            .map_err(|error| anyhow!("Failed to open FASTQ {}: {error}", path.display()))?;
+    if stream.format() != crate::io::sequence_stream::SequenceFormat::Fastq {
+        bail!("Input is not FASTQ format: {}", path.display());
+    }
+    let compression_name = stream.compression_type().name();
     let mut stats = Stats::default();
-    for record in reader.records() {
-        let record = record.map_err(|error| {
+    let mut record = crate::io::sequence_stream::SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|error| {
             anyhow!(
                 "Failed to read FASTQ {} ({}) : {error}",
                 path.display(),
-                compression.name()
+                compression_name
             )
         })?;
+        if !has_record {
+            break;
+        }
         record
             .check()
             .map_err(|error| anyhow!("Invalid FASTQ record in {}: {error}", path.display()))?;

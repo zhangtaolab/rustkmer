@@ -63,7 +63,7 @@ use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::hash::filtering::{CountFilter, FilteringResult};
 use crate::hash::local::LocalKmerCounts;
 use crate::hash::table::KmerCounter;
-use crate::io::fastq::{CompressedFileReader, DefaultCompressedFileReader};
+use crate::io::sequence_stream::SequenceStream;
 use crate::kmer::encoding::MAX_KMER_SIZE_IN_U64;
 use crate::kmer::extract::{for_each_window, WindowError, WindowSummary};
 
@@ -777,7 +777,7 @@ impl CountEngine {
 
     /// Count every record of one file through the shared extractor.
     ///
-    /// The file is opened through [`DefaultCompressedFileReader`] so
+    /// The file is opened through [`SequenceStream`] (compression- and format-aware) so
     /// gzip/bzip2/xz (including multi-member gzip) and plain inputs share one
     /// decompression path. Each record calls [`for_each_window`] exactly once;
     /// on the parallel path every emitted key is routed to its owning partition
@@ -811,50 +811,40 @@ impl CountEngine {
     fn count_file_inner(&mut self, path: &Path, kind: SequenceKind) -> ProcessingResult<FileStats> {
         #[cfg(feature = "profiling")]
         let producer_started = Instant::now();
-        let (reader, _compression) =
-            DefaultCompressedFileReader::open_compressed(path).map_err(|error| {
-                ProcessingError::with_context(
-                    format!("Failed to open input file for counting: {}", path.display()),
-                    error,
-                )
-            })?;
+        let mut stream = SequenceStream::open(path).map_err(|error| {
+            ProcessingError::with_context(
+                format!("Failed to open input file for counting: {}", path.display()),
+                error,
+            )
+        })?;
+        let format_label = match kind {
+            SequenceKind::Fasta => "FASTA",
+            SequenceKind::Fastq => "FASTQ",
+        };
 
         let mut warning_batch = SkipWarningBatch::default();
         let mut file_skipped: u64 = 0;
+        let mut record = crate::io::sequence_stream::SequenceRecord::default();
 
-        match kind {
-            SequenceKind::Fasta => {
-                let reader = bio::io::fasta::Reader::new(reader);
-                for record_result in reader.records() {
-                    let record = record_result.map_err(|error| {
-                        ProcessingError::with_context(
-                            format!("Error reading FASTA record from file: {}", path.display()),
-                            error,
-                        )
-                    })?;
-                    let summary = self.count_sequence(record.seq())?;
-                    file_skipped = file_skipped
-                        .checked_add(summary.skipped)
-                        .ok_or_else(|| ProcessingError::new(SKIPPED_OVERFLOW_MESSAGE))?;
-                    warning_batch.record(summary.skipped, self.config.records_per_warning_batch)?;
-                }
+        loop {
+            let has_record = stream.next_into(&mut record).map_err(|error| {
+                ProcessingError::with_context(
+                    format!(
+                        "Error reading {} record from file: {}",
+                        format_label,
+                        path.display()
+                    ),
+                    error,
+                )
+            })?;
+            if !has_record {
+                break;
             }
-            SequenceKind::Fastq => {
-                let reader = bio::io::fastq::Reader::new(reader);
-                for record_result in reader.records() {
-                    let record = record_result.map_err(|error| {
-                        ProcessingError::with_context(
-                            format!("Error reading FASTQ record from file: {}", path.display()),
-                            error,
-                        )
-                    })?;
-                    let summary = self.count_sequence(record.seq())?;
-                    file_skipped = file_skipped
-                        .checked_add(summary.skipped)
-                        .ok_or_else(|| ProcessingError::new(SKIPPED_OVERFLOW_MESSAGE))?;
-                    warning_batch.record(summary.skipped, self.config.records_per_warning_batch)?;
-                }
-            }
+            let summary = self.count_sequence(record.seq())?;
+            file_skipped = file_skipped
+                .checked_add(summary.skipped)
+                .ok_or_else(|| ProcessingError::new(SKIPPED_OVERFLOW_MESSAGE))?;
+            warning_batch.record(summary.skipped, self.config.records_per_warning_batch)?;
         }
 
         self.skipped_windows = self

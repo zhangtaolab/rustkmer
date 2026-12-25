@@ -12,6 +12,7 @@ pub mod prefix_cache_merge;
 pub mod prefix_query;
 pub mod prefix_query_optimized;
 pub mod query;
+pub mod query_service;
 pub mod stats;
 pub mod streaming_merge;
 pub mod suffix_query;
@@ -23,6 +24,7 @@ pub use index::DatabaseIndex;
 pub use merge_config::{MergeConfig, MergeStats, MergeStrategy};
 pub use prefix_cache_merge::ExternalSortMerger;
 pub use query::{DatabaseQuery, UnifiedQueryReader};
+pub use query_service::{InvalidKeyPolicy, QueryFormat, QueryService};
 pub use streaming_merge::{
     DatabaseStreamIterator, ExternalMerger, StreamingMergeIterator, TempFileManager,
 };
