@@ -490,10 +490,6 @@ fn output_binary_format(
         eprintln!("Sorting {} k-mers...", kmer_count);
     }
 
-    let file = std::fs::File::create(output_path)
-        .map_err(|e| KmerError::FileWriteError(format!("Failed to create output file: {}", e)))?;
-    let mut writer = std::io::BufWriter::new(file);
-
     let header = DatabaseHeader {
         magic: *DATABASE_MAGIC,
         version: DATABASE_VERSION,
@@ -507,29 +503,48 @@ fn output_binary_format(
         file_size: 0,
     };
 
-    if !quiet {
-        eprintln!(
-            "DEBUG: Writing header with data_offset: {}",
-            header.data_offset
-        );
-    }
-
-    header.write_to(&mut writer).map_err(|e| {
-        KmerError::FileWriteError(format!("Failed to write database header: {}", e))
-    })?;
-
-    let written = counter.for_each_entry(filter, sort, |kmer, count| -> ProcessingResult<()> {
-        KmerEntry::new(kmer, count).write_to(&mut writer)?;
-        Ok(())
-    })?;
-
-    writer
-        .flush()
-        .map_err(|e| KmerError::FileWriteError(format!("Failed to flush output file: {}", e)))?;
+    let written = if output_path.as_os_str() == "-" {
+        let stdout = std::io::stdout();
+        let mut writer = std::io::BufWriter::new(stdout.lock());
+        let n = write_compact_records(&mut writer, &header, counter, filter, sort)?;
+        writer.flush().map_err(|e| {
+            KmerError::FileWriteError(format!("Failed to flush stdout binary output: {}", e))
+        })?;
+        n
+    } else {
+        let mut writer = crate::io::atomic::AtomicFileWriter::new(
+            output_path,
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+        )?;
+        let n = write_compact_records(&mut writer, &header, counter, filter, sort)?;
+        writer.commit()?;
+        n
+    };
 
     if !quiet {
         eprintln!("Completed writing {} k-mers in RKDB format", written);
     }
 
     Ok(())
+}
+
+/// Write v2 header and compact counter records via the canonical serializers.
+fn write_compact_records<W: std::io::Write>(
+    writer: &mut W,
+    header: &DatabaseHeader,
+    counter: &CompactKmerCounter,
+    filter: &Option<CountFilter>,
+    sort: bool,
+) -> ProcessingResult<u64> {
+    header.write_to(writer).map_err(|e| {
+        KmerError::FileWriteError(format!("Failed to write database header: {}", e))
+    })?;
+    let written = counter.for_each_entry(filter, sort, |kmer, count| -> ProcessingResult<()> {
+        KmerEntry::new(kmer, count).write_to(writer)?;
+        Ok(())
+    })?;
+    writer.flush().map_err(|e| {
+        KmerError::FileWriteError(format!("Failed to flush output file: {}", e))
+    })?;
+    Ok(written)
 }

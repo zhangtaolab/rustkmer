@@ -67,9 +67,12 @@
     ]
   },
   "ratchet": {
-    "min_audit_fixed": 0,
+    "min_audit_fixed": 2,
     "min_addendum_fixed": 0,
-    "locked_fixed_audit_ids": [],
+    "locked_fixed_audit_ids": [
+      "D01_count_without_o",
+      "D12_cli_contract_inconsistencies"
+    ],
     "locked_fixed_addendum_ids": []
   },
   "phases": {

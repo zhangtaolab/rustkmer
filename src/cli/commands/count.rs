@@ -392,19 +392,12 @@ fn output_text_format(
     use std::io::Write;
 
     let kmer_length = count_result.kmer_length();
-    let file = std::fs::File::create(output_path)
-        .map_err(|e| KmerError::FileWriteError(format!("Failed to create output file: {}", e)))?;
-    let mut writer = std::io::BufWriter::new(file);
-
     if !quiet {
         eprintln!("Writing results in text format...");
     }
 
-    // Get k-mers from the engine result (filtered if applicable).
     let mut kmers = count_result.into_filtered_pairs(filter);
     let total = kmers.len();
-
-    // Sort k-mers if requested — numeric key order, no per-comparison decode.
     if sort {
         if !quiet {
             eprintln!("Sorting {} k-mers...", total);
@@ -412,27 +405,45 @@ fn output_text_format(
         sort_pairs_ascending(&mut kmers);
     }
 
-    for (idx, &(kmer, count)) in kmers.iter().enumerate() {
-        // Decode k-mer back to sequence (one decode per emitted line).
-        let sequence = decode_kmer(kmer, kmer_length);
-        writeln!(writer, "{}\t{}", sequence, count).map_err(|e| {
-            KmerError::FileWriteError(format!("Failed to write k-mer {}: {}", idx, e))
+    if output_path.as_os_str() == "-" {
+        let stdout = std::io::stdout();
+        let mut writer = std::io::BufWriter::new(stdout.lock());
+        write_text_lines(&mut writer, &kmers, kmer_length, quiet)?;
+        writer.flush().map_err(|e| {
+            KmerError::FileWriteError(format!("Failed to flush stdout text output: {}", e))
         })?;
-
-        if !quiet && (idx + 1) % 100000 == 0 {
-            eprintln!("Written {}/{} k-mers", idx + 1, total);
-        }
+    } else {
+        let mut writer = crate::io::atomic::AtomicFileWriter::new(
+            output_path,
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+        )?;
+        write_text_lines(&mut writer, &kmers, kmer_length, quiet)?;
+        writer.commit()?;
     }
-
-    // Explicit flush: a failed final write must never be silent (T-08-04).
-    writer
-        .flush()
-        .map_err(|e| KmerError::FileWriteError(format!("Failed to flush output file: {}", e)))?;
 
     if !quiet {
         eprintln!("Completed writing {} k-mers", total);
     }
 
+    Ok(())
+}
+
+fn write_text_lines<W: std::io::Write>(
+    writer: &mut W,
+    kmers: &[(u128, u32)],
+    kmer_length: usize,
+    quiet: bool,
+) -> ProcessingResult<()> {
+    let total = kmers.len();
+    for (idx, &(kmer, count)) in kmers.iter().enumerate() {
+        let sequence = decode_kmer(kmer, kmer_length);
+        writeln!(writer, "{}\t{}", sequence, count).map_err(|e| {
+            KmerError::FileWriteError(format!("Failed to write k-mer {}: {}", idx, e))
+        })?;
+        if !quiet && (idx + 1) % 100000 == 0 {
+            eprintln!("Written {}/{} k-mers", idx + 1, total);
+        }
+    }
     Ok(())
 }
 
@@ -467,10 +478,6 @@ fn output_binary_format(
         sort_pairs_ascending(&mut kmers);
     }
 
-    let file = std::fs::File::create(output_path)
-        .map_err(|e| KmerError::FileWriteError(format!("Failed to create output file: {}", e)))?;
-    let mut writer = std::io::BufWriter::new(file);
-
     // Write RKDB database header with correct data offset
     // Header size = 4 (magic) + 2 (version) + 1 (kmer_size) + 3 (padding) + 8 (total_kmers) + 1 (flags) + 7 (padding) + 8 (data_offset) + 8 (index_offset) = 42 bytes
     //
@@ -493,36 +500,46 @@ fn output_binary_format(
         file_size: 0, // In-memory only; not serialized (matches canonical writer)
     };
 
-    if !quiet {
-        eprintln!(
-            "DEBUG: Writing header with data_offset: {}",
-            header.data_offset
-        );
+    if output_path.as_os_str() == "-" {
+        // Stream binary directly to stdout (all status/progress goes to stderr).
+        let stdout = std::io::stdout();
+        let mut writer = std::io::BufWriter::new(stdout.lock());
+        write_binary_records(&mut writer, &header, &kmers)?;
+        writer.flush().map_err(|e| {
+            KmerError::FileWriteError(format!("Failed to flush stdout binary output: {}", e))
+        })?;
+    } else {
+        // Atomic staging write: never leave a half-written .rkdb behind.
+        let mut writer = crate::io::atomic::AtomicFileWriter::new(
+            output_path,
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+        )?;
+        write_binary_records(&mut writer, &header, &kmers)?;
+        writer.commit()?;
     }
-
-    // Write header — delegates to the canonical DatabaseHeader::write_to
-    // (format.rs:81), the single source of truth for the .rkdb header layout.
-    header.write_to(&mut writer).map_err(|e| {
-        KmerError::FileWriteError(format!("Failed to write database header: {}", e))
-    })?;
-
-    // Stream the sorted slice through the canonical KmerEntry::write_to
-    // (format.rs:201: u128 LE kmer + u32 LE count). There is exactly one
-    // .rkdb entry writer in the codebase; this loop holds no second copy of
-    // the entries.
-    for &(kmer, count) in kmers.iter() {
-        KmerEntry::new(kmer, count).write_to(&mut writer)?;
-    }
-
-    // Explicit flush: a failed final write must never be silent (T-08-04).
-    writer
-        .flush()
-        .map_err(|e| KmerError::FileWriteError(format!("Failed to flush output file: {}", e)))?;
 
     if !quiet {
         eprintln!("Completed writing {} k-mers in RKDB format", kmer_count);
     }
 
+    Ok(())
+}
+
+/// Write canonical v2 header + 20-byte records via the single entry serializer.
+fn write_binary_records<W: std::io::Write>(
+    writer: &mut W,
+    header: &DatabaseHeader,
+    kmers: &[(u128, u32)],
+) -> ProcessingResult<()> {
+    header.write_to(writer).map_err(|e| {
+        KmerError::FileWriteError(format!("Failed to write database header: {}", e))
+    })?;
+    for &(kmer, count) in kmers.iter() {
+        KmerEntry::new(kmer, count).write_to(writer)?;
+    }
+    writer.flush().map_err(|e| {
+        KmerError::FileWriteError(format!("Failed to flush output file: {}", e))
+    })?;
     Ok(())
 }
 

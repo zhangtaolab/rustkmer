@@ -257,8 +257,8 @@ pub enum Commands {
         #[arg(long = "no-recursive", conflicts_with = "recursive")]
         no_recursive: bool,
 
-        /// Output file
-        #[arg(short, long)]
+        /// Output file ('-' writes binary/text to stdout; required)
+        #[arg(short, long, required = true)]
         output: Option<String>,
 
         /// Use canonical k-mers (forward/reverse complement)
@@ -270,7 +270,7 @@ pub enum Commands {
         size: usize,
 
         /// Output format (binary or text)
-        #[arg(long, default_value = "binary")]
+        #[arg(long, default_value = "binary", value_parser = ["binary", "text"])]
         format: String,
 
         /// Quiet mode (suppress progress output)
@@ -302,7 +302,7 @@ pub enum Commands {
         /// Precedence (highest wins): `--threads` beats `RUSTKMER_THREADS`
         /// which beats `RAYON_NUM_THREADS` which beats all available CPU
         /// cores (`num_cpus`). Values < 1 are rejected at validation time.
-        #[arg(long)]
+        #[arg(short = 't', long)]
         threads: Option<usize>,
 
         /// Minimum k-mer count threshold
@@ -466,7 +466,7 @@ pub enum Commands {
     /// Merge multiple RKDB databases
     Merge {
         /// Input database files to merge
-        #[arg(short = 'i', long, num_args = 2.., help = "Input database files to merge (at least 2 required)")]
+        #[arg(short = 'i', long, num_args = 1.., help = "Input database files to merge (at least 2 required; supports -i a -i b or -i a b)")]
         input: Vec<std::path::PathBuf>,
 
         /// Output database file
@@ -722,8 +722,8 @@ impl Commands {
                 }
 
                 // Validate k-mer size
-                if *k == 0 || *k > 127 {
-                    errors.push("K-mer size must be between 1 and 127".to_string());
+                if *k == 0 || *k > 64 {
+                    errors.push("K-mer size must be between 1 and 64".to_string());
                 }
 
                 // Validate thread count (D-07: reject --threads < 1; mirrors
