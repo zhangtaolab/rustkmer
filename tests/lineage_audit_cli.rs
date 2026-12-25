@@ -165,49 +165,64 @@ fn real_gzip_pipeline_passes_hand_contract_and_is_deterministic() {
     let first = temporary.path().join("lineage-1.json");
     let output = run_lineage(&pipeline, &first, Some(3), Some(19));
     assert_success(&output);
+    let report = read_report(&first);
     assert_eq!(
-        read_report(&first),
+        report["inputs"],
         json!({
-            "inputs": {
-                "fastq_stats": pipeline.fastq_stats.to_string_lossy(),
-                "database": pipeline.database.to_string_lossy(),
-                "histogram": pipeline.histogram.to_string_lossy()
-            },
-            "expected": { "reads": 3, "bases": 19 },
-            "fastq": {
-                "reads": 3,
-                "bases": 19,
-                "kmer_length": 3,
-                "total_kmer_windows": 13,
-                "valid_kmer_windows": 10
-            },
-            "database": {
-                "kmer_length": 3,
-                "distinct_kmers": 2,
-                "observations": 10,
-                "max_coverage": 6
-            },
-            "histogram": {
-                "rows": 6,
-                "max_coverage": 6,
-                "distinct_kmers": 2,
-                "observations": 10
-            },
-            "checks": {
-                "fastq_kmer_length_matches_database": true,
-                "fastq_valid_windows_match_database_observations": true,
-                "fastq_valid_windows_match_histogram_observations": true,
-                "database_observations_match_histogram_observations": true,
-                "database_distinct_matches_histogram_distinct": true,
-                "histogram_rows_strictly_increasing": true,
-                "histogram_frequency_vector_matches": true,
-                "expected_reads": true,
-                "expected_bases": true
-            },
-            "status": "pass",
-            "diagnostics": []
+            "fastq_stats": pipeline.fastq_stats.to_string_lossy(),
+            "database": pipeline.database.to_string_lossy(),
+            "histogram": pipeline.histogram.to_string_lossy()
         })
     );
+    assert_eq!(report["expected"], json!({ "reads": 3, "bases": 19 }));
+    assert_eq!(
+        report["fastq"],
+        json!({
+            "reads": 3, "bases": 19, "kmer_length": 3,
+            "total_kmer_windows": 13, "valid_kmer_windows": 10
+        })
+    );
+    assert_eq!(
+        report["database"],
+        json!({
+            "kmer_length": 3, "distinct_kmers": 2, "observations": 10, "max_coverage": 6
+        })
+    );
+    assert_eq!(
+        report["histogram"],
+        json!({
+            "rows": 6, "max_coverage": 6, "distinct_kmers": 2, "observations": 10
+        })
+    );
+    assert_eq!(
+        report["checks"],
+        json!({
+            "fastq_kmer_length_matches_database": true,
+            "fastq_valid_windows_match_database_observations": true,
+            "fastq_valid_windows_match_histogram_observations": true,
+            "database_observations_match_histogram_observations": true,
+            "database_distinct_matches_histogram_distinct": true,
+            "histogram_rows_strictly_increasing": true,
+            "histogram_frequency_vector_matches": true,
+            "expected_reads": true,
+            "expected_bases": true,
+            "content_sample_identity_matches": true,
+            "metadata_k_and_min_count_bin_consistent": true
+        })
+    );
+    assert_eq!(report["status"], "pass");
+    assert_eq!(report["diagnostics"], json!([]));
+    assert_eq!(report["content_identity"]["performed"], true);
+    assert_eq!(report["content_identity"]["database_canonical"], true);
+    assert_eq!(report["content_identity"]["count_threshold_t"], 4);
+    assert_eq!(report["content_identity"]["eligible_keys"], 2);
+    assert_eq!(report["content_identity"]["hit_keys"], 2);
+    assert_eq!(report["content_identity"]["count_exact_keys"], 2);
+    assert_eq!(report["content_identity"]["count_exact_fraction"], 1.0);
+    assert!(report["content_identity"]["indistinguishability_boundary"]
+        .as_str()
+        .unwrap()
+        .contains("SAME genome"));
 
     let second = temporary.path().join("lineage-2.json");
     let output = run_lineage(&pipeline, &second, Some(3), Some(19));

@@ -53,42 +53,42 @@ fn hand_calculated_plain_and_gzip_statistics_match_in_input_order() {
     // R2 AAAA: 4 bases, 2 total windows, both valid.
     let result = run("3", &[&r1, &r2], &output);
     assert!(result.status.success(), "{}", stderr(&result));
+    let got = report(&output);
+    assert_eq!(got["kmer_length"], 3);
+    assert_eq!(got["per_file"].as_array().unwrap().len(), 2);
     assert_eq!(
-        report(&output),
+        got["per_file"][0],
         json!({
-            "kmer_length": 3,
-            "per_file": [
-                {
-                    "path": r1.to_string_lossy(),
-                    "reads": 1,
-                    "bases": 8,
-                    "min_read_length": 8,
-                    "max_read_length": 8,
-                    "non_acgt_bases": 0,
-                    "total_kmer_windows": 6,
-                    "valid_kmer_windows": 6
-                },
-                {
-                    "path": r2.to_string_lossy(),
-                    "reads": 2,
-                    "bases": 9,
-                    "min_read_length": 4,
-                    "max_read_length": 5,
-                    "non_acgt_bases": 1,
-                    "total_kmer_windows": 5,
-                    "valid_kmer_windows": 2
-                }
-            ],
-            "totals": {
-                "reads": 3,
-                "bases": 17,
-                "min_read_length": 4,
-                "max_read_length": 8,
-                "non_acgt_bases": 1,
-                "total_kmer_windows": 11,
-                "valid_kmer_windows": 8
-            }
+            "path": r1.to_string_lossy(),
+            "input_file_sha256": rustkmer::report::sha256_file(&r1).unwrap(),
+            "reads": 1, "bases": 8, "min_read_length": 8, "max_read_length": 8,
+            "non_acgt_bases": 0, "total_kmer_windows": 6, "valid_kmer_windows": 6
         })
+    );
+    assert_eq!(
+        got["per_file"][1],
+        json!({
+            "path": r2.to_string_lossy(),
+            "input_file_sha256": rustkmer::report::sha256_file(&r2).unwrap(),
+            "reads": 2, "bases": 9, "min_read_length": 4, "max_read_length": 5,
+            "non_acgt_bases": 1, "total_kmer_windows": 5, "valid_kmer_windows": 2
+        })
+    );
+    assert_eq!(
+        got["totals"],
+        json!({
+            "reads": 3, "bases": 17, "min_read_length": 4, "max_read_length": 8,
+            "non_acgt_bases": 1, "total_kmer_windows": 11, "valid_kmer_windows": 8
+        })
+    );
+    assert!(got["input_file_sha256"].as_str().unwrap().len() == 64);
+    assert_eq!(
+        got["sample_key_counts"],
+        json!({"AAA": 2, "ACG": 4, "GTA": 2})
+    );
+    assert_eq!(
+        got["sample_key_strand_counts"],
+        json!({"AAA": 2, "ACG": 2, "GTA": 1})
     );
     assert!(stderr(&result).contains("valid_kmer_windows=8"));
 }

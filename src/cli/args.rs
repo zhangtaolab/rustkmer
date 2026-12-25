@@ -79,9 +79,17 @@ pub struct FastqStatsArgs {
     #[arg(short = 'k', long, value_parser = parse_profile_kmer_length)]
     pub kmer_length: u32,
 
-    /// New JSON report file (existing paths are never overwritten)
-    #[arg(short = 'o', long)]
+    /// Output JSON report file (default refuses existing path with exit code 3; pass --overwrite to atomically replace)
+    #[arg(
+        short = 'o',
+        long,
+        help = "New JSON report path. Existing file is rejected with exit code 3 unless --overwrite is passed (atomic temp+rename write)."
+    )]
     pub output: std::path::PathBuf,
+
+    /// Atomically overwrite an existing JSON report file (default refuses with exit code 3)
+    #[arg(long = "overwrite")]
+    pub overwrite: bool,
 }
 
 #[derive(ClapArgs, Debug, Clone)]
@@ -109,6 +117,14 @@ pub struct LineageAuditArgs {
     /// Optional independent check of the FASTQ base count
     #[arg(long)]
     pub expected_bases: Option<u64>,
+
+    /// Allow a database built with a minimum-count filter (-L): skip strict raw FASTQ window==DB observation equality when DB min count > 1 and compare sampled keys above T=max(2,m_db)
+    #[arg(long = "allow-min-count-filter")]
+    pub allow_min_count_filter: bool,
+
+    /// Atomically overwrite an existing lineage-audit report file (default refuses with exit code 3 and preserves existing file)
+    #[arg(long = "overwrite")]
+    pub overwrite: bool,
 }
 
 #[derive(ClapArgs, Debug, Clone)]
