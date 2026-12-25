@@ -124,7 +124,11 @@ def check_lockfile_names(lock_path: Path) -> list[str]:
     if not lock_path.is_file():
         return [f"missing lockfile: {lock_path}"]
     data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-    banned = NATIVE_OR_POLICY_CRATE_BANS | BUILD_DRIVER_BANS
+    # Cargo.lock is cross-platform (e.g. walkdir 3.1.1 declares a DragonFly-only
+    # `cc` build-dep). Bare `cc` is therefore forbidden in the resolved host
+    # non-dev build graph above, while lockfile bans target actual C libraries
+    # and policy-banned crates that must never be in our lockfile at all.
+    banned = NATIVE_OR_POLICY_CRATE_BANS
     found = sorted({p["name"] for p in data.get("package", []) if p.get("name") in banned})
     if found:
         errors.append(f"{lock_path}: lockfile still lists banned packages: {found}")

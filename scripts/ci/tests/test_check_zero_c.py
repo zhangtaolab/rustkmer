@@ -80,11 +80,20 @@ class TestZeroCEvaluator(unittest.TestCase):
             lp.write_text('[[package]]\nname = "clean"\nversion = "1.0.0"\n', encoding="utf-8")
             self.assertEqual(check_zero_c.check_lockfile_names(lp), [])
             lp.write_text(
-                '[[package]]\nname = "clean"\nversion = "1.0.0"\n\n[[package]]\nname = "cc"\nversion = "1.2.0"\n',
+                '[[package]]\nname = "clean"\nversion = "1.0.0"\n\n[[package]]\nname = "libz-sys"\nversion = "1.1.0"\n',
                 encoding="utf-8",
             )
             errs = check_zero_c.check_lockfile_names(lp)
-            self.assertTrue(errs and "cc" in errs[0])
+            self.assertTrue(errs and "libz-sys" in errs[0])
+
+    def test_host_platform_graph_allows_dragonfly_only_cc_entry_filtered_out(self):
+        # After --filter-platform on Linux, DragonFly-only cc edge is absent from
+        # the resolved node graph even though Cargo.lock lists walkdir + cc.
+        meta = make_meta(
+            [("p#root", "rustkmer"), ("p#walkdir", "walkdir")],
+            {"p#root": [("p#walkdir", None)]},
+        )
+        self.assertEqual(check_zero_c.evaluate_metadata(meta, "root"), [])
 
     def test_archived_bincode_and_stale_lzma_rs_banned(self):
         for bad in ("bincode", "lzma-rs", "sys-info"):

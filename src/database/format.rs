@@ -1652,7 +1652,6 @@ impl RKDatabase {
         input_paths: &[std::path::PathBuf],
         config: &crate::database::MergeConfig,
     ) -> crate::error::ProcessingResult<Self> {
-        use hashbrown::hash_map::DefaultHashBuilder;
         use hashbrown::HashMap as HashMapBrown;
         use indicatif::{ProgressBar, ProgressStyle};
         use std::time::Instant;
@@ -1666,7 +1665,7 @@ impl RKDatabase {
         }
 
         // Use hashbrown with AHasher for better performance
-        type KmerMap = HashMapBrown<u128, u32, DefaultHashBuilder>;
+        type KmerMap = HashMapBrown<u128, u32, ahash::RandomState>;
         let mut all_kmers: KmerMap = KmerMap::default();
 
         // Variables are assigned now and used later - suppress false positive warnings

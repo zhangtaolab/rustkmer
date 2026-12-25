@@ -126,8 +126,8 @@ impl TempFileManager {
 
     /// Create a temporary file with random binary data
     pub fn create_temp_binary(&mut self, size: usize) -> TempFileResult<PathBuf> {
-        use rand::RngCore;
-        let mut rng = rand::thread_rng();
+        use rand::Rng;
+        let mut rng = rand::rng();
         let mut data = vec![0u8; size];
         rng.fill_bytes(&mut data);
 
