@@ -117,13 +117,17 @@ jobs:
           - target: aarch64-apple-darwin
             runs-on: macos-latest
           - target: x86_64-apple-darwin
-            runs-on: macos-13
+            runs-on: macos-latest
           - target: x86_64-pc-windows-msvc
             runs-on: windows-latest
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rosetta 2 for native x86_64 binary smoke test
+        if: matrix.target == 'x86_64-apple-darwin'
+        shell: bash
+        run: softwareupdate --install-rosetta --agree-to-license
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -249,13 +253,18 @@ jobs:
       matrix:
         platform: [linux-x86_64, linux-aarch64, macos-arm64, macos-x86_64, windows-x64]
         py: ['3.10', '3.11', '3.12', '3.13', '3.14']
-    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-latest","linux-aarch64":"ubuntu-24.04-arm","macos-arm64":"macos-latest","macos-x86_64":"macos-13","windows-x64":"windows-latest"}')[matrix.platform] }}
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-latest","linux-aarch64":"ubuntu-24.04-arm","macos-arm64":"macos-latest","macos-x86_64":"macos-latest","windows-x64":"windows-latest"}')[matrix.platform] }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rosetta 2 for x86_64 Python under arm64 macOS
+        if: matrix.platform == 'macos-x86_64'
+        shell: bash
+        run: softwareupdate --install-rosetta --agree-to-license
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.py }}
+          architecture: ${{ fromJSON('{"linux-x86_64":"x64","linux-aarch64":"arm64","macos-arm64":"arm64","macos-x86_64":"x64","windows-x64":"x64"}')[matrix.platform] }}
       - name: Resolve target, interpreter path and expected version
         id: cfg
         shell: bash

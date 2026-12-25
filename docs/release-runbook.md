@@ -140,11 +140,12 @@ Pushing tag `v0.6.0` triggers `.github/workflows/release.yml`:
    - `cargo package` clean file-list assertion and `cargo publish --dry-run --locked`;
    - real `rustkmer` wheel + `pyrustkmer` alias wheel offline **4-scenario upgrade `pip check` test**
      (`scripts/ci/test_alias_upgrade.py`) plus `RECORD` disjointness and post-uninstall import checks.
-2. **`build-binaries`** matrix builds and **natively smoke-tests** (real `count` + `histogram` run):
+2. **`build-binaries`** matrix builds and **smoke-tests on the build runner** (real `count` + `histogram` run):
    - `x86_64-unknown-linux-musl` on `ubuntu-latest`, `aarch64-unknown-linux-musl` on `ubuntu-24.04-arm`
      (**static musl single-file binaries**, `ldd` reports not dynamic);
-   - `aarch64-apple-darwin` on `macos-latest` (arm64) and `x86_64-apple-darwin` on `macos-13`
-     (native Intel x86_64 runner so native smoke tests match wheel/binary architecture);
+   - `aarch64-apple-darwin` and `x86_64-apple-darwin` on `macos-latest` (arm64 pool with fast scheduling;
+     `x86_64` smoke tests install Rosetta 2 explicitly and execute under Rosetta); PyPI `macos-x86_64`
+     wheels use `setup-python` `architecture: x64` (x86_64 Python under Rosetta) so `pip` platform tags match;
    - `x86_64-pc-windows-msvc` on `windows-latest`.
 3. **`github-release`**:
    - packs `rustkmer-<version>-<target>.tar.gz` (`.zip` on Windows) with binary at archive root
