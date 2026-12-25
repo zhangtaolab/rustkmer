@@ -166,6 +166,17 @@ def main() -> None:
     ap.add_argument("--out", default="/home/forrest/Github/rustkmer/scripts/bench/baselines/benchmark_p15_n5.json")
     ap.add_argument("--blocks", type=int, default=3, help="ABBA blocks per group -> 2*n runs per RK arm")
     ap.add_argument("--jf-runs", type=int, default=5)
+    ap.add_argument("--baseline-git-sha", default="03db7ec3c5e26dbf4f3bb6cb2814204ad9eb32e0")
+    ap.add_argument("--baseline-label", default="pre-Phase-15 baseline (03db7ec)")
+    ap.add_argument("--p15-label", default="Phase 15 PR-15.5 compact (u64,u32) parallel-sort + batched 16 MiB write chain")
+    ap.add_argument("--benchmark-name", default="benchmark_p15_n5")
+    ap.add_argument(
+        "--notes-extra",
+        default=(
+            "k<=32 将原 into_filtered_pairs 的 7.80 GiB (u128,u32) 32B/元素全局 Vec 降为 16B/元素 (u64,u32) 紧凑缓冲（约减半）并改并行排序+16 MiB BufWriter 批量序列化，wall 明显缩短且峰值 RSS 未再叠加写出链新峰；"
+            "进一步把 ~8.5 GiB 表峰降到 JF ~3.1 GiB 量级属于 Phase 19 表槽宽与负载因子改造范围，本阶段不声称表峰已显著下降。"
+        ),
+    )
     args = ap.parse_args()
 
     work = Path(args.work_dir)
@@ -249,29 +260,28 @@ def main() -> None:
     rss_ratio = round(sum_b["maxrss_median_gib"] / sum_a["maxrss_median_gib"], 4)
 
     notes = (
-        f"P15 写出链修复后同机 ABBA（n={sum_a['n']}/臂，基准 B 明文 k=31 -C t20）："
+        f"{args.benchmark_name} 同机 ABBA（n={sum_a['n']}/臂，基准 B 明文 k=31 -C t20）："
         f"中位 wall {sum_a['wall_median_s']:.2f}s -> {sum_b['wall_median_s']:.2f}s（比值 {wall_ratio:.3f}），"
-        f"峰值 RSS 中位数 {sum_a['maxrss_median_gib']:.3f} GiB -> {sum_b['maxrss_median_gib']:.3f} GiB（比值 {rss_ratio:.3f}，基本持平、已在表峰量级）。"
-        f"k<=32 将原 into_filtered_pairs 的 7.80 GiB (u128,u32) 32B/元素全局 Vec 降为 16B/元素 (u64,u32) 紧凑缓冲（约减半）并改并行排序+16 MiB BufWriter 批量序列化，wall 明显缩短且峰值 RSS 未再叠加写出链新峰；"
-        f"进一步把 ~8.5 GiB 表峰降到 JF ~3.1 GiB 量级属于 Phase 19 表槽宽与负载因子改造范围，本阶段不声称表峰已显著下降。"
+        f"峰值 RSS 中位数 {sum_a['maxrss_median_gib']:.3f} GiB -> {sum_b['maxrss_median_gib']:.3f} GiB（比值 {rss_ratio:.3f}）。"
+        f"{args.notes_extra}"
         f"首样输出 .rkdb SHA-256 与基线完全一致：{sha_a == sha_b}。"
     )
 
     report = {
-        "benchmark": "benchmark_p15_n5",
+        "benchmark": args.benchmark_name,
         "date": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "worktree_head": git_sha,
         "baseline_binary": {
             "path": str(Path(args.baseline_bin).resolve()),
-            "git_sha": "03db7ec3c5e26dbf4f3bb6cb2814204ad9eb32e0",
+            "git_sha": args.baseline_git_sha,
             "sha256": sha256_file(Path(args.baseline_bin)),
-            "label": "pre-Phase-15 baseline (03db7ec)",
+            "label": args.baseline_label,
         },
         "p15_binary": {
             "path": str(Path(args.p15_bin).resolve()),
             "git_sha": git_sha,
             "sha256": sha256_file(Path(args.p15_bin)),
-            "label": "Phase 15 PR-15.5 compact (u64,u32) parallel-sort + batched 16 MiB write chain",
+            "label": args.p15_label,
         },
         "jellyfish_binary": {
             "path": str(Path(args.jf_bin).resolve()),
