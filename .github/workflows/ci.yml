@@ -119,8 +119,13 @@ jobs:
       - name: Build PyO3 wheel
         working-directory: pyo3
         run: maturin build
+      - name: Install Jellyfish oracle (Ubuntu prebuilt package)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jellyfish
+          jellyfish --version
       - name: Run audit ratchet gate (no bypass)
-        run: python3 scripts/audit_gate/run_gate.py --phase ratchet --pyo3-wheel-dir pyo3/target/wheels --py-bin "$(command -v python3)" --report-json audit_gate_report.json
+        run: python3 scripts/audit_gate/run_gate.py --phase ratchet --pyo3-wheel-dir pyo3/target/wheels --py-bin "$(command -v python3)" --jellyfish "$(command -v jellyfish)" --report-json audit_gate_report.json
 
   pyo3-build:
     name: pyo3 clippy + wheel
