@@ -13,6 +13,7 @@ pub mod histogram;
 mod model;
 mod optimize;
 mod partitions;
+pub mod reliability;
 
 pub use analysis::{
     analyze_fit, analyze_histogram, parameter_standard_errors, AnalysisDiagnostic, AnalysisOptions,
@@ -23,7 +24,10 @@ pub use analysis::{
 pub use distribution::{log_gamma, negative_binomial_log_pmf, negative_binomial_pmf};
 pub use error::{ProfileError, Result};
 pub use fit::{fit_histogram, FitOptions, FitResult};
-pub use histogram::{Histogram, HistogramBin, HistogramStats};
+pub use histogram::{
+    parse_histogram_input, HistFormat, Histogram, HistogramBin, HistogramInputSummary,
+    HistogramStats,
+};
 pub use model::{
     repeat_multiplicities, unique_multiplicities, Model, ModelParameters, ModelSpec,
     NamedParameter, ProfileCoefficients,
@@ -33,3 +37,4 @@ pub use partitions::{
     integer_partitions, partition_label, rate_name, refines, shape_chains, topology_catalog,
     Partition, Topology,
 };
+pub use reliability::{ReliabilityAssessment, ReliabilityGrade};

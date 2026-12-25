@@ -129,12 +129,16 @@ pub struct LineageAuditArgs {
 
 #[derive(ClapArgs, Debug, Clone)]
 pub struct ProfileArgs {
-    /// Two-column k-mer histogram: coverage and distinct-k-mer frequency
+    /// Input two-column k-mer histogram (format per --hist-format; '#' comments, blank lines and header rows tolerated)
     #[arg(short = 'i', long)]
     pub input: std::path::PathBuf,
 
-    /// New output directory (existing paths are never overwritten)
-    #[arg(short = 'o', long)]
+    /// Output directory (new or existing empty directory reusable; non-empty existing returns exit code 3 unless --overwrite)
+    #[arg(
+        short = 'o',
+        long,
+        help = "Output report directory. Existing empty directory is reused; non-empty directory returns exit code 3 unless --overwrite is given (applies to both success and low-confidence reports)."
+    )]
     pub output_dir: std::path::PathBuf,
 
     /// K-mer length used for the histogram
@@ -149,8 +153,11 @@ pub struct ProfileArgs {
     #[arg(short = 't', long, default_value_t = 0, allow_hyphen_values = true)]
     pub topology: i32,
 
-    /// Initial single-copy k-mer coverage (positive finite value)
-    #[arg(long)]
+    /// Initial haploid effective k-mer coverage lambda0 (positive finite value; NOT the homozygous peak mean depth — for diploid, monoploid effective coverage is half the homozygous peak)
+    #[arg(
+        long,
+        help = "Initial haploid effective k-mer coverage lambda0 (positive finite). Physical meaning: monoploid effective k-mer coverage initial guess, NOT the homozygous (1x homozygous peak) mean depth. Omit for automatic multi-peak multi-start search."
+    )]
     pub lambda: Option<f64>,
 
     /// Initial negative-binomial overdispersion/bias (positive finite value)
@@ -176,6 +183,33 @@ pub struct ProfileArgs {
     /// Rows by which to shift the fitting start in each round
     #[arg(long, default_value_t = 5)]
     pub start_shift: usize,
+
+    /// Number of parallel worker threads for candidate fits (0 = auto CPU count; each candidate fit itself is single-threaded and deterministic so --threads does not change results)
+    #[arg(
+        long = "threads",
+        default_value = "0",
+        help = "Number of parallel worker threads for multi-start candidate fits (0 = all CPU cores, default). Selection is deterministic: --threads 1 and --threads 20 produce bit-identical results."
+    )]
+    pub threads: usize,
+
+    /// Input histogram column format: rk-jf = coverage<TAB>frequency (default), meryl = frequency<TAB>count reversed column order
+    #[arg(long = "hist-format", value_enum, default_value_t = crate::profile::histogram::HistFormat::RkJf, help = "Input histogram column order: rk-jf (coverage<TAB>frequency, default) or meryl (frequency<TAB>count reversed order). Reversed columns fed as rk-jf are rejected with exit code 4.")]
+    pub hist_format: crate::profile::histogram::HistFormat,
+
+    /// Write the same complete atomic report when grade is low/degenerate and exit with code 8 instead of 6 (does not change grade or files; no legacy alias)
+    #[arg(
+        long = "write-low-confidence",
+        help = "On low/degenerate reliability grade, still write the full atomic report and exit with code 8 instead of 6 (grade and report files unchanged)."
+    )]
+    pub write_low_confidence: bool,
+
+    /// Treat strong biological prior violations (extreme repetitiveness, extreme het, near-zero unique length) as grade-rejecting rather than advisory high->medium downgrade
+    #[arg(long = "strict-bio")]
+    pub strict_bio: bool,
+
+    /// Allow atomic replacement of an existing non-empty output directory (default rejects non-empty dirs with exit code 3)
+    #[arg(long = "overwrite")]
+    pub overwrite: bool,
 }
 
 /// Input `.smu` format convention and column layout.

@@ -1,10 +1,10 @@
-//! High-level uncertainty, genome estimates, scores, and deterministic model selection.
+//! High-level uncertainty, genome estimates, scores, and multi-start basin model selection.
 //!
-//! Candidate comparison deliberately fixes the reference R implementation's reversed
-//! higher-heterozygosity return branches: close post-error-cutoff RSS values consistently
-//! prefer the higher-heterozygosity candidate. All other comparisons prefer lower RSS.
+//! Candidate fits run in parallel in a scoped rayon pool (each fit single-threaded), then
+//! deterministic basin clustering, cross-round CV and reliability assessment select one
+//! model independent of thread count (`crate::profile::reliability`).
 
-use std::cmp::Ordering;
+use rayon::prelude::*;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +17,6 @@ use super::partitions::topology_catalog;
 
 const MAX_FITTING_POINTS: usize = 2000;
 const FINITE_DIFFERENCE_STEP: f64 = 1e-5;
-const SCORE_CLOSE: f64 = 0.20;
-const HETEROZYGOSITY_DELTA: f64 = 0.01;
 const TYPICAL_ERROR: usize = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,6 +114,10 @@ pub struct AnalysisOptions {
     pub max_kmer_coverage: Option<u64>,
     pub num_rounds: usize,
     pub start_shift: usize,
+    /// Rayon worker count for parallel candidate fits (each fit itself is single-threaded; 0 = auto CPU count).
+    pub threads: usize,
+    /// Treat strong biological-prior violations as grade-rejecting.
+    pub strict_bio: bool,
 }
 
 impl Default for AnalysisOptions {
@@ -131,18 +133,22 @@ impl Default for AnalysisOptions {
             max_kmer_coverage: None,
             num_rounds: 4,
             start_shift: 5,
+            threads: 0,
+            strict_bio: false,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CandidateAnalysis {
-    /// Zero-based outer fitting round.
+    /// Zero-based outer fitting round (`round_index`).
     pub round: usize,
     /// One-based start row in the preprocessed fitting histogram.
     pub start_row: usize,
     pub topology: usize,
     pub peak_index: usize,
+    /// Initial lambda hypothesis used to start this candidate's fit.
+    pub start_lambda: f64,
     pub fit: FitResult,
     pub analysis: FitAnalysis,
 }
@@ -167,10 +173,10 @@ pub struct AnalysisDiagnostic {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisResult {
     pub selected: CandidateAnalysis,
-    /// Includes converged and non-converged fits in deterministic
-    /// round/peak/topology generation order.
+    /// Includes converged and non-converged fits in deterministic canonical order.
     pub candidates: Vec<CandidateAnalysis>,
     pub diagnostics: Vec<AnalysisDiagnostic>,
+    pub reliability: crate::profile::reliability::ReliabilityAssessment,
 }
 
 /// Compute physical-parameter standard errors at a fitted optimum. The length
@@ -539,9 +545,214 @@ pub fn analyze_fit(
     })
 }
 
-/// Run deterministic multi-round, peak-hypothesis, and topology analysis. Only
-/// converged candidates participate in selection. If none converges,
-/// `ProfileError::FitFailed` is returned rather than presenting a successful fit.
+struct CandidateTask {
+    round: usize,
+    start_row: usize,
+    topology: usize,
+    peak_index: usize,
+    start_lambda: f64,
+    histogram: Histogram,
+}
+
+enum CandidateOutcome {
+    Ok(Box<CandidateAnalysis>),
+    Fail {
+        kind: DiagnosticKind,
+        round: usize,
+        topology: usize,
+        peak_index: usize,
+        message: String,
+        is_fit_error: bool,
+    },
+}
+
+/// Find up to `max_peaks` prominent local spectral peaks in raw frequency,
+/// ordered deterministically by descending prominence then coverage ascending.
+fn local_spectral_peaks(histogram: &Histogram, max_peaks: usize) -> Vec<f64> {
+    let bins = histogram.bins();
+    if bins.is_empty() {
+        return Vec::new();
+    }
+    let global_max = bins.iter().map(|b| b.frequency).max().unwrap_or(0) as f64;
+    if global_max <= 0.0 {
+        return vec![bins[0].coverage.max(1) as f64];
+    }
+    // Only genuine interior local maxima above the low-coverage error tail
+    // (never the coverage=1 error peak, which would send lambda0 below 1).
+    let mut peaks: Vec<(u64, u64)> = Vec::new();
+    for (i, bin) in bins.iter().enumerate() {
+        if i == 0 || i + 1 == bins.len() || bin.coverage < 3 {
+            continue;
+        }
+        let left_ok = bin.frequency > bins[i - 1].frequency;
+        let right_ok = bin.frequency >= bins[i + 1].frequency;
+        if left_ok && right_ok && bin.frequency as f64 >= 0.03 * global_max {
+            peaks.push((bin.frequency, bin.coverage));
+        }
+    }
+    peaks.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut chosen: Vec<u64> = Vec::new();
+    for (_, cov) in peaks {
+        if chosen.iter().all(|&c| {
+            let denom = c.max(cov).max(1) as f64;
+            (c as f64 - cov as f64).abs() / denom > 0.12
+        }) {
+            chosen.push(cov);
+        }
+        if chosen.len() >= max_peaks {
+            break;
+        }
+    }
+    chosen.sort_unstable();
+    if chosen.is_empty() {
+        chosen.push(bins[0].coverage.max(1));
+    }
+    chosen.into_iter().map(|c| (c as f64).max(1e-6)).collect()
+}
+
+/// Global deterministic multi-start lambda0 pool: foldings of multiple local
+/// spectral peaks plus a log-spaced neighborhood grid over the plausible coverage
+/// range. Distinct initial values make basin `start_count` a true cross-start
+/// attraction measure rather than counting repeated identical per-round seeds.
+pub const MAX_GLOBAL_STARTS: usize = 24;
+
+fn global_lambda_pool(
+    preprocessed: &[HistogramBin],
+    first_round_histogram: &Histogram,
+    options: &AnalysisOptions,
+    transform_exp: f64,
+) -> Result<Vec<f64>> {
+    let preprocessed_hist = Histogram::from_bins(preprocessed.to_vec())?;
+    let dom = options
+        .initial_lambda
+        .unwrap_or_else(|| first_transformed_maximum(first_round_histogram.bins(), transform_exp));
+    let peaks = local_spectral_peaks(&preprocessed_hist, 4);
+    let mut raw = Vec::new();
+    if let Some(user_l) = options.initial_lambda {
+        raw.push(user_l.max(1e-6));
+        for p in 2..=options.ploidy {
+            raw.push((user_l / p as f64).max(1e-6));
+        }
+    }
+    for p in 1..=options.ploidy {
+        raw.push((dom / p as f64).max(1e-6));
+        for lp in &peaks {
+            raw.push((lp / p as f64).max(1e-6));
+        }
+    }
+
+    let pmax = options.ploidy.max(1) as f64;
+    let min_fold = peaks
+        .iter()
+        .map(|p| *p / pmax)
+        .fold(dom / pmax, |a, b| a.min(b));
+    let lo = (min_fold * 0.75).max(2.0);
+    let hi = (dom * 1.1).max(lo * 1.5);
+    let grid_n = 16usize;
+    for i in 0..grid_n {
+        let t = i as f64 / (grid_n - 1) as f64;
+        raw.push(lo * (hi / lo).powf(t));
+    }
+
+    raw.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut uniq: Vec<f64> = Vec::new();
+    for v in raw {
+        if v.is_finite() && v > 0.0 && uniq.iter().all(|&u| rel_diff_seeds(u, v) > 0.03) {
+            uniq.push(v);
+        }
+    }
+    if uniq.len() <= MAX_GLOBAL_STARTS {
+        if let Some(user_l) = options.initial_lambda {
+            if uniq.iter().all(|&u| (u - user_l).abs() > 1e-9) {
+                uniq.push(user_l);
+                uniq.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            }
+        }
+        return Ok(uniq);
+    }
+    let mut out = Vec::with_capacity(MAX_GLOBAL_STARTS);
+    for i in 0..MAX_GLOBAL_STARTS {
+        let idx = i * (uniq.len() - 1) / (MAX_GLOBAL_STARTS - 1);
+        let v = uniq[idx];
+        if out.last().is_none_or(|last: &f64| (last - v).abs() > 1e-12) {
+            out.push(v);
+        }
+    }
+    if let Some(user_l) = options.initial_lambda {
+        if out.iter().all(|&u| (u - user_l).abs() > 1e-9) {
+            out.push(user_l);
+            out.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    }
+    Ok(out)
+}
+
+fn rel_diff_seeds(a: f64, b: f64) -> f64 {
+    let d = a.abs().max(b.abs());
+    if d == 0.0 {
+        0.0
+    } else {
+        (a - b).abs() / d
+    }
+}
+
+fn evaluate_candidate_task(
+    original: &Histogram,
+    task: &CandidateTask,
+    options: &AnalysisOptions,
+    transform_exp: f64,
+) -> CandidateOutcome {
+    let model = ModelSpec {
+        ploidy: options.ploidy,
+        kmer_length: options.kmer_length,
+        topology: task.topology,
+    };
+    let fit_options = FitOptions {
+        model,
+        initial_lambda: Some(task.start_lambda),
+        initial_bias: options.initial_bias.unwrap_or(0.5),
+        initial_repetitiveness: options.initial_repetitiveness.unwrap_or(0.10),
+        transform_exp,
+    };
+    let mut fit = match fit_histogram(&task.histogram, &fit_options) {
+        Ok(f) => f,
+        Err(error) => {
+            return CandidateOutcome::Fail {
+                kind: DiagnosticKind::FitFailed,
+                round: task.round,
+                topology: task.topology,
+                peak_index: task.peak_index,
+                message: error.to_string(),
+                is_fit_error: true,
+            };
+        }
+    };
+    fit.peak_index = task.peak_index;
+    match analyze_fit(original, &task.histogram, &fit, transform_exp) {
+        Ok(analysis) => CandidateOutcome::Ok(Box::new(CandidateAnalysis {
+            round: task.round,
+            start_row: task.start_row,
+            topology: task.topology,
+            peak_index: task.peak_index,
+            start_lambda: task.start_lambda,
+            fit,
+            analysis,
+        })),
+        Err(error) => CandidateOutcome::Fail {
+            kind: DiagnosticKind::AnalysisFailed,
+            round: task.round,
+            topology: task.topology,
+            peak_index: task.peak_index,
+            message: error.to_string(),
+            is_fit_error: true,
+        },
+    }
+}
+
+/// Run deterministic multi-start, multi-peak, multi-round candidate fits in a
+/// local rayon pool and select via basin clustering + cross-round consistency.
+/// Parallel candidate order is canonicalized before reduction so `--threads 1`
+/// and `--threads 20` produce bit-identical `AnalysisResult` content.
 pub fn analyze_histogram(
     histogram: &Histogram,
     options: &AnalysisOptions,
@@ -554,9 +765,8 @@ pub fn analyze_histogram(
         return Err(ProfileError::FitFailed);
     }
     let start_index = transformed_valley(&preprocessed, transform_exp);
-    let mut candidates = Vec::new();
+    let mut valid_rounds: Vec<(usize, usize, Histogram)> = Vec::new();
     let mut diagnostics = Vec::new();
-
     for round in 0..options.num_rounds {
         let skip = round
             .checked_mul(options.start_shift)
@@ -571,81 +781,107 @@ pub fn analyze_histogram(
             });
             continue;
         };
-        let round_bins = preprocessed[skip..].to_vec();
-        let round_histogram = Histogram::from_bins(round_bins)?;
-        let peak_coverage = options
-            .initial_lambda
-            .unwrap_or_else(|| first_transformed_maximum(round_histogram.bins(), transform_exp));
-        let peak_hypotheses: Vec<(usize, f64)> = if options.initial_lambda.is_some() {
-            vec![(1, peak_coverage)]
-        } else {
-            (1..=options.ploidy)
-                .map(|peak| (peak, (peak_coverage / peak as f64).max(1e-6)))
-                .collect()
-        };
+        let round_histogram = Histogram::from_bins(preprocessed[skip..].to_vec())?;
+        valid_rounds.push((round, skip + 1, round_histogram));
+    }
+    if valid_rounds.is_empty() {
+        return Err(ProfileError::FitFailed);
+    }
 
-        for (peak_index, initial_lambda) in peak_hypotheses {
-            for &topology in &topologies {
-                let model = ModelSpec {
-                    ploidy: options.ploidy,
-                    kmer_length: options.kmer_length,
-                    topology,
-                };
-                let fit_options = FitOptions {
-                    model,
-                    initial_lambda: Some(initial_lambda),
-                    initial_bias: options.initial_bias.unwrap_or(0.5),
-                    initial_repetitiveness: options.initial_repetitiveness.unwrap_or(0.10),
-                    transform_exp,
-                };
-                let mut fit = match fit_histogram(&round_histogram, &fit_options) {
-                    Ok(fit) => fit,
-                    Err(error) => {
-                        diagnostics.push(AnalysisDiagnostic {
-                            kind: DiagnosticKind::FitFailed,
-                            round,
-                            topology: Some(topology),
-                            peak_index: Some(peak_index),
-                            message: error.to_string(),
-                        });
-                        continue;
-                    }
-                };
-                // Supplying initial_lambda makes the low-level fit use peak 1;
-                // restore the actual high-level hypothesis after fitting.
-                fit.peak_index = peak_index;
-                let analysis = match analyze_fit(histogram, &round_histogram, &fit, transform_exp) {
-                    Ok(analysis) => analysis,
-                    Err(error) => {
-                        diagnostics.push(AnalysisDiagnostic {
-                            kind: DiagnosticKind::AnalysisFailed,
-                            round,
-                            topology: Some(topology),
-                            peak_index: Some(peak_index),
-                            message: error.to_string(),
-                        });
-                        continue;
-                    }
-                };
-                candidates.push(CandidateAnalysis {
+    let pool = global_lambda_pool(&preprocessed, &valid_rounds[0].2, options, transform_exp)?;
+    let mut tasks: Vec<CandidateTask> = Vec::with_capacity(pool.len());
+    for (idx, &start_lambda) in pool.iter().enumerate() {
+        let (round, start_row, round_histogram) = &valid_rounds[idx % valid_rounds.len()];
+        let topology = topologies[idx % topologies.len()];
+        tasks.push(CandidateTask {
+            round: *round,
+            start_row: *start_row,
+            topology,
+            peak_index: idx + 1,
+            start_lambda,
+            histogram: round_histogram.clone(),
+        });
+    }
+
+    // Canonical task order independent of seed discovery order: (round, topology, start_lambda_bits).
+    tasks.sort_by_key(|t| (t.round, t.topology, t.start_lambda.to_bits()));
+    // Renumber peak_index sequentially within each round after canonical sort.
+    let mut cur_round = usize::MAX;
+    let mut running_peak = 0usize;
+    for t in &mut tasks {
+        if t.round != cur_round {
+            cur_round = t.round;
+            running_peak = 0;
+        }
+        running_peak += 1;
+        t.peak_index = running_peak;
+    }
+
+    let resolved_threads = if options.threads == 0 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    } else {
+        options.threads
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(resolved_threads)
+        .build()
+        .map_err(|_| ProfileError::FitFailed)?;
+
+    let outcomes: Vec<CandidateOutcome> = pool.install(|| {
+        tasks
+            .par_iter()
+            .map(|task| evaluate_candidate_task(histogram, task, options, transform_exp))
+            .collect()
+    });
+
+    let total_starts = outcomes.len();
+    let mut failed_starts = 0usize;
+    let mut candidates = Vec::new();
+    let mut start_lambdas = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            CandidateOutcome::Ok(c) => {
+                start_lambdas.push(c.start_lambda);
+                candidates.push(*c);
+            }
+            CandidateOutcome::Fail {
+                kind,
+                round,
+                topology,
+                peak_index,
+                message,
+                is_fit_error,
+            } => {
+                if is_fit_error {
+                    failed_starts += 1;
+                }
+                diagnostics.push(AnalysisDiagnostic {
+                    kind,
                     round,
-                    start_row: skip + 1,
-                    topology,
-                    peak_index,
-                    fit,
-                    analysis,
+                    topology: Some(topology),
+                    peak_index: Some(peak_index),
+                    message,
                 });
             }
         }
     }
 
-    let Some(selected_index) = select_candidate(&candidates, &mut diagnostics) else {
-        return Err(ProfileError::FitFailed);
-    };
+    let (selected_index, reliability) = crate::profile::reliability::select_and_assess(
+        &candidates,
+        &start_lambdas,
+        failed_starts,
+        total_starts,
+        options.strict_bio,
+    )
+    .ok_or(ProfileError::FitFailed)?;
+
     Ok(AnalysisResult {
         selected: candidates[selected_index].clone(),
         candidates,
         diagnostics,
+        reliability,
     })
 }
 
@@ -1047,77 +1283,9 @@ fn first_transformed_maximum(bins: &[HistogramBin], transform_exp: f64) -> f64 {
     (coverage as f64).max(1e-6)
 }
 
-fn select_candidate(
-    candidates: &[CandidateAnalysis],
-    diagnostics: &mut Vec<AnalysisDiagnostic>,
-) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for (index, candidate) in candidates.iter().enumerate() {
-        if !candidate.fit.converged {
-            continue;
-        }
-        if candidate.analysis.scores.all.is_none() {
-            diagnostics.push(AnalysisDiagnostic {
-                kind: DiagnosticKind::ScoreUnavailable,
-                round: candidate.round,
-                topology: Some(candidate.topology),
-                peak_index: Some(candidate.peak_index),
-                message: "converged candidate has no post-error-cutoff all RSS".to_owned(),
-            });
-            continue;
-        }
-        if let Some(best_index) = best {
-            if compare_candidates(candidate, &candidates[best_index]) == Ordering::Less {
-                best = Some(index);
-            }
-        } else {
-            best = Some(index);
-        }
-    }
-    best
-}
-
-fn compare_candidates(candidate: &CandidateAnalysis, incumbent: &CandidateAnalysis) -> Ordering {
-    let candidate_rss = candidate
-        .analysis
-        .scores
-        .all
-        .expect("selection checks score")
-        .rss;
-    let incumbent_rss = incumbent
-        .analysis
-        .scores
-        .all
-        .expect("selection checks score")
-        .rss;
-    let largest = candidate_rss.abs().max(incumbent_rss.abs());
-    let pdiff = if largest == 0.0 {
-        0.0
-    } else {
-        (candidate_rss - incumbent_rss).abs() / largest
-    };
-    let candidate_het = candidate.analysis.estimates.total_heterozygosity.estimate;
-    let incumbent_het = incumbent.analysis.estimates.total_heterozygosity.estimate;
-    if pdiff < SCORE_CLOSE && (candidate_het - incumbent_het).abs() > HETEROZYGOSITY_DELTA {
-        return if candidate_het > incumbent_het {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        };
-    }
-    candidate_rss
-        .partial_cmp(&incumbent_rss)
-        .unwrap_or(Ordering::Equal)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
-
-    use super::{
-        analyze_fit, compare_candidates, select_candidate, stable_error_rate, CandidateAnalysis,
-        ModelScore,
-    };
+    use super::{analyze_fit, stable_error_rate, CandidateAnalysis, ModelScore};
     use crate::profile::{FitResult, Histogram, HistogramBin, Model, ModelParameters, ModelSpec};
 
     #[test]
@@ -1173,29 +1341,29 @@ mod tests {
             start_row: 1,
             topology: 0,
             peak_index: peak,
+            start_lambda: 1.0,
             fit,
             analysis,
         }
     }
 
     #[test]
-    fn close_scores_consistently_prefer_higher_heterozygosity() {
-        let higher_het = selection_candidate(105.0, 0.03, 2);
-        let lower_rss = selection_candidate(100.0, 0.01, 1);
-        assert_eq!(compare_candidates(&higher_het, &lower_rss), Ordering::Less);
-        let not_close = selection_candidate(125.0, 0.03, 2);
-        assert_eq!(
-            compare_candidates(&not_close, &lower_rss),
-            Ordering::Greater
-        );
-    }
-
-    #[test]
-    fn exact_ties_preserve_round_peak_topology_generation_order() {
+    fn basin_selection_deterministic_tie_and_reliability_fields_present() {
+        use crate::profile::reliability::select_and_assess;
         let first = selection_candidate(100.0, 0.01, 1);
-        let second = selection_candidate(100.0, 0.01, 2);
+        let mut second = selection_candidate(100.0, 0.01, 2);
+        second.round = 1;
         let candidates = vec![first, second];
-        let mut diagnostics = Vec::new();
-        assert_eq!(select_candidate(&candidates, &mut diagnostics), Some(0));
+        let (sel, rel) = select_and_assess(&candidates, &[1.0, 1.0], 0, 2, false).unwrap();
+        assert_eq!(
+            sel, 0,
+            "same basin representative picks lowest RSS member deterministically"
+        );
+        assert_eq!(
+            rel.grade.as_str(),
+            "low",
+            "toy CI/rank-deficient toy candidate graded low"
+        );
+        assert_eq!(rel.basin_count, 1);
     }
 }

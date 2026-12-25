@@ -25,6 +25,7 @@ fn profile_existing_output_dir_returns_exit_3_with_error_code() {
     let dir = tempfile::tempdir().unwrap();
     let existing = dir.path().join("already_here");
     fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("stale.txt"), b"keep me").unwrap();
 
     let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/ara_F1_21.hist");
     let mut args = strings(&[
@@ -43,6 +44,8 @@ fn profile_existing_output_dir_returns_exit_3_with_error_code() {
         "22",
         "--topology",
         "0",
+        "--max-kmercov",
+        "200",
     ]));
     let out = Command::new(bin()).args(&args).output().unwrap();
     assert_eq!(
@@ -56,6 +59,47 @@ fn profile_existing_output_dir_returns_exit_3_with_error_code() {
         stderr.contains("error_code: OUTPUT_EXISTS"),
         "stderr: {stderr}"
     );
+    assert_eq!(
+        fs::read(existing.join("stale.txt")).unwrap(),
+        b"keep me",
+        "rc=3 must not overwrite non-empty existing directory"
+    );
+    assert!(!existing.join("report.json").exists());
+}
+
+#[test]
+fn profile_empty_existing_output_dir_is_reusable() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("empty_reusable");
+    fs::create_dir(&existing).unwrap();
+
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/profile/ara_F1_21.hist");
+    let out = Command::new(bin())
+        .args([
+            "profile",
+            "--input",
+            input.to_str().unwrap(),
+            "--output-dir",
+            existing.to_str().unwrap(),
+            "--ploidy",
+            "2",
+            "--kmer-length",
+            "21",
+            "--lambda",
+            "22",
+            "--max-kmercov",
+            "200",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "empty existing directory must be reusable; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(existing.join("report.json").is_file());
+    assert!(existing.join("summary.txt").is_file());
 }
 
 #[test]
