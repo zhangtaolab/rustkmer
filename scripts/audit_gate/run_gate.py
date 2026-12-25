@@ -384,7 +384,7 @@ def find_jellyfish(explicit: str | None) -> str:
         if not p.is_file():
             raise GateSetupError(f"--jellyfish path not found: {p}")
         return str(p.resolve())
-    for cand in [Path("/home/forrest/.local/bin/jellyfish")]:
+    for cand in [Path.home() / ".local" / "bin" / "jellyfish"]:
         if cand.is_file():
             return str(cand)
     found = shutil.which("jellyfish")
@@ -424,6 +424,7 @@ def main() -> int:
         ratchet_cfg = manifest["ratchet"]
         verify_upstream_integrity(gate_dir, manifest)
         patched_addendum = apply_c11_patch(gate_dir, work_dir)
+        jf = find_jellyfish(args.jellyfish)
 
         if args.release_bin:
             rel_bin = args.release_bin.resolve()
@@ -452,7 +453,6 @@ def main() -> int:
                 pyo3_so=args.pyo3_so.resolve() if args.pyo3_so else None,
             )
 
-        jf = find_jellyfish(args.jellyfish)
         gate_rel = write_gate_wrapper(rel_bin, work_dir / "gate_bin_release", args.inject_format_version)
         gate_dbg = write_gate_wrapper(dbg_bin, work_dir / "gate_bin_debug", args.inject_format_version)
 
