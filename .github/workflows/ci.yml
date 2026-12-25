@@ -114,11 +114,18 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts/audit_gate/tests -v
           python3 -m unittest discover -s scripts/ci/tests -v
+      - name: Five-source version and manifest metadata checks
+        run: |
+          python3 scripts/ci/check_version_sync.py --allow-missing-tag
+          python3 scripts/ci/check_manifest_metadata.py
       - name: Zero-C/C++ dependency gate
         run: python3 scripts/ci/check_zero_c.py
-      - name: Build PyO3 wheel
-        working-directory: pyo3
-        run: maturin build
+      - name: Build PyO3 wheel (clean wheel output dir)
+        shell: bash
+        run: |
+          rm -rf pyo3/target/wheels
+          cd pyo3
+          maturin build
       - name: Install Jellyfish oracle (Ubuntu prebuilt package)
         run: |
           sudo apt-get update
@@ -217,7 +224,7 @@ jobs:
           fi
           python -m pip install --upgrade pip
           python -m pip install 'pytest>=7.0' numpy
-          WHEEL="$(ls -t pyo3/target/wheels/pyrustkmer-*.whl | head -1)"
+          WHEEL="$(ls -t pyo3/target/wheels/rustkmer-*.whl | head -1)"
           echo "Installing wheel: $WHEEL"
           python -m pip install --no-index --no-deps --force-reinstall "$WHEEL"
           python -c "import pathlib, sys, pyrustkmer; p = pathlib.Path(pyrustkmer.__file__).resolve(); print('imported:', p, 'venv:', sys.prefix); assert pathlib.Path(sys.prefix).resolve() in p.parents"
@@ -280,6 +287,45 @@ jobs:
         run: python3 scripts/ci/pyo3_mutation_gate.py --work-dir "${{ runner.temp }}/rk_mut" --no-offline
       - name: Verify mutated source restored byte-identically
         run: git diff --exit-code -- pyo3/src/
+
+  pyo3-alias-wheel:
+    name: pyrustkmer alias wheel (4 scenarios, RECORD disjoint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install maturin
+        run: python3 -m pip install 'maturin>=1.0,<2.0'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            pyo3/target
+          key: ${{ runner.os }}-cargo-alias-wheel-${{ hashFiles('Cargo.lock', 'pyo3/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-alias-wheel-
+      - name: Build release wheel and run offline alias upgrade matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf pyo3/target/alias_wheels
+          (cd pyo3 && maturin build --release --out target/alias_wheels)
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("pyo3/Cargo.toml","rb"))["package"]["version"])')
+          python3 scripts/ci/build_pyrustkmer_alias.py --version "$VERSION" --out-dir dist-alias
+          WHEEL="$(ls pyo3/target/alias_wheels/rustkmer-*.whl | head -1)"
+          python3 scripts/ci/test_alias_upgrade.py --rustkmer-wheel "$WHEEL" --work-dir "${{ runner.temp }}/alias_4sc" --report alias_upgrade_report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pyrustkmer-alias-wheel
+          path: |
+            dist-alias/*.whl
+            alias_upgrade_report.json
+          if-no-files-found: error
 
   profile-truth-gate:
     name: profile 02-F2 truth gate

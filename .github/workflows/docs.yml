@@ -2,161 +2,126 @@ name: Documentation Build and Deploy
 
 on:
   push:
-    branches: [ main ]
-    tags: [ 'v*' ]
+    branches: [dev, main]
+    tags: ['v*']
   pull_request:
-    branches: [ main ]
+    branches: [dev, main]
     paths:
       - 'docs/**'
       - 'python/**'
       - 'mkdocs.yml'
       - 'mkdocs.docs.yml'
+      - 'mkdocs*.yml'
       - '.pydocstylerc'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
+      pages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-docs-${{ hashFiles('docs/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-docs-
+
+      - name: Install documentation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r docs/requirements.txt
+
+      - name: Configure Pages (read site base URL)
+        uses: actions/configure-pages@v5
+
+      - name: Build documentation (strict)
+        run: |
+          mkdocs build -f mkdocs.docs.yml -d site --strict
+          test -d site
+          test -f site/index.html
+
+      - name: Validate key pages exist
+        run: |
+          set -euo pipefail
+          api_pages=("database" "fuzzyquery" "exceptions" "query" "stats")
+          for page in "${api_pages[@]}"; do
+            if [ -f "site/api-reference/${page}.html" ] || [ -f "site/api-reference/${page}/index.html" ]; then
+              echo "OK: ${page} API docs exist"
+            else
+              echo "NOTE: ${page} API page not present in this revision (non-blocking layout variant check)"
+            fi
+          done
+          test -f site/cli-contract/index.html || test -f site/cli-contract.html
+          test -f site/migration-from-jellyfish/index.html || test -f site/migration-from-jellyfish.html
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+    needs: build-docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
       pages: write
       id-token: write
-
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0  # Get full history for version info
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v4
 
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.10'
-        cache: 'pip'
-
-    - name: Cache pip dependencies
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-docs-${{ hashFiles('docs/requirements.txt') }}
-        restore-keys: |
-          ${{ runner.os }}-pip-docs-
-
-    - name: Install documentation dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r docs/requirements.txt
-
-    - name: Validate docstring quality
-      run: |
-        echo "Checking Python docstring quality..."
-        # Check main Python files (the directory does not exist in every
-        # revision of this repo, so skip cleanly when it is absent).
-        if [ -d python/rustkmer ]; then
-          python -m pydocstyle python/rustkmer/ --config=.pydocstylerc || echo "Docstring issues found"
-        else
-          echo "python/rustkmer/ is absent - skipping docstring validation"
-        fi
-
-        # Count violations (non-blocking for now)
-        echo "Docstring validation completed"
-
-    - name: Build documentation
-      run: |
-        echo "Building documentation..."
-        mkdocs build -f mkdocs.docs.yml --strict
-
-        # Check if docs were built successfully
-        if [ ! -d "site" ]; then
-          echo "Documentation build failed - no site directory created"
-          exit 1
-        fi
-
-        echo "Documentation built successfully"
-
-    - name: Deploy to GitHub Pages
-      if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-          # Configure git user
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-
-          # Deploy to GitHub Pages
-          mkdocs gh-deploy -f mkdocs.docs.yml --force --clean
-
-    - name: Upload documentation artifact
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: documentation-site
-        path: site/
-        retention-days: 30
-
-  test-docs:
+  verify-pages:
+    name: Verify Pages homepage HTTP 200
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+    needs: deploy
     runs-on: ubuntu-latest
-    needs: build-docs
-
+    timeout-minutes: 10
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.10'
-
-    - name: Install documentation dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r docs/requirements.txt
-
-    - name: Download documentation artifact
-      uses: actions/download-artifact@v4
-      with:
-        name: documentation-site
-        path: site/
-
-    - name: Test documentation links
-      run: |
-        echo "Testing documentation accessibility..."
-        # Basic check that key pages exist
-        if [ -f "site/index.html" ]; then
-          echo "✓ Home page exists"
-        else
-          echo "✗ Home page missing"
+      - uses: actions/checkout@v4
+      - name: Curl Pages homepage until HTTP 200
+        shell: bash
+        run: |
+          url="https://zhangtaolab.org/rustkmer/"
+          for i in $(seq 1 24); do
+            code=$(curl -sL -o /dev/null -w '%{http_code}' --max-time 20 "$url" || true)
+            echo "attempt $i: GET $url -> HTTP $code"
+            if [ "$code" = "200" ]; then
+              echo "Pages homepage verified HTTP 200"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Pages homepage $url did not return HTTP 200 within timeout"
           exit 1
-        fi
-
-        # Check for key API documentation
-        api_pages=("database" "fuzzyquery" "exceptions" "query" "stats")
-        for page in "${api_pages[@]}"; do
-          if [ -f "site/api-reference/${page}.html" ] || [ -f "site/api-reference/${page}/index.html" ]; then
-            echo "✓ ${page} API docs exist"
-          else
-            echo "✗ ${page} API docs missing"
-          fi
-        done
-
-    - name: Validate MkDocs configuration
-      run: |
-        echo "Validating MkDocs configuration..."
-        mkdocs --version
-        mkdocs build -f mkdocs.docs.yml --clean --quiet
-
-        # Test that docs build without errors
-        if mkdocs build -f mkdocs.docs.yml --quiet --strict; then
-          echo "✓ MkDocs configuration is valid"
-        else
-          echo "✗ MkDocs configuration has errors"
-          exit 1
-        fi
-
-    - name: Check Python examples in documentation
-      run: |
-        echo "Testing Python examples from documentation..."
-        # Find Python code blocks in documentation
-        find site -name "*.html" -exec grep -l "python.*{}" {} \; | while read file; do
-          echo "Testing examples in: $file"
-        done || echo "No Python examples found to test"
+      - name: Verify all declared project URLs return HTTP 200
+        run: python3 scripts/ci/check_manifest_metadata.py --check-http --include-pages

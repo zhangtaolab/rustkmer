@@ -63,7 +63,7 @@ def test_import_location_version_and_clean_public_surface(known_db_path):
         natives = list(so_path.parent.glob("*.so")) + list(so_path.parent.glob("*.pyd"))
         assert natives, f"No native extension binary inside package dir {so_path.parent}"
         assert os.path.normcase(str(natives[0].resolve())).startswith(prefix_norm + os.sep)
-    dist_version = importlib.metadata.version("pyrustkmer")
+    dist_version = importlib.metadata.version("rustkmer")
     assert pyrustkmer.__version__ == dist_version
 
     db_public = set(dir(pyrustkmer.PyDatabase))

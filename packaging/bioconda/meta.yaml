@@ -1,0 +1,37 @@
+package:
+  name: rustkmer
+  version: "0.6.0"
+
+# Committed recipe points at the matching release tag. scripts/ci/render_bioconda_recipe.py
+# renders the URL+SHA256 source variant (used by CI/release rattler-build build tests and the
+# upstream Bioconda submission once the GitHub Release source tarball is published).
+source:
+  git: https://github.com/zhangtaolab/rustkmer.git
+  rev: v0.6.0
+
+build:
+  number: 0
+  script:
+    - cargo install --locked --path . --root "$PREFIX"
+
+requirements:
+  build:
+    - rust
+  run:
+    - libgcc
+
+tests:
+  - script: |
+      rustkmer --version
+      rustkmer count --help
+
+about:
+  homepage: https://github.com/zhangtaolab/rustkmer
+  repository: https://github.com/zhangtaolab/rustkmer
+  license: MIT
+  license_file: LICENSE
+  summary: High-performance k-mer counting, querying and genome profiling in pure Rust
+
+extra:
+  recipe-maintainers:
+    - forrestzhang

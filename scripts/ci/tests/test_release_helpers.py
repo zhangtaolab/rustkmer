@@ -1,0 +1,56 @@
+"""Unit tests for check_ci_green and package_release_binary helpers."""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+SCRIPTS_CI = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS_CI))
+
+import check_ci_green as cg  # noqa: E402
+import package_release_binary as prb  # noqa: E402
+
+
+class CiGreenTests(unittest.TestCase):
+    def test_all_required_success_passes(self):
+        runs = [{"id": i + 1, "name": n, "status": "completed", "conclusion": "success"} for i, n in enumerate(cg.REQUIRED_CHECK_NAMES)]
+        self.assertEqual(cg.check_runs(runs), [])
+
+    def test_missing_or_failed_check_detected(self):
+        runs = [{"id": 1, "name": cg.REQUIRED_CHECK_NAMES[0], "status": "completed", "conclusion": "failure"}]
+        errs = cg.check_runs(runs)
+        self.assertTrue(any("rustfmt" in e and "failure" in e for e in errs))
+        self.assertTrue(any("no check-run" in e for e in errs))
+
+    def test_latest_attempt_wins(self):
+        name = cg.REQUIRED_CHECK_NAMES[0]
+        others = [{"id": 100 + i, "name": n, "status": "completed", "conclusion": "success"} for i, n in enumerate(cg.REQUIRED_CHECK_NAMES[1:])]
+        runs = [{"id": 1, "name": name, "status": "completed", "conclusion": "cancelled"},
+                {"id": 2, "name": name, "status": "completed", "conclusion": "success"}] + others
+        self.assertEqual(cg.check_runs(runs), [])
+
+
+class PackageBinaryTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform.startswith("win"), "POSIX executable stub")
+    def test_archive_naming_and_layout(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_p = root / "rustkmer"
+            bin_p.write_text("#!/usr/bin/env bash\necho rustkmer 0.6.0\n", encoding="utf-8")
+            bin_p.chmod(0o755)
+            arch = prb.make_archive(bin_p, "0.6.0", "aarch64-unknown-linux-musl", root / "out")
+            self.assertEqual(arch.name, "rustkmer-0.6.0-aarch64-unknown-linux-musl.tar.gz")
+            import tarfile
+            with tarfile.open(arch) as tf:
+                self.assertEqual(tf.getnames(), ["rustkmer"])
+            win_arch = prb.make_archive(bin_p, "0.6.0", "x86_64-pc-windows-msvc", root / "out")
+            self.assertEqual(win_arch.name, "rustkmer-0.6.0-x86_64-pc-windows-msvc.zip")
+            with zipfile.ZipFile(win_arch) as zf:
+                self.assertEqual(zf.namelist(), ["rustkmer.exe"])
+
+
+if __name__ == "__main__":
+    unittest.main()

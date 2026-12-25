@@ -1,8 +1,9 @@
 site_name: RustKmer Python API Documentation
 site_description: High-performance k-mer analysis library for Python
+site_url: https://zhangtaolab.org/rustkmer/
 repo_name: zhangtaolab/rustkmer
 repo_url: https://github.com/zhangtaolab/rustkmer
-edit_uri: edit/main/docs/
+edit_uri: edit/dev/docs/
 
 # Copyright
 copyright: Copyright &copy; 2025 RustKmer Team
@@ -86,6 +87,8 @@ nav:
       - Genome Profile: guides/genomescope.md
       - Smudgeplot: guides/smudgeplot.md
       - Migration from Jellyfish: migration-from-jellyfish.md
+      - CLI Contract v1: cli-contract.md
+      - Release Runbook: release-runbook.md
   - API Reference:
       - Overview: api-reference/overview.md
       - KmerCounter: api-reference/kmercounter.md

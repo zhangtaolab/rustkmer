@@ -1,7 +1,7 @@
 site_name: RustKmer Documentation
 site_description: High-performance k-mer counting library and genomic analysis toolkit
 site_author: RustKmer Team
-site_url: https://rustkmer.github.io
+site_url: https://zhangtaolab.org/rustkmer/
 
 repo_name: zhangtaolab/rustkmer
 repo_url: https://github.com/zhangtaolab/rustkmer
@@ -55,7 +55,9 @@ nav:
     - Fuzzy Search: user-guide/fuzzy-search.md
     - Performance Tips: user-guide/performance-tips.md
     - CLI: user-guide/cli.md
+    - CLI Contract v1: cli-contract.md
     - Migration from Jellyfish: migration-from-jellyfish.md
+    - Release Runbook: release-runbook.md
     - Examples: user-guide/examples.md
     - Tutorials: tutorials/index.md
   - API Reference:

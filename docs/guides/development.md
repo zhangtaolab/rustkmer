@@ -59,7 +59,7 @@ No `.env` files or required environment variables exist; see the [configuration 
 | `python3 -m unittest discover -s scripts/bench/tests -t .` | root | Unit tests for the benchmark harness (Python stdlib only) |
 | `python3 scripts/bench/bench.py --mode synthetic --self-check` | root | ~1-minute benchmark sanity self-check (exact k-mer counts on synthetic input) |
 | `python3 scripts/bench/compare.py --baseline ... --current ...` | root | Performance gate comparator (exit 0 within / 1 regression / 2 invalid input) |
-| `./scripts/sync_versions.sh` | root | Sync `pyo3/Cargo.toml` and `pyo3/pyproject.toml` versions to the root `Cargo.toml` version (uses BSD `sed -i ''` syntax — adjust on Linux) |
+| `./scripts/sync_versions.sh [X.Y.Z]` | root | Cross-platform version sync of root `Cargo.toml`, `pyo3/Cargo.toml` (and its `rustkmer` path dep version) and `packaging/bioconda/meta.yaml` (`pyproject.toml` uses `dynamic = ["version"]` from Cargo), refreshing lockfiles offline and running `scripts/ci/check_version_sync.py` |
 
 Notes:
 
@@ -98,7 +98,7 @@ Tooling is configured in `pyo3/pyproject.toml`: **black** (line length 88, py311
 
 There is no PR template (and no issue templates); the requirements are enforced by CI, not a checklist.
 
-1. **Open the PR against `dev`** (or `main` for release-oriented changes). PRs to `main` whose diff touches `docs/**`, `python/**`, `mkdocs.yml`, `mkdocs.docs.yml`, or `.pydocstylerc` also run the `Documentation Build and Deploy` workflow (`.github/workflows/docs.yml`), which builds the MkDocs site with `--strict`; it never triggers for PRs against `dev`.
+1. **Open the PR against `dev`** (or `main` for release-oriented changes). PRs to `dev` or `main` whose diff touches `docs/**`, `python/**`, `mkdocs.yml`, `mkdocs.docs.yml` or `.github/workflows/docs.yml` also run the `Documentation Build and Deploy` workflow (`.github/workflows/docs.yml`), which builds the MkDocs site with `--strict` (pull requests build and validate only; pushes to `dev` or `main` deploy GitHub Pages via `upload-pages-artifact`/`deploy-pages` and verify the Pages homepage returns HTTP 200).
 2. **The `CI` workflow must be fully green** — every job is a hard gate with no `continue-on-error` or skipped steps (stated in the header comment of `.github/workflows/ci.yml`):
    - `rustfmt`: `cargo fmt --all --check` (Ubuntu).
    - `clippy (root)`: `cargo clippy --locked --all-targets -- -D warnings` on an Ubuntu/macOS/Windows matrix, pinned to Rust 1.82.0.
@@ -106,7 +106,7 @@ There is no PR template (and no issue templates); the requirements are enforced 
    - `pyo3 clippy + wheel`: `cargo clippy --locked --all-targets -- -D warnings` plus `maturin build` on the three-OS matrix; wheels are uploaded as artifacts.
    - `pyo3 pytest`: builds the wheel, installs it into Python 3.11, and runs `pytest tests/ --cov=pyrustkmer --cov-report=term-missing --cov-fail-under=80` on all three OSes — the 80% coverage gate lives here and only here.
 3. **The `Benchmark` workflow also gates the PR** (`.github/workflows/benchmark.yml`, Linux and macOS matrix): it builds the release binary, runs the harness unit tests (`python3 -m unittest discover -s scripts/bench/tests -t .`), runs `python3 scripts/bench/bench.py --mode synthetic --out results.json`, and compares wall-clock and peak RSS against the committed per-platform baseline (`scripts/bench/baselines/bench_baseline.linux.json` / `.darwin.json`) via `scripts/bench/compare.py`. Peak RSS is the hard gate at a 15% threshold; wall-clock uses an advisory 25% threshold (runner noise made a hard wall gate unreliable — see the workflow header). Exit codes: 0 within thresholds, 1 regression, 2 invalid input such as a platform mismatch. The workflow also runs the Python-surface benchmark (artifact only, no gate) and a standing thread-scaling gate (`scripts/bench/thread_scaling.py`), which is green only when both t1→t4 and t1→t16 speedups reach 1.3.
-4. **Version bumps stay in sync.** If you change the crate version, run `./scripts/sync_versions.sh` so `pyo3/Cargo.toml` and `pyo3/pyproject.toml` match the root `Cargo.toml` (the CLI version is derived from `CARGO_PKG_VERSION`, never hard-coded).
+4. **Version bumps stay in sync.** If you change the crate version, run `./scripts/sync_versions.sh X.Y.Z` so root `Cargo.toml`, `pyo3/Cargo.toml` and `packaging/bioconda/meta.yaml` match (the PyO3 extension `pyrustkmer.__version__` is derived from `CARGO_PKG_VERSION` and PyPI `pyproject.toml` resolves `version` via `dynamic = ["version"]` from `pyo3/Cargo.toml`). CI enforces five-source equality via `scripts/ci/check_version_sync.py`.
 5. **Keep new string literals CJK-free** in `src/` and `pyo3/src/` so the `cjk_check` gate stays green.
 
 ## Further reading
