@@ -83,7 +83,7 @@ export CARGO_PROFILE_RELEASE_STRIP=none
 export CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-false}"
 
 (cd "$ROOT/pyo3" && "$MATURIN" build --release --out "$WHEEL_DIR")
-WHEEL="$(ls -t "$WHEEL_DIR"/pyrustkmer-*.whl | head -1)"
+WHEEL="$(ls -t "$WHEEL_DIR"/rustkmer-*.whl "$WHEEL_DIR"/pyrustkmer-*.whl 2>/dev/null | grep -v -- '-py3-none-any\.whl$' | head -1)"
 
 if "$VENV_PY" -m pip --version >/dev/null 2>&1; then
     "$VENV_PY" -m pip install --force-reinstall --no-deps "$WHEEL"

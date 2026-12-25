@@ -1,0 +1,67 @@
+# Minimal local rustkmer Snakemake wrapper (Phase 18 §18a item 6).
+#
+# Usage (from repository root or examples/snakemake):
+#   snakemake -s examples/snakemake/Snakefile --cores 2 \
+#     --config rustkmer_bin=/path/to/rustkmer samples='["reads.fq"]' k=31 canonical=True
+
+import shlex
+
+RK = shlex.quote(str(config.get("rustkmer_bin", "rustkmer")))
+K = int(config.get("k", 31))
+CANONICAL = bool(config.get("canonical", True))
+CANON_FLAG = "-C" if CANONICAL else ""
+OUTDIR = str(config.get("outdir", "results")).rstrip("/")
+THREADS = int(config.get("threads", 2))
+SAMPLES = list(config.get("samples", ["reads.fq"]))
+
+if not (1 <= K <= 64):
+    raise ValueError(f"k must be in 1..=64, got {K}")
+if not SAMPLES:
+    raise ValueError("config 'samples' must list at least one FASTQ/FASTA path")
+
+
+rule all:
+    input:
+        db=f"{OUTDIR}/sample.k{K}.rkdb",
+        hist=f"{OUTDIR}/sample.k{K}.hist",
+        audit=f"{OUTDIR}/sample.lineage-audit.json",
+
+
+rule count_db:
+    input:
+        reads=SAMPLES,
+    output:
+        db=f"{OUTDIR}/sample.k{K}.rkdb",
+    params:
+        threads=THREADS,
+    shell:
+        "{RK} count -k {K} {CANON_FLAG} -i {input.reads} -o {output.db} -t {params.threads}"
+
+
+rule db_histogram:
+    input:
+        db=f"{OUTDIR}/sample.k{K}.rkdb",
+    output:
+        hist=f"{OUTDIR}/sample.k{K}.hist",
+    shell:
+        "{RK} histogram --database {input.db} -o {output.hist}"
+
+
+rule fastq_stats_report:
+    input:
+        reads=SAMPLES,
+    output:
+        stats=f"{OUTDIR}/reads.k{K}.fastq-stats.json",
+    shell:
+        "{RK} fastq-stats -i {input.reads} -k {K} -o {output.stats}"
+
+
+rule lineage_audit_report:
+    input:
+        stats=f"{OUTDIR}/reads.k{K}.fastq-stats.json",
+        db=f"{OUTDIR}/sample.k{K}.rkdb",
+        hist=f"{OUTDIR}/sample.k{K}.hist",
+    output:
+        audit=f"{OUTDIR}/sample.lineage-audit.json",
+    shell:
+        "{RK} lineage-audit --fastq-stats {input.stats} --database {input.db} --histogram {input.hist} --output {output.audit}"

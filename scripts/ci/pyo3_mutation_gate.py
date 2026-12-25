@@ -165,7 +165,12 @@ def run_gate(venv_dir: Path, work_dir: Path, offline: bool = True) -> dict:
                     f"Mutant {mutant.name} failed to compile (invalid mutant):\n"
                     f"{build.stdout[-3000:]}\n{build.stderr[-3000:]}"
                 )
-            wheels = sorted(wheel_out.glob("pyrustkmer-*.whl"), key=lambda p: p.stat().st_mtime)
+            wheels = sorted(wheel_out.glob("rustkmer-*.whl"), key=lambda p: p.stat().st_mtime)
+            if not wheels:
+                wheels = sorted(
+                    (w for w in wheel_out.glob("pyrustkmer-*.whl") if not w.name.endswith("-py3-none-any.whl")),
+                    key=lambda p: p.stat().st_mtime,
+                )
             if not wheels:
                 raise RuntimeError(f"No wheel produced for mutant {mutant.name}")
             _install_wheel(py_bin, venv_dir, wheels[-1], offline)

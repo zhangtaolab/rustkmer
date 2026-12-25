@@ -25,9 +25,13 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 
 
 def _expected_version():
-    """Return ``[project].version`` from ``pyo3/pyproject.toml``."""
+    """Return static pyproject version or Cargo package version when dynamic."""
     pyproject = REPO / "pyo3" / "pyproject.toml"
-    return tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+    if "version" in project.get("dynamic", ()):
+        cargo = tomllib.loads((REPO / "pyo3" / "Cargo.toml").read_text(encoding="utf-8"))
+        return cargo["package"]["version"]
+    return project["version"]
 
 
 def _shadowed_extension_files(import_root):

@@ -1,13 +1,15 @@
 [package]
 name = "rustkmer-pyo3"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.87"
-authors = ["RustKmer Team <team@rustkmer.org>"]
+authors = ["forrestzhang"]
 description = "High-performance PyO3 Python bindings for rustkmer k-mer library"
 license = "MIT"
-repository = "https://github.com/rustkmer/rustkmer"
-keywords = ["bioinformatics", "genomics", "kmer", "pypy3", "native-extension"]
+repository = "https://github.com/zhangtaolab/rustkmer"
+homepage = "https://github.com/zhangtaolab/rustkmer"
+readme = "README.md"
+keywords = ["bioinformatics", "genomics", "kmer", "native-extension"]
 categories = ["science", "development-tools"]
 
 [lib]
@@ -22,7 +24,7 @@ crate-type = ["cdylib"]
 pyo3 = { version = "0.30.1" }
 
 # RustKmer core library
-rustkmer = { path = ".." }
+rustkmer = { path = "..", version = "0.6.0" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -79,7 +81,6 @@ opt-level = 0
 debug = true
 
 [package.metadata.maturin]
-# Maturin configuration
+# Maturin configuration (pyproject.toml [tool.maturin] takes precedence when present).
 features = ["extension-module"]
-python-source = "."
 module-name = "pyrustkmer"

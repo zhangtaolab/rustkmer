@@ -1,14 +1,25 @@
 [package]
 name = "rustkmer"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.87"
-authors = ["Forrest Li <forrest@example.com>"]
-description = "High-performance k-mer counting tool in Rust"
+authors = ["forrestzhang"]
+description = "High-performance k-mer counting, querying and genome profiling tool in Rust"
 license = "MIT"
-repository = "https://github.com/yourusername/rustkmer"
+repository = "https://github.com/zhangtaolab/rustkmer"
+homepage = "https://zhangtaolab.org/rustkmer/"
+documentation = "https://docs.rs/rustkmer"
+readme = "README.md"
+include = ["/src/**", "/tests/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE"]
 keywords = ["bioinformatics", "genomics", "kmer", "sequencing"]
 categories = ["science", "command-line-utilities"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }{ ext }"
+bin-dir = "{ bin }{ bin-ext }"
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]
 # CLI framework

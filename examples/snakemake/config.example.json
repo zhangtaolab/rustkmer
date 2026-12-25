@@ -1,0 +1,8 @@
+{
+  "rustkmer_bin": "rustkmer",
+  "outdir": "results",
+  "samples": ["reads.fq"],
+  "k": 31,
+  "canonical": true,
+  "threads": 2
+}

@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use rustkmer in your work, please cite this software."
+type: software
+title: "rustkmer: high-performance k-mer counting, querying and genome profiling in pure Rust"
+version: 0.6.0
+date-released: "2026-12-26"
+repository-code: "https://github.com/zhangtaolab/rustkmer"
+homepage: "https://github.com/zhangtaolab/rustkmer"
+license: MIT
+authors:
+  - family-names: Zhang
+    given-names: forrestzhang
+keywords:
+  - k-mer
+  - bioinformatics
+  - genomics
+  - sequencing
+  - rust
