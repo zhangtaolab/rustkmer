@@ -83,7 +83,22 @@ export CARGO_PROFILE_RELEASE_STRIP=none
 export CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-false}"
 
 (cd "$ROOT/pyo3" && "$MATURIN" build --release --out "$WHEEL_DIR")
-WHEEL="$(ls -t "$WHEEL_DIR"/rustkmer-*.whl "$WHEEL_DIR"/pyrustkmer-*.whl 2>/dev/null | grep -v -- '-py3-none-any\.whl$' | head -1)"
+shopt -s nullglob
+cov_whl_candidates=("$WHEEL_DIR"/rustkmer-*.whl "$WHEEL_DIR"/pyrustkmer-*.whl)
+shopt -u nullglob
+WHEEL=""
+for cov_w in "${cov_whl_candidates[@]}"; do
+  case "$cov_w" in
+    *-py3-none-any.whl) continue ;;
+  esac
+  if [ -z "$WHEEL" ] || [ "$cov_w" -nt "$WHEEL" ]; then
+    WHEEL="$cov_w"
+  fi
+done
+if [ -z "$WHEEL" ]; then
+  echo "[cov] ERROR: no compiled rustkmer wheel found in $WHEEL_DIR" >&2
+  exit 2
+fi
 
 if "$VENV_PY" -m pip --version >/dev/null 2>&1; then
     "$VENV_PY" -m pip install --force-reinstall --no-deps "$WHEEL"

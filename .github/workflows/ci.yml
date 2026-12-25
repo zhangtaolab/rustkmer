@@ -120,9 +120,12 @@ jobs:
           python3 scripts/ci/check_manifest_metadata.py
       - name: Zero-C/C++ dependency gate
         run: python3 scripts/ci/check_zero_c.py
-      - name: Build PyO3 wheel
-        working-directory: pyo3
-        run: maturin build
+      - name: Build PyO3 wheel (clean wheel output dir)
+        shell: bash
+        run: |
+          rm -rf pyo3/target/wheels
+          cd pyo3
+          maturin build
       - name: Install Jellyfish oracle (Ubuntu prebuilt package)
         run: |
           sudo apt-get update
