@@ -143,7 +143,8 @@ Pushing tag `v0.6.0` triggers `.github/workflows/release.yml`:
 2. **`build-binaries`** matrix builds and **natively smoke-tests** (real `count` + `histogram` run):
    - `x86_64-unknown-linux-musl` on `ubuntu-latest`, `aarch64-unknown-linux-musl` on `ubuntu-24.04-arm`
      (**static musl single-file binaries**, `ldd` reports not dynamic);
-   - `aarch64-apple-darwin` and `x86_64-apple-darwin` on `macos-latest`;
+   - `aarch64-apple-darwin` on `macos-latest` (arm64) and `x86_64-apple-darwin` on `macos-13`
+     (native Intel x86_64 runner so native smoke tests match wheel/binary architecture);
    - `x86_64-pc-windows-msvc` on `windows-latest`.
 3. **`github-release`**:
    - packs `rustkmer-<version>-<target>.tar.gz` (`.zip` on Windows) with binary at archive root
