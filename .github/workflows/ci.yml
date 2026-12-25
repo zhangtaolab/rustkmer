@@ -280,3 +280,26 @@ jobs:
         run: python3 scripts/ci/pyo3_mutation_gate.py --work-dir "${{ runner.temp }}/rk_mut" --no-offline
       - name: Verify mutated source restored byte-identically
         run: git diff --exit-code -- pyo3/src/
+
+  profile-truth-gate:
+    name: profile 02-F2 truth gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-profile-truth-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-profile-truth-
+      - name: Build release CLI binary
+        run: cargo build --release --locked --bin rustkmer
+      - name: Run 02-F2 profile scientific truth and CLI contract gate (zero --lambda tuning)
+        run: python3 scripts/verify_profile_truth_gate.py --binary target/release/rustkmer --suite pr --work-dir "${{ runner.temp }}/profile_truth_gate"

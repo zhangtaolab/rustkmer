@@ -55,6 +55,7 @@ nav:
     - Fuzzy Search: user-guide/fuzzy-search.md
     - Performance Tips: user-guide/performance-tips.md
     - CLI: user-guide/cli.md
+    - Migration from Jellyfish: migration-from-jellyfish.md
     - Examples: user-guide/examples.md
     - Tutorials: tutorials/index.md
   - API Reference:

@@ -65,20 +65,37 @@ rustkmer profile \
   --start-shift 5
 ```
 
-The input is headerless, contains exactly two unsigned-integer columns (`coverage frequency`), and has strictly increasing coverage. Blank lines, comments, extra columns, and duplicate coverage rows are rejected. The complete original table is retained for diagnostics; fitting may remove the zero-coverage row, final row, low-coverage rounds, or rows above `--max-kmercov`.
+With the default `--hist-format rk-jf`, rows are two unsigned-integer columns `coverage frequency` (distinct-mer frequency second) with increasing coverage; `#` comment lines, blank lines, and a single leading column-header row are tolerated. With `--hist-format meryl`, columns are meryl's reversed `frequency<TAB>count` (distinct-mer count first, coverage second). Feeding reversed `meryl` columns as default `rk-jf` triggers non-monotonic first-column detection and fails with exit code 4 and a stderr hint to check `--hist-format meryl` rather than fitting garbage `L`. Possible FastK `32,767` clip pile-up or high-coverage tail truncation sets `histogram_truncation_suspected: true` in `report.json` and emits a stderr warning.
 
 Important options:
 
-- `--lambda`, `--bias`, and `--repetitiveness` set initial values, not fixed fitted values.
+- Omit `--lambda` for automatic multi-peak multi-start search. `--lambda` is the **initial haploid effective k-mer coverage `lambda0`** (monoploid effective coverage initial guess), **not** the homozygous peak mean depth. `--bias` and `--repetitiveness` also set initial values, not fixed fitted values.
 - `--topology 0` selects the full model, a positive integer selects one explicit topology, and `-1` evaluates all explicit topologies for the requested ploidy.
 - `--max-kmercov` limits fitting only. `model.tsv` still covers every original input row.
-- The output path must not already exist. Analysis and rendering finish before a temporary report directory is renamed into place.
+- `--threads` sets candidate-fit parallelism (default `0` = all CPU cores). Each candidate fit is single-threaded with fixed floating-point order and tasks are canonically ordered before selection, so `--threads 1` and `--threads 20` produce bit-identical parameters and estimates.
+- **Output directory reuse policy**: a missing directory or an **existing empty directory** is accepted; an **existing non-empty directory** returns exit code 3 (`OUTPUT_EXISTS`) and preserves existing files unless `--overwrite` is passed. Publication is atomic via a sibling temporary directory and rename (applies on both success and failure reports). See [Migration from Jellyfish](../migration-from-jellyfish.md).
 
-## Fitting, scores, and candidate selection
+## Multi-start search, basin clustering, and candidate selection
 
-Every converged and non-converged candidate returned by the high-level analysis remains in `candidates.json`. Failures, exhausted rounds, and unavailable scores are retained as diagnostics. `progress.txt` provides a plain-text audit trail.
+`profile` builds a deterministic multi-peak `lambda0` pool (foldings of prominent interior spectral peaks above the coverage>=3 error tail plus a geometric grid across the plausible monoploid range). Candidates are evaluated across low-coverage trimming rounds in a dedicated rayon pool and sorted by canonical `(round, topology, start_lambda_bits)` before any reduction, so thread count never changes selected results.
 
-Candidate selection uses post-error-cutoff transformed RSS. Candidates within 20% relative RSS use the documented heterozygosity tie-break; exact ties preserve round/peak/topology generation order. This candidate score is distinct from the optimizer's fitting-interval RSS and from the `all`, `full`, and `unique` L1 fit fractions in the final report.
+Candidates (both converged and non-converged) are clustered into parameter-proximity basins over `(lambda, heterozygosity, repetitiveness)`, with fragment merging so close physical modes are unified. Each basin summarizes cross-start distinct initial value count (`start_count`), rounds present, cross-round CV of `lambda` and `L`, `best_post_error_rss`, SE/CI health (`reliable_stats`) and selection pathology (`pathological_bio`, including collapsed near-zero-het repeat modes and `unique_length / L < 0.1` repeat-collapse modes).
+
+Selection tiers prefer basins with healthy statistics and non-pathological parameters. Within a tier the deterministic comparator prefers converged representatives, then combines `best_post_error_rss` with cross-round CV consistency (within 1% relative RSS, lower cross-round CV then broader cross-start/round support), and breaks exact ties by fixed `(round_index, topology_index, start_lambda_bits)`. `candidates.json` and `progress.txt` retain the full candidate and diagnostic audit trail.
+
+## Reliability grading (`reliability`) and exit codes
+
+`report.json.reliability` embeds the G1–G8 reliability assessment (`grade` is `high`, `medium`, `low`, or `degenerate`):
+
+- Hard statistical identifiability checks: SE availability and positive finite SEs with no rank-deficiency warnings (`jacobian_se_ok`), non-null finite CIs (`ci_intervals_present`), CI width bounds (`haploid_length` relative CI width `> 15%` caps `high` to at most `medium`; `> 25%` forces `low`), cross-round CV (`<= 5%`), reliable non-pathological cross-basin agreement on `L` (~2x folding factor with `ratio >= 1.9` among comparably supported basins flags `multi_start_disagreement`), `error_kmer_fraction = error_kmers / total_kmer_observations <= 0.10` (above 10% sequencing-error k-mer mass, error noise overlaps heterozygous signal), and start failure fraction `<= 0.40`.
+- Biological priors (`repetitiveness >= 0.95`, `het >= 0.2`, `unique_length / L < 0.1`) are **advisory** (`high -> medium`, never a standalone hard reject) unless `--strict-bio` is passed, which turns strong prior violations into `low`.
+
+| `grade` / outcome | Default | With `--write-low-confidence` |
+|---|---|---|
+| `high` / `medium` | `rc = 0` | `rc = 0` (grade and report files unchanged) |
+| `low` / `degenerate` / all fits failed | `rc = 6`, full atomic report still written | `rc = 8`, identical complete report bundle |
+
+No legacy low-confidence alias exists. `selected.round_index` is 0-based and `selected.round_number` is `round_index + 1` (legacy `round` remains a deprecated alias equal to `round_index`); `summary.txt` prints `selected round_index=...` and `round_index` is cross-checkable with `candidates.json`. `Notes:` and `Warnings:` sections are separated; under `Warnings: none` no `- ` bullet lines appear. `report.json` includes `lambda_meaning` and `recommended_smudgeplot_lambda` (monoploid effective coverage reference for `smudgeplot`). Reproducible zero-`--lambda` truth gates live in `scripts/verify_profile_truth_gate.py` and `tests/profile_reliability_guardrail_tests.rs`.
 
 ## Estimates and uncertainty
 

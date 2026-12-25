@@ -85,6 +85,7 @@ nav:
       - Examples: user-guide/examples.md
       - Genome Profile: guides/genomescope.md
       - Smudgeplot: guides/smudgeplot.md
+      - Migration from Jellyfish: migration-from-jellyfish.md
   - API Reference:
       - Overview: api-reference/overview.md
       - KmerCounter: api-reference/kmercounter.md

@@ -29,6 +29,8 @@ pub enum ProfileError {
     },
     #[error("histogram statistics overflow")]
     StatisticsOverflow,
+    #[error("histogram column order may be reversed (列序可能相反，请检查是否应传 --hist-format meryl): {0}")]
+    SuspectedColumnOrder(String),
     #[error("invalid parameter {name}: {reason}")]
     InvalidParameter { name: String, reason: String },
     #[error("nucleotide rates must be finite, non-negative, and sum to at most one")]

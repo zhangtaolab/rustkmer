@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
+use crate::profile::histogram::HistogramInputSummary;
 use crate::profile::{
     AnalysisOptions, AnalysisResult, CandidateAnalysis, EstimateWithInterval, Histogram, Model,
     ModelScore, ModelScores,
@@ -29,6 +30,7 @@ pub fn build_files(
     histogram: &Histogram,
     options: &AnalysisOptions,
     result: &AnalysisResult,
+    hist_summary: &HistogramInputSummary,
 ) -> Result<BTreeMap<String, String>> {
     let rows = model_rows(histogram, result)?;
     let selected = &result.selected;
@@ -46,6 +48,7 @@ pub fn build_files(
             histogram,
             options,
             result,
+            hist_summary,
         ))? + "\n",
     );
     files.insert("model.tsv".to_owned(), model_tsv(&rows));
@@ -57,6 +60,103 @@ pub fn build_files(
     files.insert("plot.svg".to_owned(), plot_svg(&rows, selected, false)?);
     files.insert("plot.log.svg".to_owned(), plot_svg(&rows, selected, true)?);
     Ok(files)
+}
+
+/// Complete atomic diagnostic file bundle for the case where every candidate fit
+/// failed (`FitFailed`). Written before returning exit code 6 (or 8 with flag).
+pub fn build_fit_failure_files(
+    input: &Path,
+    output: &Path,
+    input_sha256: &str,
+    options: &AnalysisOptions,
+    hist_summary: &HistogramInputSummary,
+    failure_reason: &str,
+) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    let warnings = vec![failure_reason.to_owned()];
+    let report = json!({
+        "schema_version": SCHEMA_VERSION,
+        "rustkmer_version": env!("CARGO_PKG_VERSION"),
+        "analysis": "profile",
+        "status": "fit_failed",
+        "fit_failed": true,
+        "grade": "low",
+        "input": {
+            "path": input.display().to_string(),
+            "sha256": input_sha256,
+            "histogram_bins": hist_summary.numeric_rows,
+        },
+        "output_directory": output.display().to_string(),
+        "options": options_json(options),
+        "histogram_input": hist_summary,
+        "histogram_truncation_suspected": hist_summary.histogram_truncation_suspected,
+        "recommended_smudgeplot_lambda": Value::Null,
+        "reliability": {
+            "grade": "low",
+            "fit_failed": true,
+            "reasons": warnings,
+        },
+        "selected": Value::Null,
+        "estimates": Value::Null,
+        "candidate_count": 0,
+        "warnings": [failure_reason],
+        "failure_reason": failure_reason,
+    });
+    files.insert(
+        "report.json".to_owned(),
+        serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}\n".to_owned()) + "\n",
+    );
+
+    let summary = format!(
+        "rustkmer profile version {}\nstatus = fit_failed\ngrade = low\ninput file = {}\noutput directory = {}\np = {}\nk = {}\nlambda initial value = {}\n\nNotes:\n- lambda is haploid effective k-mer coverage (monoploid scale), not homozygous peak mean depth.\n- All multi-start candidate fits failed; full failure diagnostics are written to report.json and diagnostics.json.\n\nWarnings:\n- {}\n",
+        env!("CARGO_PKG_VERSION"),
+        input.display(),
+        output.display(),
+        options.ploidy,
+        options.kmer_length,
+        options
+            .initial_lambda
+            .map_or_else(|| "auto".to_string(), |v| format!("{v}")),
+        failure_reason
+    );
+    files.insert("summary.txt".to_owned(), summary);
+    let cand = json!({
+        "schema_version": SCHEMA_VERSION,
+        "rustkmer_version": env!("CARGO_PKG_VERSION"),
+        "fit_failed": true,
+        "candidates": [],
+        "diagnostics": [{ "kind": "FitFailed", "round": null, "topology": null, "peak": null, "message": failure_reason }],
+    });
+    files.insert(
+        "candidates.json".to_owned(),
+        serde_json::to_string_pretty(&cand).unwrap_or_else(|_| "{}\n".to_owned()) + "\n",
+    );
+    files.insert(
+        "progress.txt".to_owned(),
+        format!("status=fit_failed round_index=0 message={}\ndone status=fit_failed selected_round_index=NA round_index=NA\n", failure_reason.replace(['\n', '\r'], " ")),
+    );
+    let diag = json!({
+        "analysis": "profile",
+        "status": "fit_failed",
+        "grade": "low",
+        "reason": failure_reason,
+        "histogram_input": hist_summary,
+    });
+    files.insert(
+        "diagnostics.json".to_owned(),
+        serde_json::to_string_pretty(&diag).unwrap_or_else(|_| "{}\n".to_owned()) + "\n",
+    );
+    files
+}
+
+fn report_warnings(result: &AnalysisResult) -> Vec<String> {
+    let mut w = result.selected.analysis.warnings.clone();
+    for reason in &result.reliability.reasons {
+        if !w.contains(reason) {
+            w.push(reason.clone());
+        }
+    }
+    w
 }
 
 fn model_rows(histogram: &Histogram, result: &AnalysisResult) -> Result<Vec<ModelRow>> {
@@ -126,14 +226,20 @@ fn summary(
     let selected = &result.selected;
     let estimates = &selected.analysis.estimates;
     let mut text = format!(
-        "rustkmer profile version {}\ninput file = {}\noutput directory = {}\np = {}\nk = {}\ntopology = {}\nselected round = {}\nselected peak = {}\nselected start row = {}\n\n",
+        "rustkmer profile version {}\ninput file = {}\noutput directory = {}\np = {}\nk = {}\ntopology = {}\nreliability grade = {}\nlambda meaning = haploid effective k-mer coverage (lambda0 initial value = {})\nselected round_index={} round_number={} (round_index 0-based, round_number 1-based)\nselected round = {}\nselected peak = {}\nselected start row = {}\n\n",
         env!("CARGO_PKG_VERSION"),
         input.display(),
         output.display(),
         options.ploidy,
         options.kmer_length,
         selected.topology,
+        result.reliability.grade.as_str(),
+        options
+            .initial_lambda
+            .map_or_else(|| "auto".to_string(), |v| format!("{v}")),
+        selected.round,
         selected.round + 1,
+        selected.round,
         selected.peak_index,
         selected.start_row
     );
@@ -169,7 +275,12 @@ fn summary(
     summary_estimate(&mut text, "Homozygosity", &estimates.total_homozygosity, 8);
     summary_estimate(&mut text, "Repetitiveness", &estimates.repetitiveness, 8);
     summary_estimate(&mut text, "Read Duplication / Bias", &estimates.bias, 8);
-    summary_estimate(&mut text, "Mean k-mer Coverage (x)", &estimates.lambda, 8);
+    summary_estimate(
+        &mut text,
+        "Haploid effective k-mer coverage (lambda)",
+        &estimates.lambda,
+        8,
+    );
     text.push_str(&format!(
         "{:<34} {:>18.8} {:>18} {:>18}\n",
         "Read Error Rate", estimates.read_error_rate, "NA", "NA"
@@ -181,15 +292,20 @@ fn summary(
         selected.analysis.error_cutoff.first_zero,
         selected.fit.rss
     ));
-    if selected.analysis.warnings.is_empty() {
+    // Notes section precedes Warnings; Warnings is the LAST section of summary.txt so
+    // `Warnings: none` is never followed by `- ` bullet lines.
+    text.push_str("\nNotes:\n");
+    text.push_str("- Haploid effective k-mer coverage (lambda) is the monoploid effective depth, not the homozygous peak mean depth.\n");
+    text.push_str("- Estimates assume canonical k-mers, sufficient per-haplotype coverage, and low-error reads; repeats and homolog divergence can bias the fit.\n");
+    let warnings = report_warnings(result);
+    if warnings.is_empty() {
         text.push_str("\nWarnings: none\n");
     } else {
         text.push_str("\nWarnings:\n");
-        for warning in &selected.analysis.warnings {
+        for warning in &warnings {
             text.push_str(&format!("- {warning}\n"));
         }
     }
-    text.push_str("- Estimates assume canonical k-mers, sufficient per-haplotype coverage, and low-error reads; repeats and homolog divergence can bias the fit.\n");
     text
 }
 
@@ -242,6 +358,7 @@ fn report_json(
     histogram: &Histogram,
     options: &AnalysisOptions,
     result: &AnalysisResult,
+    hist_summary: &HistogramInputSummary,
 ) -> Value {
     let selected = &result.selected;
     let estimates = &selected.analysis.estimates;
@@ -269,6 +386,13 @@ fn report_json(
         },
         "output_directory": output.display().to_string(),
         "options": options_json(options),
+        "histogram_input": hist_summary,
+        "histogram_truncation_suspected": hist_summary.histogram_truncation_suspected,
+        "grade": result.reliability.grade.as_str(),
+        "reliability": serde_json::to_value(&result.reliability).unwrap_or(Value::Null),
+        "recommended_smudgeplot_lambda": finite(estimates.lambda.estimate),
+        "recommended_smudgeplot_lambda_meaning": "haploid monoploid coverage scale suitable as smudgeplot lambda reference",
+        "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
         "selected": selected_json(selected, true),
         "parameters": named_parameters,
         "estimates": {
@@ -301,7 +425,7 @@ fn report_json(
         "selection_rule": "minimum post-error-cutoff transformed RSS; within 20% relative RSS, heterozygosity differences greater than 0.01 prefer the higher value; stable generation-order ties",
         "candidate_count": result.candidates.len(),
         "diagnostic_count": result.diagnostics.len(),
-        "warnings": selected.analysis.warnings,
+        "warnings": report_warnings(result),
     })
 }
 
@@ -328,10 +452,14 @@ fn selected_json(candidate: &CandidateAnalysis, selected: bool) -> Value {
     let score = candidate.analysis.scores.all;
     json!({
         "round": candidate.round,
+        "round_index": candidate.round,
+        "round_number": candidate.round + 1,
         "start_row": candidate.start_row,
         "topology": candidate.topology,
         "peak": candidate.peak_index,
+        "start_lambda": finite(candidate.start_lambda),
         "converged": candidate.fit.converged,
+        "optimizer_converged": candidate.fit.converged,
         "fitting_rss": finite(candidate.fit.rss),
         "post_error_rss": score.map_or(Value::Null, |value| finite(value.rss)),
         "score": score.map_or(Value::Null, |value| finite(value.l1_fit)),
@@ -341,13 +469,11 @@ fn selected_json(candidate: &CandidateAnalysis, selected: bool) -> Value {
         "starts_attempted": candidate.fit.starts_attempted,
         "selected": selected,
         "reason": if selected {
-            "selected by deterministic candidate comparison"
-        } else if !candidate.fit.converged {
-            "not selected: optimizer did not converge"
+            "selected by deterministic basin and cross-round consistency rule"
         } else if score.is_none() {
             "not selected: post-error-cutoff score unavailable"
         } else {
-            "not selected: another candidate ranked higher"
+            "not selected: ranked lower by basin selection rule"
         },
         "warnings": candidate.analysis.warnings,
     })
@@ -394,11 +520,15 @@ fn progress(result: &AnalysisResult) -> String {
             .all
             .map_or_else(|| "NA".to_owned(), |score| format!("{:.10}", score.rss));
         output.push_str(&format!(
-            "round={} start_row={} topology={} peak={} converged={} fitting_rss={:.10} post_error_rss={} lambda={:.10} heterozygosity={:.10}\n",
+            "round_index={} round_number={} round={} start_row={} topology={} peak={} start_lambda={:.10} converged={} optimizer_converged={} fitting_rss={:.10} post_error_rss={} lambda={:.10} heterozygosity={:.10}\n",
+            candidate.round,
+            candidate.round + 1,
             candidate.round,
             candidate.start_row,
             candidate.topology,
             candidate.peak_index,
+            candidate.start_lambda,
+            candidate.fit.converged,
             candidate.fit.converged,
             candidate.fit.rss,
             score,
@@ -417,8 +547,8 @@ fn progress(result: &AnalysisResult) -> String {
         ));
     }
     output.push_str(&format!(
-        "done selected_round={} selected_topology={} selected_peak={}\n",
-        result.selected.round, result.selected.topology, result.selected.peak_index
+        "done round_index={} selected_round_index={} selected_round={} selected_topology={} selected_peak={}\n",
+        result.selected.round, result.selected.round, result.selected.round, result.selected.topology, result.selected.peak_index
     ));
     output
 }
