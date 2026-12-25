@@ -62,8 +62,9 @@ pub struct MergeArgs {
     #[arg(
         short = 'i',
         long,
-        num_args = 2..,
-        help = "Input database files to merge (at least 2 required)"
+        num_args = 1..,
+        action = clap::ArgAction::Append,
+        help = "Input database files to merge (at least 2 required; supports -i a -i b or -i a b)"
     )]
     pub input: Vec<PathBuf>,
 
@@ -114,16 +115,18 @@ pub struct MergeArgs {
     /// Batch size for prefix cache merge (number of k-mers per buffer flush)
     #[arg(
         long,
-        default_value = "50000",
-        help = "Batch size for prefix cache merge (k-mers per buffer flush). Lower values use less memory but are slower. (default: 50000)"
+        default_value = "100000",
+        help = "Batch size for prefix cache merge (k-mers per buffer flush). Higher values use more memory but are faster. (default: 100000)"
     )]
     pub batch_size: usize,
 
     /// Number of threads for parallel processing (0 = all cores)
     #[arg(
-        long,
+        short = 't',
+        long = "threads",
+        visible_alias = "num-threads",
         default_value = "0",
-        help = "Number of threads for parallel processing (0 = use all cores). Can also be set via RAYON_NUM_THREADS environment variable."
+        help = "Number of threads for parallel processing (0 = use all cores; --num-threads is a deprecated alias for --threads). Can also be set via RAYON_NUM_THREADS environment variable."
     )]
     pub num_threads: usize,
 

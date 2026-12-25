@@ -21,8 +21,8 @@ pub use aggregate::{
 };
 pub use error::{SmudgeplotError, SmudgeplotResult};
 pub use inference::{
-    analyze_smudges, fishnet_centrality, infer_lambda, CentralityPoint, LambdaGridConfig,
-    LambdaInference, LambdaStage, SmudgeplotAnalysis,
+    analyze_smudges, analyze_smudges_with_refine, fishnet_centrality, infer_lambda, refine_lambda,
+    CentralityPoint, LambdaGridConfig, LambdaInference, LambdaStage, SmudgeplotAnalysis,
 };
 pub use pairs::{hetmer_histogram_from_entries, hetmer_histogram_from_rkdb, PairSearchConfig};
 pub use smu::{SmuRow, SmuTable};

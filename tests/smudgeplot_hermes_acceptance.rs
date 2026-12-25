@@ -1,6 +1,7 @@
 use rustkmer::smudgeplot::{
-    analyze_smudges, hetmer_histogram_from_entries, local_aggregation, LambdaGridConfig,
-    LocalAggregationConfig, PairSearchConfig, SmuRow, SmuTable,
+    analyze_smudges, build_fishnet, fishnet_centrality, hetmer_histogram_from_entries,
+    local_aggregation, LambdaGridConfig, LocalAggregationConfig, PairSearchConfig, SmuRow,
+    SmuTable,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +34,7 @@ fn real_smudgeplot_fixture_recovers_lambda_and_triploid_structure() {
             .collect::<Vec<_>>()
     );
     assert!(
-        (analysis.lambda - 186.01).abs() < 1e-9,
+        (analysis.lambda - 186.29).abs() < 1e-9,
         "lambda={}",
         analysis.lambda
     );
@@ -43,11 +44,21 @@ fn real_smudgeplot_fixture_recovers_lambda_and_triploid_structure() {
         inference
             .stages
             .iter()
-            .zip([(6.05, 400.05), (184.1, 187.9), (185.81, 186.19)])
+            .zip([(6.05, 400.05), (184.15, 187.95), (186.16, 186.54)])
     {
         assert!((stage.start - expected_start).abs() < 1e-9);
         assert!((stage.stop - expected_stop).abs() < 1e-9);
     }
+    // P18 global-minimum invariant: returned lambda achieves min evaluated centrality.
+    let min_eval = inference
+        .evaluated_points()
+        .map(|p| p.centrality)
+        .fold(f64::INFINITY, f64::min);
+    let ret_c = fishnet_centrality(&build_fishnet(&aggregation, analysis.lambda).unwrap()).unwrap();
+    assert!(
+        (ret_c - min_eval).abs() < 1e-12,
+        "ret_c={ret_c} min_eval={min_eval}"
+    );
     assert_eq!(analysis.descriptive_summary.dominant_copy_number, Some(3));
     let aab = analysis
         .descriptive_summary

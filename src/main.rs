@@ -184,35 +184,8 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
             };
             rustkmer::cli::commands::fuzzy::execute_fuzzy_query_batch(&args)?;
         }
-        rustkmer::cli::args::Commands::Merge {
-            input,
-            output,
-            temp_dir,
-            verbose,
-            quiet,
-            keep_intermediate,
-            check_compatibility,
-            max_memory,
-            use_prefix_cache,
-            batch_size,
-            num_threads,
-            merge_mode,
-        } => {
-            let args = rustkmer::cli::commands::merge::MergeArgs {
-                input,
-                output,
-                temp_dir,
-                verbose,
-                quiet,
-                keep_intermediate,
-                check_compatibility,
-                max_memory,
-                use_prefix_cache,
-                batch_size,
-                num_threads,
-                merge_mode,
-            };
-            rustkmer::cli::commands::merge::execute_merge(&args)?;
+        rustkmer::cli::args::Commands::Merge(m_args) => {
+            rustkmer::cli::commands::merge::execute_merge(&m_args)?;
         }
         rustkmer::cli::args::Commands::PrefixQuery { .. } => {
             rustkmer::cli::commands::prefix::execute_prefix_query(&args)?;

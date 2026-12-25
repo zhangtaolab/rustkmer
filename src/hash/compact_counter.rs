@@ -110,7 +110,7 @@ macro_rules! bump_entry {
 /// absorbs the float's sub-ulp error, and `10n/7` is never itself a power of two).
 /// A mapped capacity above the compact max (2^32) is left for `CompactTable::new`
 /// to reject, so `new()` falls back to the sharded table rather than over-filling.
-fn compact_target_capacity(initial_capacity: usize) -> usize {
+pub fn compact_target_capacity(initial_capacity: usize) -> usize {
     let n = initial_capacity as u128;
     let scaled = (n * 10).div_ceil(7).max(1024u128);
     let pow2 = scaled.next_power_of_two();
@@ -118,6 +118,100 @@ fn compact_target_capacity(initial_capacity: usize) -> usize {
         usize::MAX
     } else {
         pow2 as usize
+    }
+}
+
+/// Exact description of a compact routing decision that does NOT land on the
+/// native lock-free `CompactTable` core (falls back to a sharded `DashMap`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactFallback {
+    pub k: usize,
+    pub requested_engine: &'static str,
+    pub actual_engine: &'static str,
+    pub mapped_capacity: usize,
+    pub lsize: u32,
+    pub min_lsize: u32,
+    /// Minimum `--size` (`initial_capacity`) for `k <= 32` to stay on compact;
+    /// `0` when `k > 32` has no compact-core capacity (wide width is DashMap-only).
+    pub min_initial_size: u64,
+    pub reason: String,
+}
+
+/// Compute the smallest integer `--size` whose mapped power-of-two capacity passes
+/// `CompactTable::validate_capacity(k, mapped)`. Exact integer binary search over
+/// the same pure function `with_max_count` uses (zero allocations).
+pub fn minimal_size_for_compact_floor(k: usize) -> Option<u64> {
+    if k == 0 || k > MAX_KMER_SIZE_IN_U64 {
+        return None;
+    }
+    let valid = |n: u64| -> bool {
+        let target = compact_target_capacity(n as usize);
+        CompactTable::validate_capacity(k, target).is_ok()
+    };
+    let mut hi: u64 = 1024;
+    while !valid(hi) {
+        hi = hi.checked_mul(2)?;
+        if hi > (1u64 << 40) {
+            return None;
+        }
+    }
+    let mut lo: u64 = 1;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if valid(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Some(lo)
+}
+
+/// Pure diagnostic mirror of `CompactKmerCounter::with_max_count` routing (for
+/// `max_count == u32::MAX`, which is the width/lsize routing predicate). Returns
+/// `None` iff the counter uses the native compact table core.
+pub fn compact_fallback_info(k: usize, initial_capacity: usize) -> Option<CompactFallback> {
+    if k > MAX_KMER_SIZE_IN_U64 {
+        let target = compact_target_capacity(initial_capacity);
+        let lsize = if target.is_power_of_two() && target > 0 {
+            target.trailing_zeros()
+        } else {
+            0
+        };
+        return Some(CompactFallback {
+            k,
+            requested_engine: "compact lock-free table",
+            actual_engine: "wide sharded DashMap<u128, u32>",
+            mapped_capacity: target,
+            lsize,
+            min_lsize: (2 * k as u32).saturating_sub(32),
+            min_initial_size: 0,
+            reason: format!(
+                "k={k} exceeds compact core maximum k=32 (wide k uses sharded DashMap; compact floor lsize <= 32)"
+            ),
+        });
+    }
+    let target = compact_target_capacity(initial_capacity);
+    match CompactTable::validate_capacity(k, target) {
+        Ok(_) => None,
+        Err(err) => {
+            let lsize = if target.is_power_of_two() && target > 0 {
+                target.trailing_zeros()
+            } else {
+                0
+            };
+            let min_lsize = (2 * k as u32).saturating_sub(32);
+            Some(CompactFallback {
+                k,
+                requested_engine: "compact lock-free table",
+                actual_engine: "dense sharded DashMap<u64, u32>",
+                mapped_capacity: target,
+                lsize,
+                min_lsize,
+                min_initial_size: minimal_size_for_compact_floor(k).unwrap_or(0),
+                reason: err.to_string(),
+            })
+        }
     }
 }
 

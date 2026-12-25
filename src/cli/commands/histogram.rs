@@ -1,14 +1,18 @@
-//! Native RKDB to two-column k-mer histogram conversion.
+//! Two-column k-mer histogram command: from an existing RKDB (`--database`)
+//! or streamed directly from FASTA/FASTQ inputs (`-i`, `.gz`/`.bz2`/`.xz` supported).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context};
 
 use crate::cli::args::HistogramArgs;
 use crate::database::format::{DatabaseHeader, KmerEntry};
+use crate::error::ProcessingError;
+use crate::io::sequence_stream::{SequenceRecord, SequenceStream};
+use crate::kmer::canonical::canonical_kmer_u128;
 
 struct HistogramSummary {
     kmer_size: u8,
@@ -19,7 +23,21 @@ struct HistogramSummary {
 
 /// Execute the histogram command.
 pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
-    let (frequencies, summary) = read_database(&args.database)?;
+    let (frequencies, summary) = if let Some(db_path) = &args.database {
+        read_database(db_path)?
+    } else if !args.input.is_empty() {
+        let k = args.kmer_length.ok_or_else(|| {
+            anyhow!(ProcessingError::usage(
+                "-k/--kmer-length is required with -i direct sequence input"
+            ))
+        })?;
+        read_sequences(&args.input, k, args.canonical)?
+    } else {
+        return Err(anyhow!(ProcessingError::usage(
+            "either --database or -i/--input is required"
+        )));
+    };
+
     write_histogram(&args.output, &frequencies, summary.max_coverage)?;
 
     eprintln!(
@@ -90,13 +108,129 @@ fn read_database(path: &Path) -> anyhow::Result<(BTreeMap<u32, u64>, HistogramSu
     ))
 }
 
+#[inline]
+fn base_code(byte: u8) -> Option<u128> {
+    match byte {
+        b'A' | b'a' => Some(0),
+        b'C' | b'c' => Some(1),
+        b'G' | b'g' => Some(2),
+        b'T' | b't' => Some(3),
+        _ => None,
+    }
+}
+
+/// Streaming single-pass k-mer window counter over sequence records (skip-N
+/// semantics identical to `count`: windows containing non-ACGT bases skipped).
+fn count_sequence_windows(
+    seq: &[u8],
+    k: usize,
+    canonical: bool,
+    mask: u128,
+    counts: &mut HashMap<u128, u32>,
+) -> anyhow::Result<()> {
+    let mut val: u128 = 0;
+    let mut run_len: usize = 0;
+    for &byte in seq {
+        if let Some(code) = base_code(byte) {
+            val = ((val << 2) | code) & mask;
+            run_len += 1;
+            if run_len >= k {
+                let key = if canonical {
+                    canonical_kmer_u128(val, k).map_err(|e| anyhow!(e.to_string()))?
+                } else {
+                    val
+                };
+                match counts.get_mut(&key) {
+                    Some(existing) => {
+                        *existing = existing.checked_add(1).ok_or_else(|| {
+                            anyhow!(ProcessingError::overflow("k-mer count exceeded u32::MAX"))
+                        })?;
+                    }
+                    None => {
+                        counts.insert(key, 1);
+                    }
+                }
+            }
+        } else {
+            val = 0;
+            run_len = 0;
+        }
+    }
+    Ok(())
+}
+
+fn read_sequences(
+    inputs: &[PathBuf],
+    k: usize,
+    canonical: bool,
+) -> anyhow::Result<(BTreeMap<u32, u64>, HistogramSummary)> {
+    if !crate::cli::common_args::is_valid_k(k) {
+        return Err(anyhow!(crate::cli::common_args::k_range_error_message(k)));
+    }
+    let mask: u128 = if 2 * k >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << (2 * k)) - 1
+    };
+    let mut counts: HashMap<u128, u32> = HashMap::new();
+    for path in inputs {
+        let mut stream = SequenceStream::open(path)
+            .map_err(|e| anyhow!(e.to_string()))
+            .with_context(|| format!("Failed to open sequence input {}", path.display()))?;
+        let mut rec = SequenceRecord::new_fasta(String::new(), None, Vec::new());
+        while stream
+            .next_into(&mut rec)
+            .map_err(|e| anyhow!(e.to_string()))
+            .with_context(|| format!("Failed to read sequence record in {}", path.display()))?
+        {
+            rec.check()
+                .map_err(|e| anyhow!("Invalid sequence record in {}: {}", path.display(), e))?;
+            count_sequence_windows(rec.seq(), k, canonical, mask, &mut counts)?;
+        }
+    }
+
+    let mut frequencies = BTreeMap::<u32, u64>::new();
+    for &count in counts.values() {
+        if count == 0 {
+            continue;
+        }
+        let frequency = frequencies.entry(count).or_insert(0);
+        *frequency = frequency
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("Frequency overflow at coverage {count}"))?;
+    }
+    let mut weighted_kmer_total = 0_u128;
+    for (&coverage, &frequency) in &frequencies {
+        weighted_kmer_total = weighted_kmer_total
+            .checked_add(u128::from(coverage) * u128::from(frequency))
+            .ok_or_else(|| anyhow!("Weighted k-mer total overflow"))?;
+    }
+    let max_coverage = frequencies.keys().next_back().copied().unwrap_or(0);
+    let distinct_entries = frequencies.values().sum();
+
+    Ok((
+        frequencies,
+        HistogramSummary {
+            kmer_size: k as u8,
+            distinct_entries,
+            weighted_kmer_total,
+            max_coverage,
+        },
+    ))
+}
+
 fn write_histogram(
     output: &Path,
     frequencies: &BTreeMap<u32, u64>,
     max_coverage: u32,
 ) -> anyhow::Result<()> {
     match fs::symlink_metadata(output) {
-        Ok(_) => bail!("Output path already exists: {}", output.display()),
+        Ok(_) => {
+            return Err(anyhow!(ProcessingError::output_exists(format!(
+                "Output path already exists: {}",
+                output.display()
+            ))));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(error)
@@ -133,12 +267,16 @@ fn write_histogram(
     temporary
         .as_file()
         .sync_all()
-        .context("Failed to synchronize the temporary histogram")?;
-
-    // This uses an atomic no-replace rename where supported, so a path created
-    // after the check above still cannot be overwritten.
-    temporary
-        .persist_noclobber(output)
-        .map_err(|error| anyhow!("Failed to publish {}: {}", output.display(), error.error))?;
+        .context("Failed to sync the temporary histogram")?;
+    temporary.persist_noclobber(output).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow!(ProcessingError::output_exists(format!(
+                "Output path already exists: {}",
+                output.display()
+            )))
+        } else {
+            anyhow!(e.error).context("Failed to persist histogram output")
+        }
+    })?;
     Ok(())
 }

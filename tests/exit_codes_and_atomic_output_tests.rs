@@ -59,38 +59,61 @@ fn profile_existing_output_dir_returns_exit_3_with_error_code() {
 }
 
 #[test]
-fn smudgeplot_existing_output_dir_returns_exit_3_with_error_code() {
+fn smudgeplot_output_dir_empty_reusable_nonempty_exit3_and_overwrite() {
     let dir = tempfile::tempdir().unwrap();
     let existing = dir.path().join("already_here");
     fs::create_dir(&existing).unwrap();
 
     let smu = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/smudgeplot/fmlo.smu");
-    let out = Command::new(bin())
-        .args([
-            "smudgeplot",
-            "--smu",
-            smu.to_str().unwrap(),
-            "--output-dir",
-            existing.to_str().unwrap(),
-            "--min-coverage",
-            "6",
-            "--max-coverage",
-            "400",
-            "--noise-filter",
-            "1000",
-        ])
-        .output()
-        .unwrap();
+    let run_sm = |overwrite: bool| {
+        let mut args = vec![
+            "smudgeplot".to_string(),
+            "--smu".to_string(),
+            smu.to_str().unwrap().to_string(),
+            "--output-dir".to_string(),
+            existing.to_str().unwrap().to_string(),
+            "--min-coverage".to_string(),
+            "6".to_string(),
+            "--max-coverage".to_string(),
+            "400".to_string(),
+            "--noise-filter".to_string(),
+            "1000".to_string(),
+        ];
+        if overwrite {
+            args.push("--overwrite".to_string());
+        }
+        Command::new(bin()).args(&args).output().unwrap()
+    };
+
+    // §3.3-A: existing EMPTY directory is reusable -> exit 0 and publishes report.
+    let first = run_sm(false);
+    assert!(
+        first.status.success(),
+        "empty dir must be reusable: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(existing.join("report.json").is_file());
+
+    // Once non-empty, running again without --overwrite returns exit 3 + OUTPUT_EXISTS.
+    let second = run_sm(false);
     assert_eq!(
-        out.status.code(),
+        second.status.code(),
         Some(3),
         "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
+        String::from_utf8_lossy(&second.stderr)
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = String::from_utf8_lossy(&second.stderr);
     assert!(
         stderr.contains("error_code: OUTPUT_EXISTS"),
         "stderr: {stderr}"
+    );
+
+    // Explicit --overwrite allows atomic replacement -> exit 0.
+    let third = run_sm(true);
+    assert!(
+        third.status.success(),
+        "--overwrite failed: {}",
+        String::from_utf8_lossy(&third.stderr)
     );
 }
 

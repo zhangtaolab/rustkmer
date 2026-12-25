@@ -1,11 +1,15 @@
-use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
+use std::path::Path;
 
-use crate::cli::args::SmudgeplotArgs;
+use anyhow::{anyhow, bail, Context, Result};
+
+use crate::cli::args::{SmuInputFormat, SmudgeplotArgs};
 use crate::database::format::RKDatabase;
+use crate::error::ProcessingError;
 use crate::report::{self, smudgeplot as smudgeplot_report};
 use crate::smudgeplot::{
-    analyze_smudges, hetmer_histogram_from_rkdb, local_aggregation, LambdaGridConfig,
-    LocalAggregationConfig, PairSearchConfig, SmuTable,
+    analyze_smudges_with_refine, hetmer_histogram_from_rkdb, local_aggregation, LambdaGridConfig,
+    LocalAggregationConfig, PairSearchConfig, SmuRow, SmuTable,
 };
 
 pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
@@ -44,13 +48,18 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
         (table, metadata)
     } else {
         let smu_path = args.smu.as_ref().expect("validated SMU input");
-        let input = std::fs::read_to_string(smu_path)
+        let content = std::fs::read_to_string(smu_path)
             .with_context(|| format!("cannot read SMU {}", smu_path.display()))?;
-        let table = SmuTable::parse_str(&input)
-            .with_context(|| format!("invalid three-column SMU {}", smu_path.display()))?;
+        let table = parse_smu_table(&content, args.input_format).with_context(|| {
+            format!(
+                "invalid SMU {} (input-format {:?}; three-column order is covB covA freq)",
+                smu_path.display(),
+                args.input_format
+            )
+        })?;
         let metadata = smudgeplot_report::RunMetadata {
             input_kind: "smu",
-            raw_input_rows: input.lines().count(),
+            raw_input_rows: content.lines().count(),
             database_kmer_size: None,
             database_entries: None,
             pair_search: None,
@@ -58,19 +67,67 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
         };
         (table, metadata)
     };
+
     if table.is_empty() {
+        if args.lambda.is_none() {
+            return fail_auto_no_lambda(
+                &args,
+                input,
+                &input_sha256,
+                &table,
+                "no valid coverage pairs remain after SMU/pair extraction",
+            );
+        }
         bail!("no valid coverage pairs remain; no output was created");
     }
     let aggregation = local_aggregation(&table, &local_config)?;
     if aggregation.stats.total == 0 {
+        if args.lambda.is_none() {
+            return fail_auto_no_lambda(
+                &args,
+                input,
+                &input_sha256,
+                &table,
+                "coverage-pair frequency total is zero after local aggregation",
+            );
+        }
         bail!("coverage-pair frequency total is zero; no output was created");
     }
     let grid = LambdaGridConfig {
         min_cov: args.min_coverage,
         max_cov: args.max_coverage,
     };
-    let analysis = analyze_smudges(&aggregation, &grid, args.lambda)
-        .context("smudgeplot analysis failed; no output was created")?;
+    let analysis =
+        match analyze_smudges_with_refine(&aggregation, &grid, args.lambda, args.refine_lambda) {
+            Ok(analysis) if analysis.lambda.is_finite() && analysis.lambda > 0.0 => analysis,
+            Ok(_) => {
+                if args.lambda.is_none() {
+                    return fail_auto_no_lambda(
+                        &args,
+                        input,
+                        &input_sha256,
+                        &table,
+                        "automatic lambda search produced a non-finite or non-positive lambda",
+                    );
+                }
+                bail!("smudgeplot analysis failed: non-finite fixed lambda result");
+            }
+            Err(error) => {
+                if args.lambda.is_none() {
+                    return fail_auto_no_lambda(
+                        &args,
+                        input,
+                        &input_sha256,
+                        &table,
+                        &format!("automatic lambda search failed: {error}"),
+                    );
+                }
+                return Err(
+                    anyhow!(error).context("smudgeplot analysis failed; no output was created")
+                );
+            }
+        };
+
     let files = smudgeplot_report::build_files(
         input,
         &args.output_dir,
@@ -82,7 +139,7 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
         &metadata,
     )
     .context("could not render smudgeplot report; no output was created")?;
-    report::write_output_directory(&args.output_dir, &files)?;
+    report::write_output_directory_with_policy(&args.output_dir, &files, args.overwrite)?;
     eprintln!(
         "Smudgeplot analysis complete: {} (lambda {:.4}, {} SMU cells)",
         args.output_dir.display(),
@@ -90,6 +147,204 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
         table.len()
     );
     Ok(())
+}
+
+fn fail_auto_no_lambda(
+    args: &SmudgeplotArgs,
+    input: &Path,
+    input_sha256: &str,
+    table: &SmuTable,
+    reason: &str,
+) -> Result<()> {
+    write_no_lambda_diagnostics(args, input, input_sha256, table, reason)?;
+    Err(anyhow!(ProcessingError::low_confidence(format!(
+        "no usable lambda in automatic smudgeplot search: {} (complete diagnostic report written atomically to {})",
+        reason,
+        args.output_dir.display()
+    ))))
+}
+
+fn write_no_lambda_diagnostics(
+    args: &SmudgeplotArgs,
+    input: &Path,
+    input_sha256: &str,
+    table: &SmuTable,
+    reason: &str,
+) -> Result<()> {
+    let mut files = BTreeMap::new();
+    let mut pairs = Vec::new();
+    table
+        .write_to(&mut pairs)
+        .map_err(|e| anyhow!("cannot encode diagnostic pairs.smu: {e}"))?;
+    files.insert("pairs.smu".to_string(), String::from_utf8(pairs)?);
+    files.insert(
+        "summary.txt".to_string(),
+        format!(
+            "Smudgeplot automatic lambda search diagnostic\nstatus: no_usable_lambda\nexit_code: 6\ninput: {}\ninput_sha256: {}\nmin_coverage: {}\nmax_coverage: {}\nsmu_cells: {}\nreason: {}\n",
+            input.display(),
+            input_sha256,
+            args.min_coverage,
+            args.max_coverage,
+            table.len(),
+            reason
+        ),
+    );
+    let diag = serde_json::json!({
+        "schema_version": report::SCHEMA_VERSION,
+        "analysis": "smudgeplot",
+        "status": "no_usable_lambda",
+        "exit_code": 6,
+        "error_code": "LOW_CONFIDENCE",
+        "lambda": serde_json::Value::Null,
+        "min_coverage": args.min_coverage,
+        "max_coverage": args.max_coverage,
+        "smu_cells": table.len(),
+        "input_sha256": input_sha256,
+        "reason": reason,
+    });
+    files.insert(
+        "diagnostics.json".to_string(),
+        format!("{}\n", serde_json::to_string_pretty(&diag)?),
+    );
+    report::write_output_directory_with_policy(&args.output_dir, &files, args.overwrite)
+}
+
+fn is_header_line(line: &str) -> bool {
+    let Some(first) = line.split_whitespace().next() else {
+        return false;
+    };
+    if first.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let lower: Vec<String> = line
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    lower.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "covb" | "cova" | "freq" | "frequency" | "minor" | "major"
+        ) || t.starts_with("cov")
+    })
+}
+
+fn parse_u32_field(field: &str, line_number: usize, name: &str) -> Result<u32> {
+    if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("line {line_number}: {name} must be an unsigned decimal integer, got '{field}'");
+    }
+    field
+        .parse::<u32>()
+        .map_err(|_| anyhow!("line {line_number}: {name} exceeds u32 range"))
+}
+
+fn parse_u64_field(field: &str, line_number: usize, name: &str) -> Result<u64> {
+    if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("line {line_number}: {name} must be an unsigned decimal integer, got '{field}'");
+    }
+    field
+        .parse::<u64>()
+        .map_err(|_| anyhow!("line {line_number}: {name} exceeds u64 range"))
+}
+
+fn parse_official_lines(raw_lines: &[(usize, String)]) -> Result<SmuTable> {
+    let mut data_start = 0usize;
+    // Column index mapping `(covB, covA, freq)` for three-column official rows.
+    let mut col_idx: Option<(usize, usize, usize)> = None;
+
+    if let Some((_, first)) = raw_lines.first() {
+        if is_header_line(first) {
+            let headers: Vec<String> = first
+                .split_whitespace()
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            data_start = 1;
+            if headers.len() == 3 {
+                let find_col =
+                    |names: &[&str]| headers.iter().position(|h| names.contains(&h.as_str()));
+                if let (Some(ib), Some(ia), Some(ifreq)) = (
+                    find_col(&["covb", "minor", "b"]),
+                    find_col(&["cova", "major", "a"]),
+                    find_col(&["freq", "frequency"]),
+                ) {
+                    col_idx = Some((ib, ia, ifreq));
+                } else {
+                    bail!(
+                        "unrecognized official .smu header (expected covB covA freq column names)"
+                    );
+                }
+            } else {
+                bail!(
+                    "official .smu header must have three columns (covB covA freq), got {}",
+                    headers.len()
+                );
+            }
+        }
+    }
+
+    let mut rows = Vec::with_capacity(raw_lines.len().saturating_sub(data_start));
+    for (line_number, line) in &raw_lines[data_start..] {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() == 3 {
+            let (ib, ia, ifreq) = col_idx.unwrap_or((0, 1, 2));
+            let x = parse_u32_field(fields[ib], *line_number, "covB")?;
+            let y = parse_u32_field(fields[ia], *line_number, "covA")?;
+            let freq = parse_u64_field(fields[ifreq], *line_number, "freq")?;
+            if freq == 0 {
+                continue;
+            }
+            let minor = x.min(y);
+            let major = x.max(y);
+            rows.push(SmuRow::new(minor, major, freq).map_err(|e| anyhow!(e.to_string()))?);
+        } else if fields.len() == 2 && col_idx.is_none() {
+            // Official two-column raw coverage pair file (`cov1 cov2`, one pair per row).
+            let x = parse_u32_field(fields[0], *line_number, "cov1")?;
+            let y = parse_u32_field(fields[1], *line_number, "cov2")?;
+            let minor = x.min(y);
+            let major = x.max(y);
+            rows.push(SmuRow::new(minor, major, 1).map_err(|e| anyhow!(e.to_string()))?);
+        } else {
+            bail!(
+                "line {line_number}: expected three columns (covB covA freq) or two columns (cov1 cov2), got {}",
+                fields.len()
+            );
+        }
+    }
+    SmuTable::from_rows(rows).map_err(|e| anyhow!(e.to_string()))
+}
+
+fn parse_smu_table(content: &str, format: SmuInputFormat) -> Result<SmuTable> {
+    match format {
+        SmuInputFormat::Smu3 => SmuTable::parse_str(content).map_err(|e| anyhow!(e.to_string())),
+        SmuInputFormat::Official => {
+            let lines: Vec<(usize, String)> = content
+                .lines()
+                .enumerate()
+                .map(|(i, l)| (i + 1, l.trim().to_string()))
+                .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+                .collect();
+            parse_official_lines(&lines)
+        }
+        SmuInputFormat::Auto => {
+            let has_header = content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(is_header_line)
+                .unwrap_or(false);
+            if has_header {
+                let lines: Vec<(usize, String)> = content
+                    .lines()
+                    .enumerate()
+                    .map(|(i, l)| (i + 1, l.trim().to_string()))
+                    .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+                    .collect();
+                parse_official_lines(&lines)
+            } else {
+                // Default headerless numeric input keeps strict three-column `smu3` contract.
+                SmuTable::parse_str(content).map_err(|e| anyhow!(e.to_string()))
+            }
+        }
+    }
 }
 
 fn validate(args: &SmudgeplotArgs) -> Result<()> {
@@ -101,16 +356,7 @@ fn validate(args: &SmudgeplotArgs) -> Result<()> {
     if !input.is_file() {
         bail!("input is not a readable file: {}", input.display());
     }
-    if args.output_dir.exists() {
-        return Err(crate::error::ProcessingError::output_exists(format!(
-            "output path already exists: {}",
-            args.output_dir.display()
-        ))
-        .into());
-    }
-    if args.output_dir.as_os_str().is_empty() {
-        bail!("--output-dir cannot be empty");
-    }
+    report::validate_output_directory(&args.output_dir, args.overwrite)?;
     if args.smu.is_some()
         && (args.lower_count.is_some() || args.canonical_pairs || args.legacy_exclude_minor_500)
     {

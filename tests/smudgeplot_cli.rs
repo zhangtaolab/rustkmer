@@ -186,7 +186,7 @@ fn real_smudgeplot_cli_outputs_match_current_sorted_workflow_and_are_determinist
         serde_json::from_str(&fs::read_to_string(first.join("report.json")).unwrap()).unwrap();
     assert_eq!(report["schema_version"], "1.0");
     assert_eq!(report["input"]["sha256"].as_str().unwrap().len(), 64);
-    assert!((report["lambda"].as_f64().unwrap() - 186.01).abs() < 1e-9);
+    assert!((report["lambda"].as_f64().unwrap() - 186.29).abs() < 1e-9);
     assert_eq!(report["lambda_source"], "automatic");
     assert_eq!(report["dominant_copy_number"], 3);
     assert_eq!(
@@ -198,13 +198,35 @@ fn real_smudgeplot_cli_outputs_match_current_sorted_workflow_and_are_determinist
     for (stage, (start, stop)) in
         stages
             .iter()
-            .zip([(6.05, 400.05), (184.1, 187.9), (185.81, 186.19)])
+            .zip([(6.05, 400.05), (184.15, 187.95), (186.16, 186.54)])
     {
         assert!((stage["start"].as_f64().unwrap() - start).abs() < 1e-9);
         assert!((stage["stop"].as_f64().unwrap() - stop).abs() < 1e-9);
     }
-    assert_eq!(stages[0]["best_lambda"].as_f64().unwrap().trunc(), 186.0);
-    assert_eq!(stages[1]["best_lambda"].as_f64().unwrap().trunc(), 186.0);
+    assert_eq!(stages[0]["best_lambda"].as_f64().unwrap(), 186.05);
+    assert_eq!(stages[1]["best_lambda"].as_f64().unwrap(), 186.35);
+    // Stage windows are centered on raw float stage best lambdas (never `.trunc()`).
+    assert!((stages[1]["start"].as_f64().unwrap() - (186.05 - 1.9)).abs() < 1e-12);
+    assert!((stages[2]["start"].as_f64().unwrap() - (186.35 - 0.19)).abs() < 1e-12);
+    // Returned lambda must be an evaluated global minimum of centrality.tsv.
+    let centrality_tsv = fs::read_to_string(first.join("centrality.tsv")).unwrap();
+    let parsed: Vec<(f64, f64)> = centrality_tsv
+        .lines()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            (p[1].parse().unwrap(), p[2].parse().unwrap())
+        })
+        .collect();
+    let min_c = parsed.iter().map(|(_, c)| *c).fold(f64::INFINITY, f64::min);
+    let returned_l = report["lambda"].as_f64().unwrap();
+    let ret_c = parsed
+        .iter()
+        .find(|(l, _)| (l - returned_l).abs() < 1e-9)
+        .map(|(_, c)| *c)
+        .expect("returned lambda present in centrality.tsv");
+    assert_eq!(ret_c, min_c);
     let aab = report["fishnet_summary"]["structures"]
         .as_array()
         .unwrap()

@@ -18,6 +18,11 @@ use crate::io::sequence_stream::SequenceStream;
 
 /// Execute the query command
 pub fn execute_query(args: &Args) -> ProcessingResult<()> {
+    if std::env::args().any(|arg| arg == "-L") {
+        eprintln!(
+            "warning: -L (short flag for --no-load) is deprecated during CLI contract transition; use --no-load instead"
+        );
+    }
     match &args.command {
         crate::cli::args::Commands::Query {
             database,
