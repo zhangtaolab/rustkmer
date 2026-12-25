@@ -2,13 +2,76 @@
 //!
 //! Provides command-line interface for k-mer counting functionality.
 
+use std::io::ErrorKind;
+
 use clap::Parser;
 use rustkmer::cli::args::Args;
+use rustkmer::error::{KmerError, ProcessingError};
 
-fn main() -> anyhow::Result<()> {
-    // Parse command line arguments
+fn main() {
+    // Parse command line arguments (clap itself exits 0 on --help/--version and
+    // 2 on CLI usage errors such as missing required flags).
     let args = Args::parse();
 
+    if let Err(err) = execute_command(args) {
+        let (code, error_code, is_broken_pipe) = classify_error(&err);
+        if is_broken_pipe {
+            // Downstream closed its end of the pipe (e.g. `dump | head`).
+            // Exit silently with 141 (128 + SIGPIPE), standard CLI behavior.
+            std::process::exit(141);
+        }
+        // Match anyhow Termination's `Error: {:?}` format so full `Caused by:`
+        // context chains remain visible on stderr exactly as before.
+        eprintln!("Error: {:?}", err);
+        if let Some(ec) = error_code {
+            eprintln!("error_code: {}", ec);
+        }
+        std::process::exit(code);
+    }
+}
+
+/// Map an error to `(exit_code, machine_error_code, is_broken_pipe)`.
+fn classify_error(err: &anyhow::Error) -> (i32, Option<&'static str>, bool) {
+    for cause in err.chain() {
+        if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
+            if io_err.kind() == ErrorKind::BrokenPipe {
+                return (141, None, true);
+            }
+        }
+        // Some legacy writers format io::Error into String (e.g. FileWriteError),
+        // losing the ErrorKind type; detect EPIPE from its canonical OS message.
+        let msg = cause.to_string().to_ascii_lowercase();
+        if msg.contains("broken pipe") || msg.contains("os error 32") {
+            return (141, None, true);
+        }
+    }
+
+    if let Some(pe) = err.downcast_ref::<ProcessingError>() {
+        if let Some(code) = pe.exit_code() {
+            return (code, Some(pe.error_code()), false);
+        }
+    }
+
+    // KmerError may appear directly as anyhow root or chained under ProcessingError.
+    for cause in err.chain() {
+        if let Some(ke) = cause.downcast_ref::<KmerError>() {
+            let (code, ec): (i32, &str) = match ke {
+                KmerError::FileNotFound(_) | KmerError::FileFormatError { .. } => {
+                    (4, "INPUT_INVALID")
+                }
+                KmerError::InvalidKmerSize(_)
+                | KmerError::InvalidArgument(_)
+                | KmerError::InvalidParameters(_) => (2, "USAGE_ERROR"),
+                _ => continue,
+            };
+            return (code, Some(ec), false);
+        }
+    }
+
+    (1, None, false)
+}
+
+fn execute_command(args: Args) -> anyhow::Result<()> {
     // Initialize logging
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -51,6 +114,7 @@ fn main() -> anyhow::Result<()> {
             interactive: _,
             load: _,
             no_load: _,
+            only_present: _,
         } => {
             rustkmer::cli::commands::query::execute_query(&args)?;
         }
@@ -154,4 +218,39 @@ fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_structured_processing_errors() {
+        let e1: anyhow::Error = ProcessingError::output_exists("exists").into();
+        assert_eq!(classify_error(&e1), (3, Some("OUTPUT_EXISTS"), false));
+        let e2: anyhow::Error = ProcessingError::overflow("integer overflow").into();
+        assert_eq!(classify_error(&e2), (5, Some("OVERFLOW"), false));
+        let e3: anyhow::Error = ProcessingError::invalid_input("bad db").into();
+        assert_eq!(classify_error(&e3), (4, Some("INPUT_INVALID"), false));
+    }
+
+    #[test]
+    fn classify_broken_pipe_as_141_silent() {
+        let io_err = std::io::Error::new(ErrorKind::BrokenPipe, "Broken pipe");
+        let wrapped = ProcessingError::with_context("Write failed", io_err);
+        let e: anyhow::Error = wrapped.into();
+        assert_eq!(classify_error(&e), (141, None, true));
+    }
+
+    #[test]
+    fn classify_unknown_defaults_to_1() {
+        let e = anyhow::anyhow!("generic failure");
+        assert_eq!(classify_error(&e), (1, None, false));
+    }
+
+    #[test]
+    fn catch_unwind_recovers_from_panic_payload() {
+        let r = std::panic::catch_unwind(|| -> i32 { panic!("test unwind") });
+        assert!(r.is_err(), "catch_unwind must catch unwinding panic");
+    }
 }

@@ -89,6 +89,39 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-root-
       - run: cargo test --locked
 
+  audit-gate:
+    name: audit contract ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install maturin
+        run: pip install 'maturin>=1.0,<2.0'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            pyo3/target
+          key: ${{ runner.os }}-cargo-audit-gate-${{ hashFiles('Cargo.lock', 'pyo3/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-audit-gate-
+      - name: Gate and zero-C checker unit tests
+        run: |
+          python3 -m unittest discover -s scripts/audit_gate/tests -v
+          python3 -m unittest discover -s scripts/ci/tests -v
+      - name: Zero-C/C++ dependency gate
+        run: python3 scripts/ci/check_zero_c.py
+      - name: Build PyO3 wheel
+        working-directory: pyo3
+        run: maturin build
+      - name: Run audit ratchet gate (no bypass)
+        run: python3 scripts/audit_gate/run_gate.py --phase ratchet --pyo3-wheel-dir pyo3/target/wheels --py-bin "$(command -v python3)" --report-json audit_gate_report.json
+
   pyo3-build:
     name: pyo3 clippy + wheel
     runs-on: ${{ matrix.os }}

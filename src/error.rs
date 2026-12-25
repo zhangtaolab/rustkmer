@@ -7,7 +7,7 @@ use std::fmt;
 /// Library-specific errors with thiserror for type safety
 #[derive(Debug, thiserror::Error)]
 pub enum KmerError {
-    #[error("Invalid k-mer size: {0}. Must be between 1 and 127")]
+    #[error("Invalid k-mer size: {0}. Must be between 1 and 64")]
     InvalidKmerSize(u32),
 
     #[error("Invalid character at position {pos}: '{char}' in sequence")]
@@ -67,6 +67,8 @@ pub type ProcessingResult<T> = Result<T, ProcessingError>;
 pub struct ProcessingError {
     message: String,
     source: Option<anyhow::Error>,
+    exit_code: Option<i32>,
+    error_code: &'static str,
 }
 
 impl ProcessingError {
@@ -74,6 +76,8 @@ impl ProcessingError {
         Self {
             message: message.into(),
             source: None,
+            exit_code: None,
+            error_code: "RUNTIME_ERROR",
         }
     }
 
@@ -81,7 +85,61 @@ impl ProcessingError {
         Self {
             message: message.into(),
             source: Some(error.into()),
+            exit_code: None,
+            error_code: "RUNTIME_ERROR",
         }
+    }
+
+    /// Attach a specific process exit code and machine-readable error code.
+    pub fn with_exit_code(mut self, exit_code: i32, error_code: &'static str) -> Self {
+        self.exit_code = Some(exit_code);
+        self.error_code = error_code;
+        self
+    }
+
+    /// Explicit process exit code override (None means default fallback 1).
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code
+    }
+
+    /// Machine-readable error code string (e.g. `OUTPUT_EXISTS`).
+    pub fn error_code(&self) -> &'static str {
+        self.error_code
+    }
+
+    /// Exit code 2: CLI usage error.
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self::new(message).with_exit_code(2, "USAGE_ERROR")
+    }
+
+    /// Exit code 3: output target already exists (anti-overwrite protection).
+    pub fn output_exists(message: impl Into<String>) -> Self {
+        Self::new(message).with_exit_code(3, "OUTPUT_EXISTS")
+    }
+
+    /// Exit code 4: invalid input / corrupt database / incompatible config.
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::new(message).with_exit_code(4, "INPUT_INVALID")
+    }
+
+    /// Exit code 5: numeric overflow (fail-closed). Message should mention overflow.
+    pub fn overflow(message: impl Into<String>) -> Self {
+        Self::new(message).with_exit_code(5, "OVERFLOW")
+    }
+
+    /// Exit code 6: model failed reliability / convergence criteria (no override flag).
+    pub fn low_confidence(message: impl Into<String>) -> Self {
+        Self::new(message).with_exit_code(6, "LOW_CONFIDENCE")
+    }
+
+    /// Exit code 7: partial failure with complete diagnostic output written.
+    pub fn partial_failure(message: impl Into<String>) -> Self {
+        Self::new(message).with_exit_code(7, "PARTIAL_FAILURE")
+    }
+
+    /// Exit code 8: low-confidence diagnostic report written (non-success conclusion).
+    pub fn diagnostic_report(message: impl Into<String>) -> Self {
+        Self::new(message).with_exit_code(8, "DIAGNOSTIC_REPORT")
     }
 }
 

@@ -152,9 +152,6 @@ fn invalid_databases_fail_without_publishing_output() {
     write_database(&valid, &SMALL_COUNTS);
     let valid_bytes = fs::read(&valid).unwrap();
 
-    let empty = temporary.path().join("empty.rkdb");
-    write_database(&empty, &[]);
-
     let malformed = temporary.path().join("malformed.rkdb");
     fs::write(&malformed, b"not an RKDB database").unwrap();
 
@@ -171,7 +168,7 @@ fn invalid_databases_fail_without_publishing_output() {
     trailing_bytes.push(0);
     fs::write(&trailing, trailing_bytes).unwrap();
 
-    for (index, database) in [empty, malformed, unsupported, truncated, trailing]
+    for (index, database) in [malformed, unsupported, truncated, trailing]
         .into_iter()
         .enumerate()
     {
@@ -185,4 +182,20 @@ fn invalid_databases_fail_without_publishing_output() {
         assert!(!stderr(&result).is_empty());
         assert!(!output.exists(), "published output for {index}");
     }
+}
+
+#[test]
+fn empty_database_produces_empty_histogram_with_exit_0() {
+    let temporary = tempfile::tempdir().unwrap();
+    let empty = temporary.path().join("empty.rkdb");
+    write_database(&empty, &[]);
+    let output = temporary.path().join("empty.hist");
+
+    let result = run(&histogram_arguments(&empty, &output));
+    assert!(
+        result.status.success(),
+        "empty database histogram must exit 0, stderr: {}",
+        stderr(&result)
+    );
+    assert_eq!(fs::read_to_string(&output).unwrap(), "");
 }

@@ -16,12 +16,14 @@ pub mod stats;
 pub mod streaming_merge;
 pub mod suffix_query;
 pub mod temp_lifecycle;
+pub mod text_reader;
 
 pub use format::{DatabaseFormat, DatabaseHeader};
 pub use index::DatabaseIndex;
 pub use merge_config::{MergeConfig, MergeStats, MergeStrategy};
 pub use prefix_cache_merge::ExternalSortMerger;
-pub use query::DatabaseQuery;
+pub use query::{DatabaseQuery, UnifiedQueryReader};
 pub use streaming_merge::{
     DatabaseStreamIterator, ExternalMerger, StreamingMergeIterator, TempFileManager,
 };
+pub use text_reader::{detect_database_file_kind, DatabaseFileKind, TextDbReader};

@@ -1049,7 +1049,7 @@ impl CompactTable {
     ///
     /// A disk precheck compares the worst-case spill size (`len() × 12 B`, an
     /// upper bound under filtering) against free local disk space via the
-    /// existing `sys_info::disk_info` dependency (aggregate free space of
+    /// pure-Rust `sysinfo` free-space snapshot (aggregate free space of
     /// local filesystems — exact on single-filesystem hosts) and returns a
     /// clear error if insufficient. If free space cannot be determined the
     /// precheck is skipped with a warning (write errors still surface).
@@ -1067,33 +1067,27 @@ impl CompactTable {
     {
         // --- Disk precheck (T-05-08): worst-case spill = occupied × 12 B.
         let needed_bytes = self.len().saturating_mul(BUCKET_RECORD_BYTES as u64);
-        match sys_info::disk_info() {
-            Ok(info) => {
-                // sys-info reports free space in decimal KB (bytes / 1000).
-                let free_bytes = info.free.saturating_mul(1000);
-                if free_bytes < needed_bytes {
-                    return Err(ProcessingError::io_error(format!(
-                        "Insufficient temp disk space for prefix-bucketed sorted write: \
-                         need up to {} bytes ({:.2} GiB) for {} entries x {} B/record in '{}', \
-                         but only {} bytes ({:.2} GiB) free on local disks. Free space or \
-                         point TMPDIR at a larger filesystem.",
-                        needed_bytes,
-                        needed_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                        self.len(),
-                        BUCKET_RECORD_BYTES,
-                        temp_dir.display(),
-                        free_bytes,
-                        free_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                    )));
-                }
+        if let Some(free_bytes) = crate::io::system_info::aggregate_free_disk_bytes() {
+            if free_bytes < needed_bytes {
+                return Err(ProcessingError::io_error(format!(
+                    "Insufficient temp disk space for prefix-bucketed sorted write: \
+                     need up to {} bytes ({:.2} GiB) for {} entries x {} B/record in '{}', \
+                     but only {} bytes ({:.2} GiB) free on local disks. Free space or \
+                     point TMPDIR at a larger filesystem.",
+                    needed_bytes,
+                    needed_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                    self.len(),
+                    BUCKET_RECORD_BYTES,
+                    temp_dir.display(),
+                    free_bytes,
+                    free_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                )));
             }
-            Err(e) => {
-                log::warn!(
-                    "Prefix-bucketed write: cannot determine free disk space ({}); \
-                     skipping the disk precheck — write errors will still surface.",
-                    e
-                );
-            }
+        } else {
+            log::warn!(
+                "Prefix-bucketed write: cannot determine free disk space; \
+                 skipping the disk precheck — write errors will still surface."
+            );
         }
 
         // --- RAII temp lifecycle (MERGE-03): startup sweep + unique subdir.

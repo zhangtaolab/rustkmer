@@ -100,9 +100,9 @@ pub struct LocalKmerCounts {
 #[derive(Debug)]
 enum LocalTable {
     /// k <= 32: an 8-byte key plus a 4-byte count.
-    Dense(hashbrown::HashMap<u64, u32>),
+    Dense(hashbrown::HashMap<u64, u32, ahash::RandomState>),
     /// 33..=64: the wide layout.
-    Wide(hashbrown::HashMap<u128, u32>),
+    Wide(hashbrown::HashMap<u128, u32, ahash::RandomState>),
 }
 
 impl LocalKmerCounts {
@@ -128,9 +128,15 @@ impl LocalKmerCounts {
     /// Create an empty accumulator with an explicit capacity hint.
     pub fn with_capacity(kmer_length: usize, canonical_mode: bool, capacity: usize) -> Self {
         let table = if kmer_length <= MAX_KMER_SIZE_IN_U64 {
-            LocalTable::Dense(hashbrown::HashMap::with_capacity(capacity))
+            LocalTable::Dense(hashbrown::HashMap::with_capacity_and_hasher(
+                capacity,
+                ahash::RandomState::new(),
+            ))
         } else {
-            LocalTable::Wide(hashbrown::HashMap::with_capacity(capacity))
+            LocalTable::Wide(hashbrown::HashMap::with_capacity_and_hasher(
+                capacity,
+                ahash::RandomState::new(),
+            ))
         };
         Self {
             table,
@@ -329,6 +335,20 @@ impl LocalKmerCounts {
         }
     }
 
+    /// Whether this table uses the dense `u64` key layout (`k <= 32`).
+    pub fn is_dense(&self) -> bool {
+        matches!(self.table, LocalTable::Dense(_))
+    }
+
+    /// Append dense `u64` pairs into `out`, releasing the map allocation when
+    /// the drain temporary is dropped at the end of `extend`.
+    pub fn drain_dense_into(self, out: &mut Vec<(u64, u32)>) {
+        match self.table {
+            LocalTable::Dense(map) => out.extend(map),
+            LocalTable::Wide(map) => out.extend(map.into_iter().map(|(k, c)| (k as u64, c))),
+        }
+    }
+
     /// Seed one key directly at an arbitrary count, for tests and benchmarks.
     ///
     /// This bypasses the four-billion-increment cost of reaching a count near
@@ -367,9 +387,10 @@ impl LocalKmerCounts {
     }
 
     /// Width-generic seeding body: returns `(total delta, inserted new key)`.
-    fn seed_in_map<K>(map: &mut hashbrown::HashMap<K, u32>, key: K, count: u32) -> (u64, bool)
+    fn seed_in_map<K, S>(map: &mut hashbrown::HashMap<K, u32, S>, key: K, count: u32) -> (u64, bool)
     where
         K: std::hash::Hash + Eq,
+        S: std::hash::BuildHasher,
     {
         match map.get_mut(&key) {
             Some(existing) => {

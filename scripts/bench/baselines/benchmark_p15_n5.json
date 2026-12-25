@@ -1,0 +1,236 @@
+{
+  "benchmark": "benchmark_p15_n5",
+  "date": "2026-12-25T22:57:38+0800",
+  "worktree_head": "dbc35dc789c169623775e8b874ad3e1224b7a786",
+  "baseline_binary": {
+    "path": "/home/forrest/.hermes/profiles/coder/cache/scratch/rk-target-03db7ec/release/rustkmer",
+    "git_sha": "03db7ec3c5e26dbf4f3bb6cb2814204ad9eb32e0",
+    "sha256": "06e07bbed5a256be9f1f1f2ce1353c6b33c5d49f623c483b5ba3444a6830b2bc",
+    "label": "pre-Phase-15 baseline (03db7ec)"
+  },
+  "p15_binary": {
+    "path": "/home/forrest/Github/rustkmer/target/release/rustkmer",
+    "git_sha": "dbc35dc789c169623775e8b874ad3e1224b7a786",
+    "sha256": "67fd8fbffb5059978144db9206849b4f57f724662b511c041d1ebb327f449459",
+    "label": "Phase 15 PR-15.5 compact (u64,u32) parallel-sort + batched 16 MiB write chain"
+  },
+  "jellyfish_binary": {
+    "path": "/home/forrest/.local/bin/jellyfish",
+    "version": "jellyfish 2.3.1"
+  },
+  "input": {
+    "path": "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+    "bytes": 1472481891,
+    "k": 31,
+    "canonical": true,
+    "threads": 20,
+    "engine": "countengine",
+    "expected_unique": 261863892,
+    "expected_total_observations": 479271168
+  },
+  "hardware": {
+    "cpu_model": "",
+    "nproc_logical": 20,
+    "mem_total_kib": 127533140,
+    "kernel": "7.0.0-1027-nvidia",
+    "machine": "aarch64"
+  },
+  "abba_schedule": [
+    {
+      "label": "blk0_pos0_A",
+      "arm": "A",
+      "wall_s": 13.7921,
+      "maxrss_gib": 8.7898,
+      "rc": 0
+    },
+    {
+      "label": "blk0_pos1_B",
+      "arm": "B",
+      "wall_s": 12.1799,
+      "maxrss_gib": 8.8304,
+      "rc": 0
+    },
+    {
+      "label": "blk0_pos2_B",
+      "arm": "B",
+      "wall_s": 12.4316,
+      "maxrss_gib": 8.7499,
+      "rc": 0
+    },
+    {
+      "label": "blk0_pos3_A",
+      "arm": "A",
+      "wall_s": 13.7873,
+      "maxrss_gib": 9.0186,
+      "rc": 0
+    },
+    {
+      "label": "blk1_pos0_A",
+      "arm": "A",
+      "wall_s": 13.8945,
+      "maxrss_gib": 8.7077,
+      "rc": 0
+    },
+    {
+      "label": "blk1_pos1_B",
+      "arm": "B",
+      "wall_s": 12.3924,
+      "maxrss_gib": 8.829,
+      "rc": 0
+    },
+    {
+      "label": "blk1_pos2_B",
+      "arm": "B",
+      "wall_s": 12.5462,
+      "maxrss_gib": 8.7821,
+      "rc": 0
+    },
+    {
+      "label": "blk1_pos3_A",
+      "arm": "A",
+      "wall_s": 13.8885,
+      "maxrss_gib": 8.7376,
+      "rc": 0
+    },
+    {
+      "label": "blk2_pos0_A",
+      "arm": "A",
+      "wall_s": 13.9841,
+      "maxrss_gib": 8.7633,
+      "rc": 0
+    },
+    {
+      "label": "blk2_pos1_B",
+      "arm": "B",
+      "wall_s": 12.3971,
+      "maxrss_gib": 9.0616,
+      "rc": 0
+    },
+    {
+      "label": "blk2_pos2_B",
+      "arm": "B",
+      "wall_s": 12.4889,
+      "maxrss_gib": 8.8704,
+      "rc": 0
+    },
+    {
+      "label": "blk2_pos3_A",
+      "arm": "A",
+      "wall_s": 14.0445,
+      "maxrss_gib": 8.7981,
+      "rc": 0
+    }
+  ],
+  "groups": {
+    "rk_baseline_pre_p15_t20_sorted": {
+      "n": 6,
+      "wall_median_s": 13.8915,
+      "wall_min_s": 13.7873,
+      "wall_max_s": 14.0445,
+      "wall_mean_s": 13.8985,
+      "wall_all_s": [
+        13.7921,
+        13.7873,
+        13.8945,
+        13.8885,
+        13.9841,
+        14.0445
+      ],
+      "maxrss_median_gib": 8.7766,
+      "maxrss_min_gib": 8.7077,
+      "maxrss_max_gib": 9.0186,
+      "maxrss_all_gib": [
+        8.7898,
+        9.0186,
+        8.7077,
+        8.7376,
+        8.7633,
+        8.7981
+      ],
+      "count_pass_all": true,
+      "first_output_sha256": "4e7611a2bfc81d9f88de64633b49ef7714793c035293d1fd3ca80efbee125a93",
+      "stats_sample0": {
+        "total_kmers_observations": 479271168,
+        "unique_kmers": 261863892,
+        "min_count": 1,
+        "max_count": 30732,
+        "mean_count": 1.8302,
+        "median_count": 1.0
+      }
+    },
+    "rk_p15_t20_sorted": {
+      "n": 6,
+      "wall_median_s": 12.4143,
+      "wall_min_s": 12.1799,
+      "wall_max_s": 12.5462,
+      "wall_mean_s": 12.406,
+      "wall_all_s": [
+        12.1799,
+        12.4316,
+        12.3924,
+        12.5462,
+        12.3971,
+        12.4889
+      ],
+      "maxrss_median_gib": 8.8297,
+      "maxrss_min_gib": 8.7499,
+      "maxrss_max_gib": 9.0616,
+      "maxrss_all_gib": [
+        8.8304,
+        8.7499,
+        8.829,
+        8.7821,
+        9.0616,
+        8.8704
+      ],
+      "count_pass_all": true,
+      "first_output_sha256": "4e7611a2bfc81d9f88de64633b49ef7714793c035293d1fd3ca80efbee125a93",
+      "stats_sample0": {
+        "total_kmers_observations": 479271168,
+        "unique_kmers": 261863892,
+        "min_count": 1,
+        "max_count": 30732,
+        "mean_count": 1.8302,
+        "median_count": 1.0
+      }
+    },
+    "jf_t20_s320m_reference": {
+      "n": 5,
+      "wall_median_s": 9.0715,
+      "wall_min_s": 8.677,
+      "wall_max_s": 9.1908,
+      "wall_mean_s": 8.9546,
+      "wall_all_s": [
+        9.1908,
+        9.1281,
+        8.677,
+        9.0715,
+        8.7055
+      ],
+      "maxrss_median_gib": 3.0989,
+      "maxrss_min_gib": 3.0986,
+      "maxrss_max_gib": 3.0991,
+      "maxrss_all_gib": [
+        3.0989,
+        3.0989,
+        3.0988,
+        3.0991,
+        3.0986
+      ],
+      "count_pass_all": true,
+      "jf_stats_sample0": "Unique:    201768672\nDistinct:  261863892\nTotal:     479271168\nMax_count: 30732"
+    }
+  },
+  "comparison": {
+    "p15_over_baseline_wall_median_ratio": 0.8937,
+    "p15_over_baseline_maxrss_median_ratio": 1.0061,
+    "outputs_byte_identical_sample0": true,
+    "prior_audit_n3_summary_ref": {
+      "RK_t20_default_sorted_wall_median_s": 14.9,
+      "RK_t20_default_sorted_rss_median_gib": 8.8469,
+      "JF_t20_s320M_wall_median_s": 9.32,
+      "JF_t20_s320M_rss_median_gib": 3.0991
+    }
+  },
+  "notes": "P15 写出链修复后同机 ABBA（n=6/臂，基准 B 明文 k=31 -C t20）：中位 wall 13.89s -> 12.41s（比值 0.894），峰值 RSS 中位数 8.777 GiB -> 8.830 GiB（比值 1.006，基本持平、已在表峰量级）。k<=32 将原 into_filtered_pairs 的 7.80 GiB (u128,u32) 32B/元素全局 Vec 降为 16B/元素 (u64,u32) 紧凑缓冲（约减半）并改并行排序+16 MiB BufWriter 批量序列化，wall 明显缩短且峰值 RSS 未再叠加写出链新峰；进一步把 ~8.5 GiB 表峰降到 JF ~3.1 GiB 量级属于 Phase 19 表槽宽与负载因子改造范围，本阶段不声称表峰已显著下降。首样输出 .rkdb SHA-256 与基线完全一致：True。"
+}

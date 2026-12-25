@@ -46,8 +46,19 @@ pub fn execute_stats(args: &Args) -> anyhow::Result<()> {
 
         // Execute statistics calculation
         let start_time = Instant::now();
-        let stats = calculate_statistics(database.as_str(), config.clone())
-            .with_context(|| format!("Failed to calculate statistics for {}", database))?;
+        let stats = match calculate_statistics(database.as_str(), config.clone()) {
+            Ok(s) => s,
+            Err(StatsError::InvalidFormat { reason }) => {
+                return Err(
+                    anyhow::Error::new(crate::error::ProcessingError::invalid_input(reason))
+                        .context(format!("Failed to calculate statistics for {}", database)),
+                );
+            }
+            Err(other) => {
+                return Err(anyhow::Error::new(other)
+                    .context(format!("Failed to calculate statistics for {}", database)));
+            }
+        };
 
         // Output results
         output_results(&stats, &config).with_context(|| "Failed to output statistics")?;
@@ -79,6 +90,41 @@ fn calculate_statistics(
         return Err(StatsError::DatabaseNotFound { path });
     }
 
+    match crate::database::detect_database_file_kind(&path).map_err(|e| {
+        StatsError::InvalidFormat {
+            reason: e.to_string(),
+        }
+    })? {
+        crate::database::DatabaseFileKind::Text => {
+            let reader = crate::database::TextDbReader::from_file(&path).map_err(|e| {
+                StatsError::InvalidFormat {
+                    reason: e.to_string(),
+                }
+            })?;
+            let info = reader.get_info().clone();
+            let mut processor =
+                crate::database::stats::StreamingStatsProcessor::new(config.clone());
+            for (i, entry) in reader.entries().iter().enumerate() {
+                processor.add_count(entry.count)?;
+                if config.show_progress && (i + 1) % 100000 == 0 {
+                    eprint!("\rProcessed {} k-mers...", i + 1);
+                }
+            }
+            if config.show_progress {
+                eprintln!("\rProcessed {} k-mers... Done!", info.total_kmers);
+            }
+            let processing_time = start_time.elapsed();
+            return Ok(processor.finalize(
+                path,
+                info.kmer_size,
+                info.canonical,
+                info.sorted,
+                processing_time,
+            ));
+        }
+        crate::database::DatabaseFileKind::Binary => {}
+    }
+
     // Open database file
     let file = File::open(&path)?;
     let mut file = BufReader::new(file);
@@ -94,9 +140,33 @@ fn calculate_statistics(
         reason: format!("Invalid database header: {}", e),
     })?;
 
-    // Check if database is empty
-    if header.total_kmers == 0 {
-        return Err(StatsError::EmptyDatabase);
+    let file_len = file.get_ref().metadata()?.len();
+    let rec_size = crate::database::format::record_size(header.version, header.kmer_size);
+    let record_bytes =
+        header
+            .total_kmers
+            .checked_mul(rec_size)
+            .ok_or_else(|| StatsError::InvalidFormat {
+                reason: "total_kmers record byte count overflow".to_string(),
+            })?;
+    let expected_min_len = header
+        .data_offset
+        .checked_add(record_bytes)
+        .ok_or_else(|| StatsError::InvalidFormat {
+            reason: "database expected length overflow".to_string(),
+        })?;
+    let length_bad = if header.index_offset == 0 {
+        file_len != expected_min_len
+    } else {
+        file_len < expected_min_len
+    };
+    if length_bad {
+        return Err(StatsError::InvalidFormat {
+            reason: format!(
+                "Truncated or corrupt database file: header total_kmers={} requires {} bytes, file has {}",
+                header.total_kmers, expected_min_len, file_len
+            ),
+        });
     }
 
     // Initialize statistics processor

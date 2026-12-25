@@ -102,7 +102,11 @@ fn validate(args: &SmudgeplotArgs) -> Result<()> {
         bail!("input is not a readable file: {}", input.display());
     }
     if args.output_dir.exists() {
-        bail!("output path already exists: {}", args.output_dir.display());
+        return Err(crate::error::ProcessingError::output_exists(format!(
+            "output path already exists: {}",
+            args.output_dir.display()
+        ))
+        .into());
     }
     if args.output_dir.as_os_str().is_empty() {
         bail!("--output-dir cannot be empty");

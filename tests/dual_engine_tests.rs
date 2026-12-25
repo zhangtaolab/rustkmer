@@ -70,6 +70,7 @@ fn read_text_map(path: &Path) -> BTreeMap<String, u32> {
     fs::read_to_string(path)
         .expect("read text output")
         .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
             let mut parts = line.split('\t');
             let kmer = parts.next().expect("kmer column").to_string();

@@ -211,9 +211,9 @@ impl StreamingStatsProcessor {
         Ok(())
     }
 
-    /// Calculate the median count
+    /// Calculate the median count (0.0 when no counts have been added)
     pub fn median(&self) -> f64 {
-        self.tdigest.estimate_quantile(0.5)
+        self.tdigest.estimate_quantile(0.5).unwrap_or(0.0)
     }
 
     /// Calculate mean count

@@ -1,0 +1,11 @@
+--- a/reproduce_addendum_bugs.py
++++ b/reproduce_addendum_bugs.py
+@@ -914,6 +914,8 @@
+         dl_k = out.get("lazy_dump_first_kmers", [])
+         dm_k = out.get("mm_dump_first_kmers", [])
+         def hex_to_dna(h, k=5):
++            if all(ch in "ACGT" for ch in h):
++                return h
+             v = int(h, 16)
+             return dec(v, k)
+         decoded_pre = [hex_to_dna(h) for h in dp_k]

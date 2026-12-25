@@ -74,6 +74,9 @@ yarn-error.log*
 # must be committed despite the blanket *.txt rule.
 !docs/requirements.txt
 
+# Pure-Rust compression fixtures (plan Phase 15) — expected length pinned by tests.
+!tests/fixtures/compressed/expected_plaintext_len.txt
+
 # Examples output and data
 examples/output/
 examples/data/*.fa

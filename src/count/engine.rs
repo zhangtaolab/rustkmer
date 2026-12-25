@@ -398,22 +398,30 @@ impl CountResult {
         self.into_filtered_pairs(&None)
     }
 
+    /// Consume into one compact `(u64, u32)` Vec (16 B/elem instead of 32 B/elem)
+    /// when all tables are dense (`k <= 32`); otherwise returns `Err(self)` intact.
+    pub fn into_dense_pairs_u64(
+        self,
+        filter: &Option<CountFilter>,
+    ) -> Result<Vec<(u64, u32)>, Self> {
+        if !self.tables.iter().all(|t| t.is_dense()) {
+            return Err(self);
+        }
+        let capacity: usize = self.tables.iter().map(LocalKmerCounts::key_count).sum();
+        let mut out = Vec::with_capacity(capacity);
+        for table in self.tables {
+            table.drain_dense_into(&mut out);
+        }
+        if let Some(filter) = filter {
+            out.retain(|(_, count)| filter.passes(*count as u64));
+        }
+        Ok(out)
+    }
+
     /// Consuming filtered collection: drain every partition table into ONE
-    /// pair buffer, then retain the pairs that pass `filter`.
+    /// pair Vec and retain pairs passing `filter` (same semantics as
+    /// [`Self::filtered_pairs`]).
     ///
-    /// Each partition table is moved out of the result and dropped as it is
-    /// drained, so a drained table's allocation is released before the next
-    /// one is drained — at no instant does a second full copy of the entries
-    /// exist beside the pair buffer. Filter semantics are identical to
-    /// [`Self::filtered_pairs`] / [`KmerCounter::get_filtered_kmers`].
-    ///
-    /// # Arguments
-    /// * `filter` - Optional count filter (`None` keeps every pair)
-    ///
-    /// # Returns
-    /// The kept `(key, count)` pairs.
-    ///
-    /// # Errors
     /// This method is infallible: pair collection and filtering have no
     /// error path.
     pub fn into_filtered_pairs(self, filter: &Option<CountFilter>) -> Vec<(u128, u32)> {

@@ -206,7 +206,7 @@ fn read_text_counts(path: &Path) -> BTreeMap<String, u32> {
     let content = fs::read_to_string(path).expect("read text count table");
     content
         .lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
             let (sequence, count) = line
                 .split_once('\t')
@@ -744,7 +744,7 @@ fn text_and_binary_output_order_is_unchanged() {
     let content = fs::read_to_string(&text_t1).expect("read sorted text output");
     let sequences_in_file: Vec<&str> = content
         .lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| line.split_once('\t').expect("tab-separated").0)
         .collect();
     let mut sorted_sequences = sequences_in_file.clone();

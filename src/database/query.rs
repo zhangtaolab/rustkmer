@@ -8,7 +8,8 @@ use std::fs::File;
 use std::io::{BufReader, Seek, SeekFrom};
 
 use super::format::{DatabaseHeader, KmerEntry, RKDatabase};
-use crate::error::{KmerError, ProcessingResult};
+use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind, TextDbReader};
+use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::kmer::canonical::canonical_kmer_u128;
 use crate::kmer::encoding::encode_kmer_bytes_u128;
 
@@ -44,15 +45,34 @@ impl DatabaseQuery {
         let mut file = BufReader::new(file);
 
         // Read and validate header
-        let header =
-            DatabaseHeader::read_from(&mut file).map_err(|e| KmerError::FileFormatError {
-                file: "database".to_string(),
-                reason: format!("Failed to read database header: {}", e),
-            })?;
+        let header = DatabaseHeader::read_from(&mut file).map_err(|e| {
+            ProcessingError::invalid_input(format!("Failed to read database header: {}", e))
+        })?;
 
-        header
-            .validate()
-            .map_err(|e| KmerError::ProcessingError(format!("Invalid database header: {}", e)))?;
+        header.validate().map_err(|e| {
+            ProcessingError::invalid_input(format!("Invalid database header: {}", e))
+        })?;
+
+        let file_len = file.get_ref().metadata().map_err(KmerError::Io)?.len();
+        let rec_size = crate::database::format::record_size(header.version, header.kmer_size);
+        let record_bytes = header.total_kmers.checked_mul(rec_size).ok_or_else(|| {
+            ProcessingError::invalid_input("total_kmers record byte count overflow")
+        })?;
+        let expected_min_len = header
+            .data_offset
+            .checked_add(record_bytes)
+            .ok_or_else(|| ProcessingError::invalid_input("database expected length overflow"))?;
+        let length_bad = if header.index_offset == 0 {
+            file_len != expected_min_len
+        } else {
+            file_len < expected_min_len
+        };
+        if length_bad {
+            return Err(ProcessingError::invalid_input(format!(
+                "Truncated or corrupt database file: header total_kmers={} requires {} bytes (data_offset={}), file has {}",
+                header.total_kmers, expected_min_len, header.data_offset, file_len
+            )));
+        }
 
         let memory_loaded = preload;
         let cached_entries = if preload {
@@ -104,15 +124,7 @@ impl DatabaseQuery {
         Ok(entries)
     }
 
-    /// Query a single k-mer count
-    ///
-    /// # Arguments
-    /// * `kmer_seq` - The k-mer sequence to query
-    ///
-    /// # Returns
-    /// The count of the k-mer, or None if not found
-    pub fn query_kmer(&mut self, kmer_seq: &str) -> ProcessingResult<Option<u32>> {
-        // Validate k-mer size
+    fn encode_query_kmer(&self, kmer_seq: &str) -> ProcessingResult<u128> {
         if kmer_seq.len() != self.header.kmer_size as usize {
             return Err(KmerError::ProcessingError(format!(
                 "K-mer size mismatch: expected {}, got {}",
@@ -122,18 +134,26 @@ impl DatabaseQuery {
             .into());
         }
 
-        // Encode k-mer using u128 encoding
         let mut encoded_kmer = encode_kmer_bytes_u128(kmer_seq.as_bytes())
             .map_err(|e| KmerError::ProcessingError(format!("Failed to encode k-mer: {}", e)))?;
-
-        // Apply canonical transformation if database was created in canonical mode
         if self.header.canonical {
             encoded_kmer = canonical_kmer_u128(encoded_kmer, self.header.kmer_size as usize)
                 .map_err(|e| {
                     KmerError::ProcessingError(format!("Failed to get canonical k-mer: {}", e))
                 })?;
         }
+        Ok(encoded_kmer)
+    }
 
+    /// Query a single k-mer count
+    ///
+    /// # Arguments
+    /// * `kmer_seq` - The k-mer sequence to query
+    ///
+    /// # Returns
+    /// The count of the k-mer, or None if not found
+    pub fn query_kmer(&mut self, kmer_seq: &str) -> ProcessingResult<Option<u32>> {
+        let encoded_kmer = self.encode_query_kmer(kmer_seq)?;
         if self.memory_loaded {
             self.query_from_memory(encoded_kmer)
         } else {
@@ -160,13 +180,26 @@ impl DatabaseQuery {
         }
     }
 
-    /// Query from disk using binary search
+    /// Query from disk using binary search (or linear scan on unsorted data)
     fn query_from_disk(&mut self, encoded_kmer: u128) -> ProcessingResult<Option<u32>> {
+        if self.header.total_kmers == 0 {
+            return Ok(None);
+        }
+
         if !self.header.sorted {
-            return Err(KmerError::ProcessingError(
-                "Cannot query unsorted database from disk without preloading".to_string(),
-            )
-            .into());
+            // Unsorted database: linear scan over on-disk records from data_offset.
+            self.file
+                .seek(SeekFrom::Start(self.header.data_offset))
+                .map_err(|e| KmerError::ProcessingError(format!("Seek failed: {}", e)))?;
+            for _ in 0..self.header.total_kmers {
+                let entry = KmerEntry::read_from(&mut self.file).map_err(|e| {
+                    ProcessingError::invalid_input(format!("Failed to read database record: {}", e))
+                })?;
+                if entry.kmer == encoded_kmer {
+                    return Ok(Some(entry.count));
+                }
+            }
+            return Ok(None);
         }
 
         let mut left = 0u64;
@@ -217,17 +250,46 @@ impl DatabaseQuery {
     /// # Returns
     /// Vector of (kmer, count) pairs, with 0 for missing k-mers
     pub fn query_multiple(&mut self, kmer_seqs: &[String]) -> ProcessingResult<Vec<(String, u32)>> {
+        if !self.memory_loaded && !self.header.sorted {
+            // Single streaming scan over disk answers the whole batch; memory is
+            // bounded by distinct keys in the batch, not database size.
+            if self.header.total_kmers == 0 || kmer_seqs.is_empty() {
+                return Ok(kmer_seqs.iter().map(|k| (k.clone(), 0)).collect());
+            }
+            let mut needed: std::collections::HashMap<u128, Vec<usize>> =
+                std::collections::HashMap::new();
+            for (idx, seq) in kmer_seqs.iter().enumerate() {
+                let encoded = self.encode_query_kmer(seq)?;
+                needed.entry(encoded).or_default().push(idx);
+            }
+
+            self.file
+                .seek(SeekFrom::Start(self.header.data_offset))
+                .map_err(|e| KmerError::ProcessingError(format!("Seek failed: {}", e)))?;
+            let mut counts = vec![0u32; kmer_seqs.len()];
+            for _ in 0..self.header.total_kmers {
+                if needed.is_empty() {
+                    break;
+                }
+                let entry = KmerEntry::read_from(&mut self.file).map_err(|e| {
+                    ProcessingError::invalid_input(format!("Failed to read database record: {}", e))
+                })?;
+                if let Some(slots) = needed.remove(&entry.kmer) {
+                    for slot in slots {
+                        counts[slot] = entry.count;
+                    }
+                }
+            }
+            return Ok(kmer_seqs.iter().cloned().zip(counts).collect());
+        }
+
         let mut results = Vec::with_capacity(kmer_seqs.len());
 
         for kmer_seq in kmer_seqs {
             match self.query_kmer(kmer_seq) {
                 Ok(Some(count)) => results.push((kmer_seq.clone(), count)),
                 Ok(None) => results.push((kmer_seq.clone(), 0)),
-                Err(e) => {
-                    // For individual query errors, we return 0 count but log the error
-                    log::warn!("Warning: Failed to query k-mer '{}': {}", kmer_seq, e);
-                    results.push((kmer_seq.clone(), 0));
-                }
+                Err(e) => return Err(e),
             }
         }
 
@@ -241,7 +303,47 @@ impl DatabaseQuery {
 
     /// Get database size estimate
     pub fn size_bytes(&self) -> u64 {
-        self.header.data_offset + (self.header.total_kmers * 12) // 8 bytes kmer + 4 bytes count
+        self.header.data_offset
+            + self.header.total_kmers
+                * crate::database::format::record_size(self.header.version, self.header.kmer_size)
+    }
+}
+
+/// Unified query reader over binary RKDB databases and strict text tables.
+#[derive(Debug)]
+pub enum UnifiedQueryReader {
+    Binary(DatabaseQuery),
+    Text(TextDbReader),
+}
+
+impl UnifiedQueryReader {
+    pub fn open(path: &str, preload: bool) -> ProcessingResult<Self> {
+        let p = std::path::Path::new(path);
+        match detect_database_file_kind(p)? {
+            DatabaseFileKind::Binary => Ok(Self::Binary(DatabaseQuery::open(p, preload)?)),
+            DatabaseFileKind::Text => Ok(Self::Text(TextDbReader::from_file(p)?)),
+        }
+    }
+
+    pub fn get_info(&self) -> &DatabaseHeader {
+        match self {
+            Self::Binary(q) => q.get_info(),
+            Self::Text(r) => r.get_info(),
+        }
+    }
+
+    pub fn query_kmer(&mut self, kmer: &str) -> ProcessingResult<Option<u32>> {
+        match self {
+            Self::Binary(q) => q.query_kmer(kmer),
+            Self::Text(r) => r.query_kmer(kmer),
+        }
+    }
+
+    pub fn query_multiple(&mut self, kmers: &[String]) -> ProcessingResult<Vec<(String, u32)>> {
+        match self {
+            Self::Binary(q) => q.query_multiple(kmers),
+            Self::Text(r) => r.query_multiple(kmers),
+        }
     }
 }
 
