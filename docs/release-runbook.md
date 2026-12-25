@@ -143,9 +143,12 @@ Pushing tag `v0.6.0` triggers `.github/workflows/release.yml`:
 2. **`build-binaries`** matrix builds and **smoke-tests on the build runner** (real `count` + `histogram` run):
    - `x86_64-unknown-linux-musl` on `ubuntu-latest`, `aarch64-unknown-linux-musl` on `ubuntu-24.04-arm`
      (**static musl single-file binaries**, `ldd` reports not dynamic);
-   - `aarch64-apple-darwin` and `x86_64-apple-darwin` on `macos-latest` (arm64 pool with fast scheduling;
-     `x86_64` smoke tests install Rosetta 2 explicitly and execute under Rosetta); PyPI `macos-x86_64`
-     wheels use `setup-python` `architecture: x64` (x86_64 Python under Rosetta) so `pip` platform tags match;
+   - `aarch64-apple-darwin` and `x86_64-apple-darwin` on `macos-latest` (arm64 pool with fast scheduling).
+     Matching-arch targets (`linux` x86_64/aarch64, `macos-arm64`, `windows` x64) run real execution smoke
+     (`count`/`histogram` for binaries, `pip install`+`import` for wheels). Cross-arch `x86_64-apple-darwin`
+     binaries and `macos-x86_64` wheels built on arm64 Macs are verified deterministically by zip/METADATA
+     integrity plus native `lipo -archs` Mach-O CPU architecture checks (foreign-arch `.so` is never
+     force-loaded into a mismatched host Python);
    - `x86_64-pc-windows-msvc` on `windows-latest`.
 3. **`github-release`**:
    - packs `rustkmer-<version>-<target>.tar.gz` (`.zip` on Windows) with binary at archive root

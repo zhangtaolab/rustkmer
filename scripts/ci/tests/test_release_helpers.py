@@ -54,6 +54,12 @@ class CiGreenTests(unittest.TestCase):
 
 
 class PackageBinaryTests(unittest.TestCase):
+    def test_expected_macho_arch_mapping(self):
+        self.assertEqual(prb.expected_macho_arch("x86_64-apple-darwin"), "x86_64")
+        self.assertEqual(prb.expected_macho_arch("aarch64-apple-darwin"), "arm64")
+        with self.assertRaises(ValueError):
+            prb.expected_macho_arch("x86_64-unknown-linux-musl")
+
     @unittest.skipIf(sys.platform.startswith("win"), "POSIX executable stub")
     def test_archive_naming_and_layout(self):
         with tempfile.TemporaryDirectory() as td:
