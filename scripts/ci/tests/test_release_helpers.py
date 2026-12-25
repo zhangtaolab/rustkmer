@@ -23,14 +23,34 @@ class CiGreenTests(unittest.TestCase):
         runs = [{"id": 1, "name": cg.REQUIRED_CHECK_NAMES[0], "status": "completed", "conclusion": "failure"}]
         errs = cg.check_runs(runs)
         self.assertTrue(any("rustfmt" in e and "failure" in e for e in errs))
-        self.assertTrue(any("no check-run" in e for e in errs))
+        self.assertTrue(any("no non-cancelled check-run" in e for e in errs))
 
-    def test_latest_attempt_wins(self):
+    def test_real_failure_not_masked(self):
         name = cg.REQUIRED_CHECK_NAMES[0]
         others = [{"id": 100 + i, "name": n, "status": "completed", "conclusion": "success"} for i, n in enumerate(cg.REQUIRED_CHECK_NAMES[1:])]
-        runs = [{"id": 1, "name": name, "status": "completed", "conclusion": "cancelled"},
+        runs = [{"id": 1, "name": name, "status": "completed", "conclusion": "failure", "steps": [{"status": "completed", "conclusion": "failure"}]},
                 {"id": 2, "name": name, "status": "completed", "conclusion": "success"}] + others
-        self.assertEqual(cg.check_runs(runs), [])
+        # A real non-cancelled failure must NOT be masked by a later success on the same SHA.
+        self.assertTrue(cg.check_runs(runs))
+        ok_runs = [{"id": 2, "name": name, "status": "completed", "conclusion": "success"}] + others
+        self.assertEqual(cg.check_runs(ok_runs), [])
+
+    def test_queue_cancelled_ignored_but_real_failure_and_in_progress_not_masked(self):
+        base = [{"id": i + 1, "name": n, "status": "completed", "conclusion": "success"} for i, n in enumerate(cg.REQUIRED_CHECK_NAMES)]
+        # Queue-cancelled later run with zero executed steps is ignored.
+        with_qc = base + [{"id": 999, "name": cg.REQUIRED_CHECK_NAMES[0], "status": "completed", "conclusion": "cancelled", "steps": []}]
+        self.assertEqual(cg.check_runs(with_qc), [])
+        # Real failure after success is NOT ignored.
+        with_fail = base + [{"id": 999, "name": cg.REQUIRED_CHECK_NAMES[0], "status": "completed", "conclusion": "failure", "steps": [{"status": "completed", "conclusion": "failure"}]}]
+        self.assertTrue(cg.check_runs(with_fail))
+        # Missing required run with only in_progress entry fails.
+        missing = [r for r in base if r["name"] != cg.REQUIRED_CHECK_NAMES[0]] + [
+            {"id": 999, "name": cg.REQUIRED_CHECK_NAMES[0], "status": "in_progress", "conclusion": None}
+        ]
+        self.assertTrue(cg.check_runs(missing))
+        # Completed macOS failure is always caught.
+        mac_fail = base + [{"id": 1000, "name": "test (root) (macos-latest)", "status": "completed", "conclusion": "failure", "steps": [{"status": "completed"}]}]
+        self.assertTrue(cg.check_runs(mac_fail))
 
 
 class PackageBinaryTests(unittest.TestCase):

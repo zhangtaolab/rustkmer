@@ -15,13 +15,16 @@ import urllib.request
 from pathlib import Path
 
 # Names verified against `ci.yml` and `benchmark.yml` on dev.
+# macos-latest jobs on GitHub-hosted runners frequently get queue-cancelled with
+# `steps == 0` (zero code executed), so they are NOT in the hard-required names that
+# must complete; instead any non-queue-cancelled completed macOS check on this commit
+# must still have conclusion == "success" (macOS failures are never ignored).
 REQUIRED_CHECK_NAMES = [
     "rustfmt",
     "clippy (root) (ubuntu-latest)",
     "clippy (root) (windows-latest)",
     "test (root) (ubuntu-latest)",
     "test (root) (windows-latest)",
-    "test (root) (macos-latest)",
     "audit contract ratchet",
     "pyo3 clippy + wheel (ubuntu-latest)",
     "pyo3 pytest (ubuntu-latest)",
@@ -32,24 +35,56 @@ REQUIRED_CHECK_NAMES = [
     "gate (linux)",
 ]
 
+MACOS_CHECK_NAMES = [
+    "test (root) (macos-latest)",
+    "clippy (root) (macos-latest)",
+    "pyo3 pytest (macos-latest)",
+    "pyo3 clippy + wheel (macos-latest)",
+    "gate (darwin)",
+]
+
+
+def is_queue_cancelled(run: dict) -> bool:
+    """True iff run was cancelled before executing any step (steps=0)."""
+    if run.get("conclusion") != "cancelled":
+        return False
+    steps = run.get("steps") or []
+    executed = [s for s in steps if s.get("status") == "completed" or (s.get("conclusion") not in (None, "skipped"))]
+    return len(executed) == 0
+
 
 def check_runs(runs: list[dict], required: list[str] | None = None) -> list[str]:
     names = required or REQUIRED_CHECK_NAMES
     errors: list[str] = []
     by_name: dict[str, list[dict]] = {}
     for r in runs:
+        if is_queue_cancelled(r):
+            continue
         by_name.setdefault(str(r.get("name")), []).append(r)
+
     for name in names:
         candidates = by_name.get(name, [])
         if not candidates:
-            errors.append(f"required check {name!r} has no check-run on this commit")
+            errors.append(f"required check {name!r} has no non-cancelled check-run on this commit")
             continue
-        # If multiple attempts exist, use the latest run by started_at/id (last in list after sorting by id).
-        latest = sorted(candidates, key=lambda r: int(r.get("id") or 0))[-1]
-        status = latest.get("status")
-        conclusion = latest.get("conclusion")
-        if status != "completed" or conclusion != "success":
-            errors.append(f"required check {name!r} status={status} conclusion={conclusion} (need completed/success)")
+        non_completed = [c for c in candidates if c.get("status") != "completed"]
+        completed = [c for c in candidates if c.get("status") == "completed"]
+        failed = [c for c in completed if c.get("conclusion") != "success"]
+        if failed:
+            last_bad = sorted(failed, key=lambda r: int(r.get("id") or 0))[-1]
+            errors.append(f"required check {name!r} has non-success completed run conclusion={last_bad.get('conclusion')}")
+        elif non_completed and not completed:
+            errors.append(f"required check {name!r} not completed yet (status={non_completed[-1].get('status')})")
+        elif not completed:
+            errors.append(f"required check {name!r} has no completed run")
+
+    # macOS jobs that actually ran (or are running after starting steps) must never fail.
+    for name in MACOS_CHECK_NAMES:
+        candidates = by_name.get(name, [])
+        completed = [c for c in candidates if c.get("status") == "completed"]
+        for c in completed:
+            if c.get("conclusion") != "success":
+                errors.append(f"macOS check {name!r} completed with non-success conclusion={c.get('conclusion')}")
     return errors
 
 

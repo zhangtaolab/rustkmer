@@ -134,7 +134,9 @@ Pushing tag `v0.6.0` triggers `.github/workflows/release.yml`:
    - zero-C gate, Python script gate unit tests (`scripts/audit_gate/tests`, `scripts/ci/tests`);
    - **§6.5 script gates**: `run_gate.py --phase ratchet` and `--phase P17` against freshly built wheel
      and Jellyfish apt oracle;
-   - **all required CI checks green** on the tagged commit (`scripts/ci/check_ci_green.py`);
+   - **all required CI checks green** on the commit (`scripts/ci/check_ci_green.py` — requires completed
+     `success` for the core Linux/Windows/ratchet/truth/alias checks; ignores zero-step queue-cancelled
+     macOS runner records, but never ignores any real completed `failure`, including macOS failures);
    - `cargo package` clean file-list assertion and `cargo publish --dry-run --locked`;
    - real `rustkmer` wheel + `pyrustkmer` alias wheel offline **4-scenario upgrade `pip check` test**
      (`scripts/ci/test_alias_upgrade.py`) plus `RECORD` disjointness and post-uninstall import checks.
