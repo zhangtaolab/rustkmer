@@ -108,7 +108,9 @@ rand = "0.10"
 [profile.release]
 lto = true
 codegen-units = 1
-panic = "abort"
+# Keep unwinding (never abort): PyO3 converts Rust panics into catchable Python
+# exceptions, and atomic writers clean up staging files on panic unwinds.
+overflow-checks = true
 
 [lib]
 name = "rustkmer"

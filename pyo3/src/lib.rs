@@ -57,3 +57,49 @@ fn pyrustkmer(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
+
+#[cfg(panic = "abort")]
+compile_error!("pyrustkmer requires panic=unwind so Rust panics become catchable Python exceptions");
+
+#[cfg(test)]
+mod panic_unwind_tests {
+    use pyo3::prelude::*;
+    use pyo3::types::PyModule;
+
+    #[pyfunction]
+    fn __test_only_trigger_panic() {
+        panic!("intentional test panic for unwind safety verification");
+    }
+
+    #[test]
+    fn rust_panic_raises_python_panic_exception_and_interpreter_survives() {
+        pyo3::Python::initialize();
+        Python::attach(|py| {
+            let module = PyModule::new(py, "rk_test_panic_module").unwrap();
+            module
+                .add_function(wrap_pyfunction!(__test_only_trigger_panic, &module).unwrap())
+                .unwrap();
+            let locals = pyo3::types::PyDict::new(py);
+            locals.set_item("m", &module).unwrap();
+            // Exercise the real user scenario: Python bytecode calls into Rust,
+            // catches pyo3_runtime.PanicException inside Python, and continues.
+            py.run(
+                c"try:\n    m.__test_only_trigger_panic()\nexcept BaseException as e:\n    _caught_type = type(e).__name__\nelse:\n    _caught_type = 'NO_EXCEPTION'\n",
+                None,
+                Some(&locals),
+            )
+            .expect("Python should catch PanicException without Rust aborting or resuming");
+            let caught: String = locals
+                .get_item("_caught_type")
+                .unwrap()
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert_eq!(caught, "PanicException");
+
+            // The Python interpreter must still be fully functional afterwards.
+            let answer: i32 = py.eval(c"6 * 7", None, None).unwrap().extract().unwrap();
+            assert_eq!(answer, 42);
+        });
+    }
+}

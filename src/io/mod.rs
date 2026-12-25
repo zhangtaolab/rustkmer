@@ -7,3 +7,4 @@ pub mod fasta;
 pub mod fastq;
 pub mod mmap;
 pub mod system_info;
+pub mod atomic;

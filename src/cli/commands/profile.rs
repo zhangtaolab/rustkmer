@@ -104,7 +104,11 @@ fn validate(args: &ProfileArgs) -> Result<()> {
 
 fn validate_output_path(output: &Path) -> Result<()> {
     if output.exists() {
-        bail!("output path already exists: {}", output.display());
+        return Err(crate::error::ProcessingError::output_exists(format!(
+            "output path already exists: {}",
+            output.display()
+        ))
+        .into());
     }
     if output.as_os_str().is_empty() {
         bail!("--output-dir cannot be empty");

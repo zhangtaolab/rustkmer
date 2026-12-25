@@ -544,14 +544,14 @@ impl RKDatabase {
 
     /// Write database to file
     pub fn write_to_file(&self, path: &std::path::Path) -> crate::error::ProcessingResult<()> {
-        use std::fs::File;
-        use std::io::BufWriter;
-
-        let file = File::create(path)
-            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?;
-
-        let mut writer = BufWriter::new(file);
-        self.write_to(&mut writer)
+        // Atomic staging write: explicit flush + fsync + atomic rename. On error
+        // the old destination file is preserved and staging files cleaned up.
+        let mut writer = crate::io::atomic::AtomicFileWriter::new(
+            path,
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+        )?;
+        self.write_to(&mut writer)?;
+        writer.commit()
     }
 
     /// Write database to a writer

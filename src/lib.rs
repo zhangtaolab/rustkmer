@@ -18,6 +18,9 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+#[cfg(panic = "abort")]
+compile_error!("rustkmer requires panic=unwind for atomic cleanup and PyO3 exception safety");
+
 pub mod cli;
 pub mod config;
 pub mod core;

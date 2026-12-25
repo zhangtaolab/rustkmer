@@ -66,11 +66,12 @@ default = []
 extension-module = ["pyo3/extension-module"]
 
 [profile.release]
-# Optimize for performance
+# Optimize for performance — keep panic=unwind so PyO3 raises PanicException
+# in Python instead of aborting the entire interpreter process.
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"
+overflow-checks = true
 
 [profile.dev]
 # Optimize for debugging
