@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::args::LineageAuditArgs;
 use crate::database::format::{DatabaseHeader, KmerEntry};
+use crate::database::reader::DatabaseReader;
+use crate::error::ProcessingError;
+use crate::kmer::encoding::encode_kmer_u128;
+use crate::lineage::evaluate_content_sample;
 
 const MAX_DIAGNOSTICS: usize = 16;
 
@@ -17,6 +21,12 @@ const MAX_DIAGNOSTICS: usize = 16;
 struct FastqAudit {
     kmer_length: u32,
     totals: FastqTotals,
+    #[serde(default)]
+    sample_key_counts: Option<BTreeMap<String, u64>>,
+    #[serde(default)]
+    sample_key_strand_counts: Option<BTreeMap<String, u64>>,
+    #[serde(default)]
+    input_file_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +70,9 @@ struct DatabaseReport {
 struct DatabaseData {
     report: DatabaseReport,
     frequencies: BTreeMap<u32, u64>,
+    min_count: u32,
+    canonical: bool,
+    sorted: bool,
 }
 
 #[derive(Serialize)]
@@ -81,6 +94,8 @@ struct Checks {
     histogram_frequency_vector_matches: bool,
     expected_reads: Option<bool>,
     expected_bases: Option<bool>,
+    content_sample_identity_matches: bool,
+    metadata_k_and_min_count_bin_consistent: bool,
 }
 
 impl Checks {
@@ -94,7 +109,28 @@ impl Checks {
             && self.histogram_frequency_vector_matches
             && self.expected_reads.unwrap_or(true)
             && self.expected_bases.unwrap_or(true)
+            && self.content_sample_identity_matches
+            && self.metadata_k_and_min_count_bin_consistent
     }
+}
+
+#[derive(Serialize)]
+struct ContentIdentityReport {
+    performed: bool,
+    database_canonical: bool,
+    database_min_count: u32,
+    count_threshold_t: u64,
+    sampled_keys_total: usize,
+    eligible_keys: usize,
+    filtered_low_count: usize,
+    hit_keys: u64,
+    count_exact_keys: u64,
+    hit_lower_95: Option<f64>,
+    count_exact_fraction: Option<f64>,
+    wilson_z_95: f64,
+    input_file_sha256: Option<String>,
+    allow_min_count_filter_applied: bool,
+    indistinguishability_boundary: &'static str,
 }
 
 #[derive(Serialize)]
@@ -105,6 +141,7 @@ struct Report {
     database: DatabaseReport,
     histogram: HistogramReport,
     checks: Checks,
+    content_identity: ContentIdentityReport,
     status: &'static str,
     diagnostics: Vec<String>,
 }
@@ -113,15 +150,25 @@ struct HistogramData {
     report: HistogramReport,
     rows_strictly_increasing: bool,
     frequency_vector_matches: bool,
+    min_nonzero_coverage: Option<u64>,
 }
+
+const INDISTINGUISHABILITY_BOUNDARY: &str = "K-mer content sampling verifies sequence composition and counts only; it CANNOT distinguish different sequencing batches of the SAME genome/individual (biologically identical material sequenced in different runs has near-identical k-mer content). Same-material cross-batch swaps are indistinguishable by k-mer content alone. File-level identity requires SHA-256 provenance (input_file_sha256 from fastq-stats in M1; .rkdb v3 embedded SHA-256 provenance in M2 Phase 20).";
 
 /// Execute the lineage audit command.
 pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
-    validate_output(&args.output)?;
+    validate_output(&args.output, args.overwrite)?;
     let fastq = read_fastq_audit(&args.fastq_stats)?;
     let database = read_database(&args.database)?;
     let mut diagnostics = Vec::new();
     let histogram = read_histogram(&args.histogram, &database, &mut diagnostics)?;
+    let (content_ok, metadata_ok, content_identity) = evaluate_content_layer(
+        &args,
+        &fastq,
+        &database,
+        histogram.min_nonzero_coverage,
+        &mut diagnostics,
+    )?;
 
     let fastq_report = FastqReport {
         reads: fastq.totals.reads,
@@ -132,10 +179,20 @@ pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
     };
     let checks = Checks {
         fastq_kmer_length_matches_database: fastq_report.kmer_length == database.report.kmer_length,
-        fastq_valid_windows_match_database_observations: fastq_report.valid_kmer_windows
-            == database.report.observations,
-        fastq_valid_windows_match_histogram_observations: fastq_report.valid_kmer_windows
-            == histogram.report.observations,
+        fastq_valid_windows_match_database_observations: if args.allow_min_count_filter
+            && database.min_count > 1
+        {
+            fastq_report.valid_kmer_windows >= database.report.observations
+        } else {
+            fastq_report.valid_kmer_windows == database.report.observations
+        },
+        fastq_valid_windows_match_histogram_observations: if args.allow_min_count_filter
+            && database.min_count > 1
+        {
+            fastq_report.valid_kmer_windows >= histogram.report.observations
+        } else {
+            fastq_report.valid_kmer_windows == histogram.report.observations
+        },
         database_observations_match_histogram_observations: database.report.observations
             == histogram.report.observations,
         database_distinct_matches_histogram_distinct: database.report.distinct_kmers
@@ -148,6 +205,8 @@ pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
         expected_bases: args
             .expected_bases
             .map(|expected| expected == fastq_report.bases),
+        content_sample_identity_matches: content_ok,
+        metadata_k_and_min_count_bin_consistent: metadata_ok,
     };
 
     if !checks.fastq_kmer_length_matches_database {
@@ -231,10 +290,11 @@ pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
         database: database.report,
         histogram: histogram.report,
         checks,
+        content_identity,
         status: if passed { "pass" } else { "fail" },
         diagnostics,
     };
-    write_report(&args.output, &report)?;
+    write_report(&args.output, &report, args.overwrite)?;
 
     if passed {
         eprintln!(
@@ -247,11 +307,121 @@ pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
         );
         Ok(())
     } else {
-        bail!(
+        Err(anyhow!(ProcessingError::invalid_input(format!(
             "Lineage audit failed; report written to {}: {}",
             args.output.display(),
             report.diagnostics.join("; ")
-        )
+        ))))
+    }
+}
+
+fn evaluate_content_layer(
+    args: &LineageAuditArgs,
+    fastq: &FastqAudit,
+    database: &DatabaseData,
+    histogram_min_nonzero: Option<u64>,
+    diagnostics: &mut Vec<String>,
+) -> Result<(bool, bool, ContentIdentityReport)> {
+    let threshold_t = 2u64.max(u64::from(database.min_count));
+    let metadata_ok = fastq.kmer_length == database.report.kmer_length
+        && (database.report.distinct_kmers == 0
+            || histogram_min_nonzero == Some(u64::from(database.min_count)));
+    if fastq.kmer_length == database.report.kmer_length && !metadata_ok {
+        add_diagnostic(
+            diagnostics,
+            format!(
+                "Database minimum retained count m_db={} does not match histogram minimum non-zero coverage {:?}",
+                database.min_count, histogram_min_nonzero
+            ),
+        );
+    }
+
+    if let (Some(canon_map), Some(strand_map)) =
+        (&fastq.sample_key_counts, &fastq.sample_key_strand_counts)
+    {
+        let mut triples = Vec::with_capacity(canon_map.len());
+        for (dna_key, canonical_total) in canon_map {
+            let encoded = encode_kmer_u128(dna_key).map_err(|e| {
+                anyhow!("Invalid sampled key DNA '{dna_key}' in fastq-stats JSON: {e}")
+            })?;
+            let (expected_db_count, freq_for_threshold) = if database.canonical {
+                (*canonical_total, *canonical_total)
+            } else {
+                let lit = strand_map.get(dna_key).copied().unwrap_or(0);
+                (lit, lit)
+            };
+            triples.push((encoded, expected_db_count, freq_for_threshold));
+        }
+        let sampled_total = triples.len();
+        // Sorted DB uses mmap binary search (no preload HashMap); unsorted or small DB preloads map once.
+        let preload = !database.sorted || database.report.distinct_kmers <= 50_000;
+        let reader = DatabaseReader::open(&args.database, preload).map_err(|e| {
+            anyhow!("Failed to open RKDB via DatabaseReader for content audit: {e}")
+        })?;
+        let outcome =
+            evaluate_content_sample(&triples, threshold_t, |target| reader.query_encoded(target));
+
+        if !outcome.passed {
+            add_diagnostic(
+                diagnostics,
+                format!(
+                    "Content sample identity check failed: hit={}/{} (Wilson 95% lower bound {:.4}), count_exact={}/{} (fraction {:.4}), T={}, gate requires hit_lower_95>=0.90 and count_exact_fraction>=0.98 (or 100% on small n<30)",
+                    outcome.hit_keys,
+                    outcome.eligible_keys,
+                    outcome.hit_lower_95,
+                    outcome.count_exact_keys,
+                    outcome.eligible_keys,
+                    outcome.count_exact_fraction,
+                    threshold_t
+                ),
+            );
+        }
+
+        Ok((
+            outcome.passed,
+            metadata_ok,
+            ContentIdentityReport {
+                performed: true,
+                database_canonical: database.canonical,
+                database_min_count: database.min_count,
+                count_threshold_t: threshold_t,
+                sampled_keys_total: sampled_total,
+                eligible_keys: outcome.eligible_keys,
+                filtered_low_count: outcome.filtered_low_count,
+                hit_keys: outcome.hit_keys,
+                count_exact_keys: outcome.count_exact_keys,
+                hit_lower_95: Some(outcome.hit_lower_95),
+                count_exact_fraction: Some(outcome.count_exact_fraction),
+                wilson_z_95: 1.959_963_984_540_054,
+                input_file_sha256: fastq.input_file_sha256.clone(),
+                allow_min_count_filter_applied: args.allow_min_count_filter,
+                indistinguishability_boundary: INDISTINGUISHABILITY_BOUNDARY,
+            },
+        ))
+    } else {
+        // Legacy fastq-stats JSON without sampled keys (hand-built audit fixture):
+        // budget and metadata layers still run; content layer marked not performed.
+        Ok((
+            true,
+            metadata_ok,
+            ContentIdentityReport {
+                performed: false,
+                database_canonical: database.canonical,
+                database_min_count: database.min_count,
+                count_threshold_t: threshold_t,
+                sampled_keys_total: 0,
+                eligible_keys: 0,
+                filtered_low_count: 0,
+                hit_keys: 0,
+                count_exact_keys: 0,
+                hit_lower_95: None,
+                count_exact_fraction: None,
+                wilson_z_95: 1.959_963_984_540_054,
+                input_file_sha256: fastq.input_file_sha256.clone(),
+                allow_min_count_filter_applied: args.allow_min_count_filter,
+                indistinguishability_boundary: INDISTINGUISHABILITY_BOUNDARY,
+            },
+        ))
     }
 }
 
@@ -279,6 +449,7 @@ fn read_database(path: &Path) -> Result<DatabaseData> {
     let mut distinct_kmers = 0_u64;
     let mut observations = 0_u64;
     let mut max_coverage = 0_u32;
+    let mut min_count = u32::MAX;
     for index in 0..header.total_kmers {
         let entry = KmerEntry::read_from(&mut reader).with_context(|| {
             format!("Failed to read RKDB entry {index} from {}", path.display())
@@ -293,6 +464,7 @@ fn read_database(path: &Path) -> Result<DatabaseData> {
             .checked_add(u64::from(entry.count))
             .ok_or_else(|| anyhow!("RKDB observation count overflow at entry {index}"))?;
         max_coverage = max_coverage.max(entry.count);
+        min_count = min_count.min(entry.count);
         let frequency = frequencies.entry(entry.count).or_insert(0);
         *frequency = frequency
             .checked_add(1)
@@ -316,6 +488,9 @@ fn read_database(path: &Path) -> Result<DatabaseData> {
             max_coverage,
         },
         frequencies,
+        min_count: if distinct_kmers == 0 { 0 } else { min_count },
+        canonical: header.canonical,
+        sorted: header.sorted,
     })
 }
 
@@ -335,6 +510,7 @@ fn read_histogram(
     };
     let mut rows_strictly_increasing = true;
     let mut frequency_vector_matches = true;
+    let mut min_nonzero_coverage: Option<u64> = None;
     let mut previous_coverage = None;
 
     for (index, line) in reader.lines().enumerate() {
@@ -367,6 +543,10 @@ fn read_histogram(
             .checked_add(1)
             .ok_or_else(|| anyhow!("Histogram row count overflow"))?;
         report.max_coverage = report.max_coverage.max(coverage);
+        if frequency > 0 {
+            min_nonzero_coverage =
+                Some(min_nonzero_coverage.map_or(coverage, |m: u64| m.min(coverage)));
+        }
         report.distinct_kmers = report
             .distinct_kmers
             .checked_add(frequency)
@@ -441,6 +621,7 @@ fn read_histogram(
         report,
         rows_strictly_increasing,
         frequency_vector_matches,
+        min_nonzero_coverage,
     })
 }
 
@@ -450,9 +631,25 @@ fn add_diagnostic(diagnostics: &mut Vec<String>, diagnostic: String) {
     }
 }
 
-fn validate_output(output: &Path) -> Result<()> {
+fn validate_output(output: &Path, overwrite: bool) -> Result<()> {
+    if overwrite {
+        if let Ok(meta) = fs::symlink_metadata(output) {
+            if meta.is_dir() {
+                return Err(anyhow!(ProcessingError::invalid_input(format!(
+                    "Output path is a directory, cannot overwrite with report file: {}",
+                    output.display()
+                ))));
+            }
+        }
+        return Ok(());
+    }
     match fs::symlink_metadata(output) {
-        Ok(_) => bail!("Output path already exists: {}", output.display()),
+        Ok(_) => {
+            return Err(anyhow!(ProcessingError::output_exists(format!(
+                "Output path already exists: {}",
+                output.display()
+            ))));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(error)
@@ -465,7 +662,7 @@ fn validate_output(output: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_report(output: &Path, report: &Report) -> Result<()> {
+fn write_report(output: &Path, report: &Report, overwrite: bool) -> Result<()> {
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -494,8 +691,14 @@ fn write_report(output: &Path, report: &Report) -> Result<()> {
         .as_file()
         .sync_all()
         .context("Failed to synchronize temporary lineage audit")?;
-    temporary
-        .persist_noclobber(output)
-        .map_err(|error| anyhow!("Failed to publish {}: {}", output.display(), error.error))?;
+    if overwrite {
+        temporary
+            .persist(output)
+            .map_err(|error| anyhow!("Failed to publish {}: {}", output.display(), error.error))?;
+    } else {
+        temporary
+            .persist_noclobber(output)
+            .map_err(|error| anyhow!("Failed to publish {}: {}", output.display(), error.error))?;
+    }
     Ok(())
 }
