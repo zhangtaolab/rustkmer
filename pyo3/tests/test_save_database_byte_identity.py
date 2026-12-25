@@ -20,11 +20,11 @@ rayon thread pool is process-global and first-call-wins — a ``threads=4``
 counter built after a ``threads=1`` counter in the same process would silently
 run on the first pool. A fresh process makes the arm's thread count real.
 
-Skips are build-infrastructure only and are split by arm (WR-03): the
+Build-infrastructure inputs are split by arm (WR-03): the
 fixture-only Python arm needs just the committed fixture, so it runs in the
-CI pyo3 job (which never builds the root CLI); the CLI and 1-vs-N arms also
-need the release ``rustkmer`` binary and skip gracefully when it is absent.
-A count/save failure or a sha256 mismatch never skips.
+CI pyo3 job; the CLI and 1-vs-N arms also require the release ``rustkmer``
+binary (built in CI before pytest) and fail clearly when it is absent.
+A count/save failure, absent binary or sha256 mismatch never skips.
 """
 
 import hashlib
@@ -35,10 +35,7 @@ from pathlib import Path
 
 import pytest
 
-try:
-    import pyrustkmer
-except ImportError:
-    pytest.skip("pyrustkmer module not installed", allow_module_level=True)
+import pyrustkmer
 
 # MUST match tests/output_pipeline_tests.rs and tests/golden_generate.rs.
 GOLDEN_INPUT = [
@@ -53,7 +50,7 @@ GOLDEN_INPUT = [
 GOLDEN_SHA = "a5da813e2977157afc4b8c395dc6fbc721516024c52cb257208490e29b796af7"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUSTKMER = REPO_ROOT / "target" / "release" / "rustkmer"
+RUSTKMER = REPO_ROOT / "target" / "release" / ("rustkmer.exe" if sys.platform == "win32" else "rustkmer")
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "golden_k21_canon_sorted.rkdb"
 
 # Fresh-process Python arm. argv: fasta, output db, "1" | "4" | "default".
@@ -90,15 +87,13 @@ def _write_golden_fasta(directory):
 
 
 def _require_fixture():
-    """Skip only when the committed golden fixture is absent (build infra)."""
-    if not FIXTURE.exists():
-        pytest.skip(f"committed golden fixture absent (build infra): {FIXTURE}")
+    """Require the committed golden fixture (fail, never skip)."""
+    assert FIXTURE.is_file(), f"committed golden fixture missing: {FIXTURE}"
 
 
 def _require_cli():
-    """Skip only when the release CLI binary is absent (build infra)."""
-    if not RUSTKMER.exists():
-        pytest.skip(f"release CLI binary absent (build infra): {RUSTKMER}")
+    """Require the release CLI binary (fail, never skip)."""
+    assert RUSTKMER.is_file(), f"release CLI binary missing (build it first): {RUSTKMER}"
 
 
 def _run_python_arm(fasta, out, threads_arg):
@@ -140,11 +135,11 @@ def test_fixture_only_arm_does_not_require_the_cli(monkeypatch):
     _require_fixture()  # must not skip
 
 
-def test_cli_guard_skips_gracefully_when_the_binary_is_absent(monkeypatch):
-    """WR-03: CLI arms skip (not fail) when the release binary is absent."""
+def test_cli_guard_requires_binary_present(monkeypatch):
+    """CLI guard fails closed (never skips) when the release binary is absent."""
     monkeypatch.setattr(sys.modules[__name__], "RUSTKMER",
                         Path("/nonexistent/target/release/rustkmer"))
-    with pytest.raises(pytest.skip.Exception):
+    with pytest.raises(AssertionError):
         _require_cli()
 
 

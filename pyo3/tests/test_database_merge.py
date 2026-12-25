@@ -25,10 +25,7 @@ import re
 
 import pytest
 
-try:
-    import pyrustkmer
-except ImportError:
-    pytest.skip("pyrustkmer module not installed", allow_module_level=True)
+import pyrustkmer
 
 # k used by the fixtures. Small enough that a fixture is cheap to build, large
 # enough that the shared/unique split below produces 110 distinct k-mers.

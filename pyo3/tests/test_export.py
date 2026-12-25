@@ -365,19 +365,21 @@ class TestCsvExport:
 
         count = db.export_to_csv(str(output_file))
 
-        # Try to import and read with pandas (if available)
+        # Always verify with stdlib csv (never skip); also verify pandas if installed.
+        with open(output_file, newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        assert rows or count == 0
+        assert all(set(r.keys()) == {"kmer", "count"} for r in rows)
+        assert len(rows) == count
         try:
             import pandas as pd
-
+        except ImportError:
+            pd = None
+        if pd is not None:
             df = pd.read_csv(output_file)
-
-            # Verify DataFrame structure
             assert list(df.columns) == ["kmer", "count"]
             assert len(df) == count
-            assert df["kmer"].dtype == object or df["kmer"].dtype == str
-            assert df["count"].dtype == int
-        except ImportError:
-            pytest.skip("pandas not available")
+            assert df["count"].dtype.kind in ("i", "u")
 
     def test_export_csv_with_progress_callback(self, tiny_db_path, tmp_path):
         """Test CSV export with progress callback."""
@@ -765,19 +767,23 @@ class TestErrorHandling:
 
         db = pyrustkmer.PyDatabase(tiny_db_path, pyrustkmer.LoadMode.Preload)
 
-        # This test is platform-dependent and may not work on all systems
-        # Skip if we can't create a read-only directory
-        try:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                # Make directory read-only (Unix-like systems)
-                os.chmod(tmpdir, 0o444)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Cross-platform guaranteed failure: exporting beneath a regular file path.
+            blocker = os.path.join(tmpdir, "blocker.txt")
+            Path(blocker).write_text("not a directory")
+            with pytest.raises(Exception):
+                db.export_to_file(os.path.join(blocker, "output.txt"))
 
-                output_file = os.path.join(tmpdir, "output.txt")
-
-                with pytest.raises(Exception):  # Should raise PermissionError
-                    db.export_to_file(output_file)
-        except (OSError, PermissionError):
-            pytest.skip("Cannot create read-only directory on this system")
+            # POSIX non-root read-only directory permission failure.
+            if os.name == "posix" and not (hasattr(os, "geteuid") and os.geteuid() == 0):
+                ro_dir = os.path.join(tmpdir, "readonly")
+                os.mkdir(ro_dir)
+                try:
+                    os.chmod(ro_dir, 0o444)
+                    with pytest.raises(Exception):
+                        db.export_to_file(os.path.join(ro_dir, "output.txt"))
+                finally:
+                    os.chmod(ro_dir, 0o755)
 
     def test_export_with_invalid_limit(self, tiny_db_path, tmp_path):
         """Test export with invalid limit parameter."""

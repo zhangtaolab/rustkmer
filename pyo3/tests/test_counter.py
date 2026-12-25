@@ -7,10 +7,7 @@ from pathlib import Path
 
 import pytest
 
-try:
-    import pyrustkmer
-except ImportError:
-    pytest.skip("pyrustkmer module not installed", allow_module_level=True)
+import pyrustkmer
 
 
 def _revcomp(sequence):
@@ -514,7 +511,7 @@ ACGTACGTACGTACGTACGTACGTACGTACGT
 
     def test_add_from_fasta_bz2_compressed(self, tmp_path):
         """WR-05 regression: bzip2-compressed FASTA must be read correctly."""
-        bz2 = pytest.importorskip("bz2")
+        import bz2
         fasta_file = tmp_path / "test.fasta.bz2"
         fasta_content = b""">seq1
 ACGTACGTACGTACGTACGTACGTACGTACGT
@@ -531,7 +528,7 @@ ACGTACGTACGTACGTACGTACGTACGTACGT
 
     def test_add_from_fasta_xz_compressed(self, tmp_path):
         """WR-05 regression: xz-compressed FASTA must be read correctly."""
-        lzma = pytest.importorskip("lzma")
+        import lzma
         fasta_file = tmp_path / "test.fasta.xz"
         fasta_content = b""">seq1
 ACGTACGTACGTACGTACGTACGTACGTACGT
@@ -649,7 +646,7 @@ IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII
 
     def test_add_from_fastq_bz2_compressed(self, tmp_path):
         """WR-05 regression: bzip2-compressed FASTQ must be read correctly."""
-        bz2 = pytest.importorskip("bz2")
+        import bz2
         fastq_file = tmp_path / "test.fastq.bz2"
         fastq_content = b"""@read1
 ACGTACGTACGTACGTACGTACGTACGTACGT
@@ -667,7 +664,7 @@ IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII
 
     def test_add_from_fastq_xz_compressed(self, tmp_path):
         """WR-05 regression: xz-compressed FASTQ must be read correctly."""
-        lzma = pytest.importorskip("lzma")
+        import lzma
         fastq_file = tmp_path / "test.fastq.xz"
         fastq_content = b"""@read1
 ACGTACGTACGTACGTACGTACGTACGTACGT

@@ -7,10 +7,7 @@ the constructor keeps the documented keyword-only contract.
 
 import pytest
 
-try:
-    import pyrustkmer
-except ImportError:
-    pytest.skip("pyrustkmer module not installed", allow_module_level=True)
+import pyrustkmer
 
 PUBLIC_PYCOUNTER_NAMES = {
     "add_from_fasta",

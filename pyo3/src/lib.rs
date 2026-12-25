@@ -59,7 +59,9 @@ fn pyrustkmer(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[cfg(panic = "abort")]
-compile_error!("pyrustkmer requires panic=unwind so Rust panics become catchable Python exceptions");
+compile_error!(
+    "pyrustkmer requires panic=unwind so Rust panics become catchable Python exceptions"
+);
 
 #[cfg(test)]
 mod panic_unwind_tests {

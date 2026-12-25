@@ -249,3 +249,9 @@ scripts/bench/scratch/
 
 # Local raw-data acceptance runs (FASTQ, RKDB, reports; never commit)
 /data/SRR3265401/
+
+# Coverage databases and LLVM profiles (never commit SQLite coverage files)
+.coverage
+.coverage.*
+*.profraw
+*.profdata

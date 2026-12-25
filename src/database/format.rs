@@ -451,8 +451,38 @@ impl RKDatabase {
         // data_offset = 42 and therefore reads without error.
         if header.data_offset != 42 {
             return Err(crate::error::ProcessingError::new(format!(
-                "Unsupported data_offset {} (expected 42); file may be from an incompatible rustkmer version or corrupt",
-                header.data_offset
+            "Unsupported data_offset {} (expected 42); file may be from an incompatible rustkmer version or corrupt",
+            header.data_offset
+        )));
+        }
+        // Validate declared record count against real file size BEFORE any Vec allocation
+        // so a forged total_kmers cannot force an unbounded `with_capacity` allocation.
+        header
+            .validate()
+            .map_err(crate::error::ProcessingError::invalid_input)?;
+        let file_len = reader
+            .get_ref()
+            .metadata()
+            .map_err(|e| crate::error::ProcessingError::io_error(e.to_string()))?
+            .len();
+        let rec_bytes = header
+            .total_kmers
+            .checked_mul(record_size(header.version, header.kmer_size))
+            .ok_or_else(|| {
+                crate::error::ProcessingError::invalid_input("record byte count overflow")
+            })?;
+        let expected_min = header.data_offset.checked_add(rec_bytes).ok_or_else(|| {
+            crate::error::ProcessingError::invalid_input("expected length overflow")
+        })?;
+        let bad_len = if header.index_offset == 0 {
+            file_len != expected_min
+        } else {
+            file_len < expected_min
+        };
+        if bad_len {
+            return Err(crate::error::ProcessingError::invalid_input(format!(
+                "Database size mismatch: header total_kmers={} expects {} bytes, file has {}",
+                header.total_kmers, expected_min, file_len
             )));
         }
         let actual_data_offset = header.data_offset;
@@ -530,11 +560,18 @@ impl RKDatabase {
         Ok(header)
     }
 
-    /// Load database from file path with memory mapping
+    /// Load database from file path via the real read-only mmap `DatabaseReader`.
     pub fn from_file_path_mapped(path: &std::path::Path) -> crate::error::ProcessingResult<Self> {
-        // For now, fall back to regular file reading
-        // Memory mapping would be implemented here
-        Self::from_file_path(path)
+        let reader = crate::database::reader::DatabaseReader::open(path, false)?;
+        let mut entries = Vec::with_capacity(reader.header().total_kmers as usize);
+        for idx in 0..reader.header().total_kmers {
+            entries.push(reader.entry_at(idx)?);
+        }
+        Ok(Self {
+            header: reader.header().clone(),
+            entries,
+            file_path: Some(path.to_path_buf()),
+        })
     }
 
     /// Read database from a reader

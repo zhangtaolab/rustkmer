@@ -1,235 +1,31 @@
-//! High-performance prefix query engine for Python
-//!
-//! This module provides a dedicated prefix query engine that can be used
-//! independently for high-performance k-mer prefix queries.
-
-// Allow deprecated methods for backward compatibility
-#![allow(deprecated)]
+//! Prefix query Python bindings over the unified core `DatabaseReader`.
 
 use pyo3::prelude::*;
-use rustkmer::database::format::RKDatabase;
-use rustkmer::database::prefix_query_optimized::{
-    extract_hybrid_by_pattern, extract_prefix_optimized, parse_hybrid_pattern,
-};
+use rustkmer::database::reader::DatabaseReader;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
 
-/// High-performance prefix query engine
-#[pyclass]
-pub struct PyPrefixQuery {
-    /// Database path
-    database_path: String,
-    /// Loaded database
-    rk_database: Option<RKDatabase>,
-    /// K-mer size
-    kmer_size: usize,
+fn py_invalid(e: rustkmer::error::ProcessingError) -> PyErr {
+    PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string())
 }
 
-#[pymethods]
-impl PyPrefixQuery {
-    /// Create a new prefix query engine
-    #[new]
-    fn new(database_path: &Bound<'_, pyo3::types::PyString>) -> PyResult<Self> {
-        let db_path = database_path.to_string();
-
-        // Load the database
-        let database = match RKDatabase::from_file_path(Path::new(&db_path)) {
-            Ok(db) => db,
-            Err(e) => {
-                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                    "Failed to load database: {}",
-                    e
-                )));
-            }
-        };
-
-        let kmer_size = database.kmer_size();
-
-        Ok(Self {
-            database_path: db_path,
-            rk_database: Some(database),
-            kmer_size,
-        })
-    }
-
-    /// Perform optimized prefix query
-    #[pyo3(signature = (prefix))]
-    fn query_prefix(
-        &self,
-        prefix: &Bound<'_, pyo3::types::PyString>,
-    ) -> PyResult<HashMap<String, String>> {
-        self.query_prefix_string(&prefix.to_string())
-    }
-
-    /// Perform optimized prefix query with string input
-    fn query_prefix_string(&self, prefix: &str) -> PyResult<HashMap<String, String>> {
-        if let Some(ref db) = self.rk_database {
-            // Return empty result for empty prefix instead of error
-            if prefix.trim().is_empty() {
-                return Ok(std::collections::HashMap::new());
-            }
-
-            if !prefix
-                .chars()
-                .all(|c| matches!(c.to_ascii_uppercase(), 'A' | 'T' | 'C' | 'G'))
-            {
-                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                    "Prefix contains invalid characters (only A, T, C, G allowed)",
-                ));
-            }
-
-            let prefix_upper = prefix.to_uppercase();
-
-            // Execute optimized query
-            let result = match extract_prefix_optimized(db, &prefix_upper) {
-                Ok(result) => result,
-                Err(e) => {
-                    return Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
-                        "Prefix query failed: {}",
-                        e
-                    )));
-                }
-            };
-
-            let matches_map: HashMap<String, String> = result
-                .matches
-                .into_iter()
-                .map(|(kmer, count)| (kmer, count.to_string()))
-                .collect();
-            Ok(matches_map)
-        } else {
-            Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                "Database not loaded",
-            ))
-        }
-    }
-
-    /// Perform hybrid pattern query
-    #[pyo3(signature = (pattern))]
-    fn query_hybrid(
-        &self,
-        pattern: &Bound<'_, pyo3::types::PyString>,
-    ) -> PyResult<HashMap<String, String>> {
-        let pattern_str = pattern.to_string();
-
-        // Validate pattern
-        if pattern_str.trim().is_empty() {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                "Pattern cannot be empty",
-            ));
-        }
-
-        let pattern_upper = pattern_str.to_uppercase();
-
-        if let Some(ref db) = self.rk_database {
-            // Execute hybrid query
-            let result = match extract_hybrid_by_pattern(db, &pattern_upper) {
-                Ok(result) => result,
-                Err(e) => {
-                    return Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
-                        "Hybrid query failed: {}",
-                        e
-                    )));
-                }
-            };
-
-            let matches_map: HashMap<String, String> = result
-                .matches
-                .into_iter()
-                .map(|(kmer, count)| (kmer, count.to_string()))
-                .collect();
-            Ok(matches_map)
-        } else {
-            Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                "Database not loaded",
-            ))
-        }
-    }
-
-    /// Parse hybrid pattern without executing query
-    #[pyo3(signature = (pattern))]
-    fn parse_pattern(
-        &self,
-        pattern: &Bound<'_, pyo3::types::PyString>,
-    ) -> PyResult<HashMap<String, String>> {
-        let pattern_str = pattern.to_string();
-        let pattern_upper = pattern_str.to_uppercase();
-
-        let result = match parse_hybrid_pattern(&pattern_upper) {
-            Ok(pattern) => {
-                let mut info = HashMap::new();
-                info.insert("prefix".to_string(), pattern.prefix);
-                info.insert("suffix".to_string(), pattern.suffix);
-                info.insert("n_count".to_string(), pattern.n_count.to_string());
-                info.insert("total_length".to_string(), pattern.total_length.to_string());
-                info.insert(
-                    "n_positions".to_string(),
-                    format!("{:?}", pattern.n_positions),
-                );
-                info
-            }
-            Err(e) => {
-                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                    "Pattern parsing failed: {}",
-                    e
-                )));
-            }
-        };
-
-        Ok(result)
-    }
-
-    /// Get database information
-    fn database_info(&self) -> HashMap<String, String> {
-        let mut info = HashMap::new();
-        info.insert("database_path".to_string(), self.database_path.clone());
-        info.insert("kmer_size".to_string(), self.kmer_size.to_string());
-        info.insert(
-            "is_loaded".to_string(),
-            self.rk_database.is_some().to_string(),
-        );
-        info
-    }
-
-    /// Check if database is loaded
-    fn is_loaded(&self) -> bool {
-        self.rk_database.is_some()
-    }
-
-    /// Get k-mer size
-    fn kmer_size(&self) -> usize {
-        self.kmer_size
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "PyPrefixQuery(database='{}', kmer_size={}, loaded={})",
-            self.database_path,
-            self.kmer_size,
-            self.rk_database.is_some()
-        )
-    }
-}
-
-/// Query result with performance metrics
+/// Prefix query result with performance metrics (`results` values are int counts).
 #[pyclass]
 pub struct PyPrefixQueryMetrics {
-    /// Query results
-    pub results: HashMap<String, String>,
-    /// Execution time in milliseconds
+    pub results: HashMap<String, u64>,
     pub execution_time_ms: u64,
-    /// Memory block information
     pub start_index: usize,
     pub end_index: usize,
     pub block_size: usize,
-    /// Total matches found
     pub total_matches: usize,
 }
 
 #[pymethods]
 impl PyPrefixQueryMetrics {
     #[getter]
-    fn results(&self) -> HashMap<String, String> {
+    fn results(&self) -> HashMap<String, u64> {
         self.results.clone()
     }
 
@@ -266,232 +62,216 @@ impl PyPrefixQueryMetrics {
     }
 }
 
+/// Prefix query helper for Python.
+#[pyclass]
+pub struct PyPrefixQuery {
+    pub(crate) database_path: String,
+    pub(crate) reader: Arc<DatabaseReader>,
+    pub(crate) kmer_size: usize,
+}
+
+// Private Rust helpers outside `#[pymethods]`.
+impl PyPrefixQuery {
+    pub(crate) fn prefix_map(&self, prefix: &str) -> PyResult<HashMap<String, u64>> {
+        if prefix.trim().is_empty() {
+            return Ok(HashMap::new());
+        }
+        Ok(self
+            .reader
+            .query_prefix(prefix)
+            .map_err(py_invalid)?
+            .matches
+            .into_iter()
+            .collect())
+    }
+
+    fn hybrid_map(&self, pattern: &str) -> PyResult<HashMap<String, u64>> {
+        if pattern.trim().is_empty() {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "Pattern cannot be empty",
+            ));
+        }
+        Ok(self
+            .reader
+            .query_pattern(pattern)
+            .map_err(py_invalid)?
+            .into_iter()
+            .collect())
+    }
+
+    fn metrics_from(
+        results: HashMap<String, u64>,
+        elapsed_ms: u64,
+        start_index: usize,
+        end_index: usize,
+    ) -> PyPrefixQueryMetrics {
+        let total_matches = results.len();
+        PyPrefixQueryMetrics {
+            results,
+            execution_time_ms: elapsed_ms,
+            start_index,
+            end_index: end_index.max(start_index),
+            block_size: end_index.saturating_sub(start_index),
+            total_matches,
+        }
+    }
+
+    fn prefix_metrics_for(&self, prefix: &str) -> PyResult<PyPrefixQueryMetrics> {
+        let t = Instant::now();
+        let res = self.reader.query_prefix(prefix).map_err(py_invalid)?;
+        let ms = t.elapsed().as_millis() as u64;
+        let map = res.matches.into_iter().collect();
+        Ok(Self::metrics_from(map, ms, res.start_index, res.end_index))
+    }
+
+    fn hybrid_metrics_for(&self, pattern: &str) -> PyResult<PyPrefixQueryMetrics> {
+        let t = Instant::now();
+        let pairs = self.hybrid_map(pattern)?;
+        let len = pairs.len();
+        let ms = t.elapsed().as_millis() as u64;
+        Ok(Self::metrics_from(pairs, ms, 0, len))
+    }
+}
+
+#[pymethods]
+impl PyPrefixQuery {
+    #[new]
+    fn new(database_path: PathBuf) -> PyResult<Self> {
+        let reader = DatabaseReader::open(&database_path, true).map_err(|e| {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                "Failed to load database: {}",
+                e
+            ))
+        })?;
+        let kmer_size = reader.kmer_size();
+        Ok(Self {
+            database_path: database_path.to_string_lossy().into_owned(),
+            reader: Arc::new(reader),
+            kmer_size,
+        })
+    }
+
+    #[pyo3(signature = (prefix))]
+    fn query_prefix(&self, prefix: &str) -> PyResult<HashMap<String, u64>> {
+        self.prefix_map(prefix)
+    }
+
+    #[pyo3(signature = (pattern))]
+    fn query_hybrid(&self, pattern: &str) -> PyResult<HashMap<String, u64>> {
+        self.hybrid_map(pattern)
+    }
+
+    #[pyo3(signature = (pattern))]
+    fn parse_pattern(&self, pattern: &str) -> PyResult<HashMap<String, String>> {
+        let parsed = rustkmer::database::prefix_query_optimized::parse_hybrid_pattern(
+            &pattern.to_ascii_uppercase(),
+        )
+        .map_err(|e| {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                "Pattern parsing failed: {}",
+                e
+            ))
+        })?;
+        let mut info = HashMap::new();
+        info.insert("prefix".to_string(), parsed.prefix);
+        info.insert("suffix".to_string(), parsed.suffix);
+        info.insert("n_count".to_string(), parsed.n_count.to_string());
+        info.insert("total_length".to_string(), parsed.total_length.to_string());
+        info.insert(
+            "n_positions".to_string(),
+            format!("{:?}", parsed.n_positions),
+        );
+        Ok(info)
+    }
+
+    fn database_info(&self) -> HashMap<String, String> {
+        let mut info = HashMap::new();
+        info.insert("database_path".to_string(), self.database_path.clone());
+        info.insert("kmer_size".to_string(), self.kmer_size.to_string());
+        info.insert("is_loaded".to_string(), "true".to_string());
+        info
+    }
+
+    fn is_loaded(&self) -> bool {
+        true
+    }
+
+    fn kmer_size(&self) -> usize {
+        self.kmer_size
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "PyPrefixQuery(database='{}', kmer_size={}, loaded=true)",
+            self.database_path, self.kmer_size
+        )
+    }
+}
+
 /// Extended prefix query with detailed metrics
 #[pyclass]
 pub struct PyExtendedPrefixQuery {
-    /// Base query engine
     query_engine: PyPrefixQuery,
 }
 
-#[allow(deprecated)]
 #[pymethods]
 impl PyExtendedPrefixQuery {
-    /// Create a new extended prefix query engine
     #[new]
-    fn new(database_path: &Bound<'_, pyo3::types::PyString>) -> PyResult<Self> {
-        let query_engine = PyPrefixQuery::new(database_path)?;
-        Ok(Self { query_engine })
+    fn new(database_path: PathBuf) -> PyResult<Self> {
+        Ok(Self {
+            query_engine: PyPrefixQuery::new(database_path)?,
+        })
     }
 
-    /// Query prefix with detailed metrics
-    #[allow(deprecated)]
-    #[deprecated(since = "2.0.0", note = "Use `query_prefix_metrics()` instead")]
     #[pyo3(signature = (prefix))]
-    fn query_with_metrics(
-        &self,
-        prefix: &Bound<'_, pyo3::types::PyString>,
-    ) -> PyResult<PyPrefixQueryMetrics> {
-        use std::time::Instant;
-
-        let start_time = Instant::now();
-
-        // Perform query
-        let results = self.query_engine.query_prefix(prefix)?;
-        let execution_time = start_time.elapsed().as_millis() as u64;
-
-        let start_index = 0;
-        let end_index = results.len();
-        let block_size = end_index - start_index;
-        let total_matches = results.len();
-
-        Ok(PyPrefixQueryMetrics {
-            results,
-            execution_time_ms: execution_time,
-            start_index,
-            end_index,
-            block_size,
-            total_matches,
-        })
+    fn query_with_metrics(&self, prefix: &str) -> PyResult<PyPrefixQueryMetrics> {
+        self.query_engine.prefix_metrics_for(prefix)
     }
 
-    /// Query hybrid pattern with detailed metrics
-    #[allow(deprecated)]
-    #[deprecated(since = "2.0.0", note = "Use `query_hybrid_metrics()` instead")]
     #[pyo3(signature = (pattern))]
-    fn query_hybrid_with_metrics(
-        &self,
-        pattern: &Bound<'_, pyo3::types::PyString>,
-    ) -> PyResult<PyPrefixQueryMetrics> {
-        use std::time::Instant;
-
-        let start_time = Instant::now();
-
-        // Perform query
-        let results = self.query_engine.query_hybrid(pattern)?;
-        let execution_time = start_time.elapsed().as_millis() as u64;
-
-        let start_index = 0;
-        let end_index = results.len();
-        let block_size = end_index - start_index;
-        let total_matches = results.len();
-
-        Ok(PyPrefixQueryMetrics {
-            results,
-            execution_time_ms: execution_time,
-            start_index,
-            end_index,
-            block_size,
-            total_matches,
-        })
+    fn query_hybrid_with_metrics(&self, pattern: &str) -> PyResult<PyPrefixQueryMetrics> {
+        self.query_engine.hybrid_metrics_for(pattern)
     }
 
-    /// Query prefix with metrics using string input
-    #[allow(deprecated)]
-    #[deprecated(since = "2.0.0", note = "Use `query_prefix_metrics_string()` instead")]
     #[pyo3(signature = (prefix))]
     fn query_with_metrics_string(&self, prefix: &str) -> PyResult<PyPrefixQueryMetrics> {
-        use std::time::Instant;
-
-        let start_time = Instant::now();
-
-        // Perform query
-        let results = self.query_engine.query_prefix_string(prefix)?;
-        let execution_time = start_time.elapsed().as_millis() as u64;
-
-        let start_index = 0;
-        let end_index = results.len();
-        let block_size = end_index - start_index;
-        let total_matches = results.len();
-
-        Ok(PyPrefixQueryMetrics {
-            results,
-            execution_time_ms: execution_time,
-            start_index,
-            end_index,
-            block_size,
-            total_matches,
-        })
+        self.query_engine.prefix_metrics_for(prefix)
     }
 
-    /// Batch query multiple prefixes
-    #[allow(deprecated)]
-    #[deprecated(since = "2.0.0", note = "Use `query_prefix_batch_metrics()` instead")]
     #[pyo3(signature = (prefixes))]
     fn batch_query(
         &self,
         prefixes: Vec<String>,
     ) -> PyResult<HashMap<String, PyPrefixQueryMetrics>> {
-        let mut results = HashMap::new();
-
-        for prefix in prefixes {
-            let metrics = self.query_with_metrics_string(&prefix)?;
-            results.insert(prefix, metrics);
-        }
-
-        Ok(results)
+        self.query_prefix_batch_metrics(prefixes)
     }
 
-    // ===== 统一API命名方法 =====
-
-    /// 前缀查询带指标 - 统一命名版本
     #[pyo3(signature = (prefix))]
-    fn query_prefix_metrics(
-        &self,
-        prefix: &Bound<'_, pyo3::types::PyString>,
-    ) -> PyResult<PyPrefixQueryMetrics> {
-        use std::time::Instant;
-
-        let start_time = Instant::now();
-        let prefix_str = prefix.to_string().to_uppercase();
-
-        // Perform query - call base implementation directly
-        let results = self.query_engine.query_prefix_string(&prefix_str)?;
-        let execution_time = start_time.elapsed().as_millis() as u64;
-
-        let start_index = 0;
-        let end_index = results.len();
-        let block_size = end_index - start_index;
-        let total_matches = results.len();
-
-        Ok(PyPrefixQueryMetrics {
-            results,
-            execution_time_ms: execution_time,
-            start_index,
-            end_index,
-            block_size,
-            total_matches,
-        })
+    fn query_prefix_metrics(&self, prefix: &str) -> PyResult<PyPrefixQueryMetrics> {
+        self.query_engine.prefix_metrics_for(prefix)
     }
 
-    /// 混合模式查询带指标 - 统一命名版本
     #[pyo3(signature = (pattern))]
-    fn query_hybrid_metrics(
-        &self,
-        pattern: &Bound<'_, pyo3::types::PyString>,
-    ) -> PyResult<PyPrefixQueryMetrics> {
-        use std::time::Instant;
-
-        let start_time = Instant::now();
-
-        // Perform query - call base implementation directly
-        let results = self.query_engine.query_hybrid(pattern)?;
-        let execution_time = start_time.elapsed().as_millis() as u64;
-
-        let start_index = 0;
-        let end_index = results.len();
-        let block_size = end_index - start_index;
-        let total_matches = results.len();
-
-        Ok(PyPrefixQueryMetrics {
-            results,
-            execution_time_ms: execution_time,
-            start_index,
-            end_index,
-            block_size,
-            total_matches,
-        })
+    fn query_hybrid_metrics(&self, pattern: &str) -> PyResult<PyPrefixQueryMetrics> {
+        self.query_engine.hybrid_metrics_for(pattern)
     }
 
-    /// 前缀查询带指标（字符串输入）- 统一命名版本
     #[pyo3(signature = (prefix))]
     fn query_prefix_metrics_string(&self, prefix: &str) -> PyResult<PyPrefixQueryMetrics> {
-        use std::time::Instant;
-
-        let start_time = Instant::now();
-
-        // Perform query - call base implementation directly
-        let results = self.query_engine.query_prefix_string(prefix)?;
-        let execution_time = start_time.elapsed().as_millis() as u64;
-
-        let start_index = 0;
-        let end_index = results.len();
-        let block_size = end_index - start_index;
-        let total_matches = results.len();
-
-        Ok(PyPrefixQueryMetrics {
-            results,
-            execution_time_ms: execution_time,
-            start_index,
-            end_index,
-            block_size,
-            total_matches,
-        })
+        self.query_engine.prefix_metrics_for(prefix)
     }
 
-    /// 批量前缀查询带指标 - 统一命名版本
     #[pyo3(signature = (prefixes))]
     fn query_prefix_batch_metrics(
         &self,
         prefixes: Vec<String>,
     ) -> PyResult<HashMap<String, PyPrefixQueryMetrics>> {
-        let mut results = HashMap::new();
-
-        for prefix in prefixes {
-            let metrics = self.query_prefix_metrics_string(&prefix)?;
-            results.insert(prefix, metrics);
+        let mut out = HashMap::with_capacity(prefixes.len());
+        for p in prefixes {
+            let m = self.query_engine.prefix_metrics_for(&p)?;
+            out.insert(p, m);
         }
-
-        Ok(results)
+        Ok(out)
     }
 
     fn __repr__(&self) -> String {
