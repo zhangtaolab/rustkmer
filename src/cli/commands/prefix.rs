@@ -217,47 +217,40 @@ fn output_table(
 }
 
 /// Output results in JSON format
-fn output_json(
-    writer: &mut Box<dyn Write>,
+fn output_json<W: Write + ?Sized>(
+    writer: &mut W,
     matches: &[(String, u64)],
     memory_info: &MemoryBlockInfo,
     args: &PrefixQueryArgs,
 ) -> ProcessingResult<()> {
-    let matches_json: Vec<String> = matches
+    // Serialize via serde_json so Windows paths with backslashes and quotes are
+    // always valid JSON (manual format! interpolation emitted invalid escapes).
+    let matches_json: Vec<serde_json::Value> = matches
         .iter()
-        .map(|(kmer, count)| format!(r#"{{"kmer": "{}", "count": {}}}"#, kmer, count))
+        .map(|(kmer, count)| serde_json::json!({ "kmer": kmer, "count": count }))
         .collect();
-
-    let json_output = format!(
-        r#"{{
-  "query": {{
-    "prefix": "{}",
-    "database": "{}"
-  }},
-  "results": {{
-    "matches": [{}],
-    "total_matches": {}
-  }},
-  "performance": {{
-    "memory_block": {{
-      "start_index": {},
-      "end_index": {},
-      "block_size": {},
-      "is_sorted": {}
-    }}
-  }}
-}}"#,
-        args.pattern,
-        args.database,
-        matches_json.join(", "),
-        matches.len(),
-        memory_info.start_index,
-        memory_info.end_index,
-        memory_info.block_size,
-        memory_info.is_sorted
-    );
-
-    writeln!(writer, "{}", json_output)?;
+    let value = serde_json::json!({
+        "query": {
+            "prefix": args.pattern,
+            "database": args.database,
+        },
+        "results": {
+            "matches": matches_json,
+            "total_matches": matches.len(),
+        },
+        "performance": {
+            "memory_block": {
+                "start_index": memory_info.start_index,
+                "end_index": memory_info.end_index,
+                "block_size": memory_info.block_size,
+                "is_sorted": memory_info.is_sorted,
+            }
+        }
+    });
+    serde_json::to_writer_pretty(&mut *writer, &value).map_err(|e| {
+        ProcessingError::io_error(format!("Failed to serialize prefix JSON: {}", e))
+    })?;
+    writeln!(writer)?;
     Ok(())
 }
 
@@ -335,6 +328,39 @@ mod tests {
         // Test invalid prefix
         assert!(validate_prefix("").is_err());
         assert!(validate_prefix("ATCGNN").is_err());
+    }
+
+    #[test]
+    fn output_json_escapes_windows_backslash_paths() {
+        let mem = MemoryBlockInfo {
+            start_index: 0,
+            end_index: 1,
+            block_size: 1,
+            is_sorted: true,
+        };
+        let args = PrefixQueryArgs {
+            database: r"D:\a\_temp\db folder\test.rkdb".to_string(),
+            pattern: "AA".to_string(),
+            prefix: Some("AA".to_string()),
+            hybrid: false,
+            format: "json".to_string(),
+            output: None,
+            verbose: false,
+            quiet: true,
+            profile: false,
+            min_count: None,
+            max_count: None,
+        };
+        let mut raw = Vec::new();
+        output_json(&mut raw, &[("AAATTT".to_string(), 10)], &mem, &args).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&raw).expect("valid JSON with backslashes");
+        assert_eq!(
+            parsed["query"]["database"],
+            r"D:\a\_temp\db folder\test.rkdb"
+        );
+        assert_eq!(parsed["results"]["matches"][0]["kmer"], "AAATTT");
+        assert_eq!(parsed["results"]["total_matches"], 1);
     }
 
     fn validate_prefix(prefix: &str) -> ProcessingResult<()> {
