@@ -310,7 +310,7 @@ fn read_text_counts(path: &Path) -> BTreeMap<String, u32> {
     let content = fs::read_to_string(path).expect("read text count table");
     content
         .lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
             let (sequence, count) = line
                 .split_once('\t')

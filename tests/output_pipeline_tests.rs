@@ -271,7 +271,10 @@ fn sorted_output_is_byte_identical_across_thread_counts() {
 fn read_text_map(path: &Path) -> BTreeMap<String, u32> {
     let content = fs::read_to_string(path).expect("read text output");
     let mut map = BTreeMap::new();
-    for line in content.lines().filter(|line| !line.is_empty()) {
+    for line in content
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
         let (sequence, count) = line
             .split_once('\t')
             .unwrap_or_else(|| panic!("malformed count line: {line:?}"));
@@ -322,7 +325,7 @@ fn text_output_is_sorted_by_numeric_key() {
     let content = fs::read_to_string(&out).expect("read text output");
     let sequences: Vec<&str> = content
         .lines()
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
             line.split_once('\t')
                 .unwrap_or_else(|| panic!("malformed count line: {line:?}"))

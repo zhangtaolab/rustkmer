@@ -7,8 +7,8 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use crate::cli::args::Args;
-use crate::database::{format::DatabaseHeader, DatabaseQuery};
-use crate::error::{KmerError, ProcessingResult};
+use crate::database::{format::DatabaseHeader, UnifiedQueryReader};
+use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::io::fasta::{validate_fasta_file, FastaProcessor};
 
 /// Execute the query command
@@ -23,6 +23,7 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
             interactive,
             load,
             no_load,
+            only_present,
         } => {
             // Validate input parameters
             if kmers.is_empty() && sequence.is_none() && batch.is_none() && !interactive {
@@ -37,10 +38,8 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
             let preload =
                 *load || (!*no_load && (*interactive || sequence.is_some() || batch.is_some()));
 
-            // Open database
-            let mut db_query = DatabaseQuery::open(database, preload).map_err(|e| {
-                KmerError::ProcessingError(format!("Failed to open database: {}", e))
-            })?;
+            // Open database (strict content sniffing; preserves INPUT_INVALID exit code 4)
+            let mut db_query = UnifiedQueryReader::open(database, preload)?;
 
             // Output setup
             let mut writer: Box<dyn Write> = if let Some(output_file) = output {
@@ -61,11 +60,21 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
                 handle_sequence_query(&mut db_query, &mut writer, sequence_file, &db_info)?;
             } else if let Some(batch_file) = batch {
                 let db_info = db_query.get_info().clone();
-                handle_batch_query(&mut db_query, &mut writer, batch_file, &db_info)?;
+                handle_batch_query(
+                    &mut db_query,
+                    &mut writer,
+                    batch_file,
+                    &db_info,
+                    *only_present,
+                )?;
             } else if !kmers.is_empty() {
                 let db_info = db_query.get_info().clone();
-                handle_kmer_queries(&mut db_query, &mut writer, kmers, &db_info)?;
+                handle_kmer_queries(&mut db_query, &mut writer, kmers, &db_info, *only_present)?;
             }
+
+            writer
+                .flush()
+                .map_err(|e| ProcessingError::with_context("Failed to flush query output", e))?;
 
             Ok(())
         }
@@ -77,10 +86,11 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
 
 /// Handle individual k-mer queries
 fn handle_kmer_queries(
-    db_query: &mut DatabaseQuery,
+    db_query: &mut UnifiedQueryReader,
     writer: &mut Box<dyn Write>,
     kmers: &[String],
     db_info: &DatabaseHeader,
+    only_present: bool,
 ) -> ProcessingResult<()> {
     eprintln!(
         "Querying {} k-mers from database (k={})...",
@@ -88,19 +98,34 @@ fn handle_kmer_queries(
         db_info.kmer_size
     );
 
-    let results = db_query.query_multiple(kmers)?;
+    let query_keys: Vec<String> = kmers
+        .iter()
+        .filter(|k| k.len() == db_info.kmer_size as usize)
+        .cloned()
+        .collect();
+    let batch_results = db_query.query_multiple(&query_keys)?;
+    let mut results_iter = batch_results.into_iter();
 
-    for (kmer, count) in results {
-        if count > 0 {
-            writeln!(writer, "{}\t{}", kmer, count)
-                .map_err(|e| KmerError::FileWriteError(format!("Failed to write result: {}", e)))?;
-        } else {
-            // Show invalid k-mer error instead of 0 count
-            if kmer.len() != db_info.kmer_size as usize {
-                writeln!(writer, "Invalid mer '{}'", kmer).map_err(|e| {
-                    KmerError::FileWriteError(format!("Failed to write error: {}", e))
-                })?;
+    for kmer in kmers {
+        if kmer.len() != db_info.kmer_size as usize {
+            eprintln!(
+                "Warning: k-mer '{}' length {} != database k={}, reporting count 0",
+                kmer,
+                kmer.len(),
+                db_info.kmer_size
+            );
+            if !only_present {
+                writeln!(writer, "{}\t0", kmer)
+                    .map_err(|e| ProcessingError::with_context("Failed to write result", e))?;
             }
+            continue;
+        }
+        let (_, count) = results_iter
+            .next()
+            .expect("one result per valid-length query key");
+        if count > 0 || !only_present {
+            writeln!(writer, "{}\t{}", kmer, count)
+                .map_err(|e| ProcessingError::with_context("Failed to write result", e))?;
         }
     }
 
@@ -110,10 +135,11 @@ fn handle_kmer_queries(
 
 /// Handle batch query from file
 fn handle_batch_query(
-    db_query: &mut DatabaseQuery,
+    db_query: &mut UnifiedQueryReader,
     writer: &mut Box<dyn Write>,
     batch_file: &str,
     _db_info: &DatabaseHeader,
+    only_present: bool,
 ) -> ProcessingResult<()> {
     eprintln!("Querying k-mers from batch file: {}", batch_file);
 
@@ -176,9 +202,11 @@ fn handle_batch_query(
         for (kmer, count) in results {
             total_queries += 1;
 
-            // Always output the k-mer with its count (0 if not found)
-            writeln!(writer, "{}\t{}", kmer, count)
-                .map_err(|e| KmerError::FileWriteError(format!("Failed to write result: {}", e)))?;
+            // Always output the k-mer with its count (0 if not found), unless --only-present
+            if count > 0 || !only_present {
+                writeln!(writer, "{}\t{}", kmer, count)
+                    .map_err(|e| ProcessingError::with_context("Failed to write result", e))?;
+            }
 
             if count > 0 {
                 found_kmers += 1;
@@ -195,7 +223,7 @@ fn handle_batch_query(
 
 /// Handle sequence file queries
 fn handle_sequence_query(
-    db_query: &mut DatabaseQuery,
+    db_query: &mut UnifiedQueryReader,
     writer: &mut Box<dyn Write>,
     sequence_file: &str,
     db_info: &DatabaseHeader,
@@ -253,7 +281,7 @@ fn handle_sequence_query(
 
 /// Handle interactive query mode
 fn handle_interactive_mode(
-    db_query: &mut DatabaseQuery,
+    db_query: &mut UnifiedQueryReader,
     writer: &mut Box<dyn Write>,
     db_info: &DatabaseHeader,
 ) -> ProcessingResult<()> {
@@ -276,19 +304,26 @@ fn handle_interactive_mode(
         let kmer_strings: Vec<&str> = trimmed.split_whitespace().collect();
 
         for kmer_str in kmer_strings {
+            if kmer_str.len() != db_info.kmer_size as usize {
+                eprintln!(
+                    "Warning: k-mer '{}' length {} != database k={}, reporting count 0",
+                    kmer_str,
+                    kmer_str.len(),
+                    db_info.kmer_size
+                );
+                writeln!(writer, "{}\t0", kmer_str)?;
+                continue;
+            }
             match db_query.query_kmer(kmer_str) {
                 Ok(Some(count)) => {
                     writeln!(writer, "{}\t{}", kmer_str, count)?;
                 }
                 Ok(None) => {
-                    if kmer_str.len() != db_info.kmer_size as usize {
-                        writeln!(writer, "Invalid mer '{}'", kmer_str)?;
-                    } else {
-                        writeln!(writer, "{}\t0", kmer_str)?;
-                    }
+                    writeln!(writer, "{}\t0", kmer_str)?;
                 }
                 Err(e) => {
-                    writeln!(writer, "Error querying '{}': {}", kmer_str, e)?;
+                    eprintln!("Query failed for '{}': {}", kmer_str, e);
+                    return Err(e);
                 }
             }
         }
@@ -385,6 +420,7 @@ mod tests {
                 load: false,
                 no_load: false,
                 batch: None,
+                only_present: false,
             },
         };
 
@@ -404,6 +440,7 @@ mod tests {
                 load: false,
                 no_load: false,
                 batch: None,
+                only_present: false,
             },
         };
 
@@ -423,6 +460,7 @@ mod tests {
                 load: false,
                 no_load: false,
                 batch: None,
+                only_present: false,
             },
         };
 

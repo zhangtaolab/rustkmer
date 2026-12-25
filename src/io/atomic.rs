@@ -23,6 +23,8 @@ pub enum OverwritePolicy {
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const BUFFER_CAPACITY: usize = 64 * 1024;
+/// 16 MiB buffer capacity for large database streaming writers.
+pub const LARGE_BUFFER_CAPACITY: usize = 16 * 1024 * 1024;
 
 /// Buffered writer writing to a staging temporary file until `commit()`.
 pub struct AtomicFileWriter {
@@ -36,6 +38,15 @@ pub struct AtomicFileWriter {
 impl AtomicFileWriter {
     /// Create a new staging writer for `dest_path` according to `policy`.
     pub fn new(dest_path: &Path, policy: OverwritePolicy) -> Result<Self, ProcessingError> {
+        Self::with_capacity(dest_path, policy, BUFFER_CAPACITY)
+    }
+
+    /// Create a staging writer with an explicit `BufWriter` capacity in bytes.
+    pub fn with_capacity(
+        dest_path: &Path,
+        policy: OverwritePolicy,
+        buffer_capacity: usize,
+    ) -> Result<Self, ProcessingError> {
         let parent = match dest_path.parent() {
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
@@ -63,12 +74,16 @@ impl AtomicFileWriter {
             let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let tmp_name = format!(".{}.tmp.{}.{}", base_name, pid, seq);
             let tmp_path = parent.join(tmp_name);
-            match OpenOptions::new().write(true).create_new(true).open(&tmp_path) {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+            {
                 Ok(file) => {
                     return Ok(Self {
                         dest_path: dest_path.to_path_buf(),
                         tmp_path,
-                        inner: Some(BufWriter::with_capacity(BUFFER_CAPACITY, file)),
+                        inner: Some(BufWriter::with_capacity(buffer_capacity.max(1), file)),
                         policy,
                         committed: false,
                     });
@@ -89,12 +104,12 @@ impl AtomicFileWriter {
 
     /// Flush, fsync, close, and atomically move the staging file to the destination.
     pub fn commit(mut self) -> Result<(), ProcessingError> {
-        let mut writer = self.inner.take().expect("inner writer present before commit");
+        let mut writer = self
+            .inner
+            .take()
+            .expect("inner writer present before commit");
         writer.flush().map_err(Self::io_err)?;
-        writer
-            .get_ref()
-            .sync_data()
-            .map_err(Self::io_err)?;
+        writer.get_ref().sync_data().map_err(Self::io_err)?;
         // Close underlying OS file handle before renaming (required on Windows).
         drop(writer.into_inner());
 
@@ -182,7 +197,11 @@ mod tests {
 
         assert_eq!(fs::read(&dest).unwrap(), b"hello atomic world");
         let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(entries.len(), 1, "staging temp file must be gone after commit");
+        assert_eq!(
+            entries.len(),
+            1,
+            "staging temp file must be gone after commit"
+        );
     }
 
     #[test]
@@ -228,7 +247,9 @@ mod tests {
         let mut second = AtomicFileWriter::new(&dest2, OverwritePolicy::NoClobber).unwrap();
         second.write_all(b"SECOND").unwrap();
         first.commit().unwrap();
-        let err2 = second.commit().expect_err("second NoClobber commit must fail");
+        let err2 = second
+            .commit()
+            .expect_err("second NoClobber commit must fail");
         assert_eq!(err2.exit_code(), Some(3));
         assert_eq!(fs::read(&dest2).unwrap(), b"FIRST");
     }

@@ -148,7 +148,10 @@ fn stderr_values(output: &Output, label: &str) -> Vec<u64> {
 fn read_text_counts(path: &Path) -> BTreeMap<String, u32> {
     let content = fs::read_to_string(path).expect("read text count table");
     let mut map = BTreeMap::new();
-    for line in content.lines().filter(|line| !line.is_empty()) {
+    for line in content
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
         let (sequence, count) = line
             .split_once('\t')
             .unwrap_or_else(|| panic!("malformed count line: {line:?}"));

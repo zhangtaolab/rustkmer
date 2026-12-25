@@ -56,7 +56,9 @@ fn classify_error(err: &anyhow::Error) -> (i32, Option<&'static str>, bool) {
     for cause in err.chain() {
         if let Some(ke) = cause.downcast_ref::<KmerError>() {
             let (code, ec): (i32, &str) = match ke {
-                KmerError::FileNotFound(_) | KmerError::FileFormatError { .. } => (4, "INPUT_INVALID"),
+                KmerError::FileNotFound(_) | KmerError::FileFormatError { .. } => {
+                    (4, "INPUT_INVALID")
+                }
                 KmerError::InvalidKmerSize(_)
                 | KmerError::InvalidArgument(_)
                 | KmerError::InvalidParameters(_) => (2, "USAGE_ERROR"),
@@ -112,6 +114,7 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
             interactive: _,
             load: _,
             no_load: _,
+            only_present: _,
         } => {
             rustkmer::cli::commands::query::execute_query(&args)?;
         }

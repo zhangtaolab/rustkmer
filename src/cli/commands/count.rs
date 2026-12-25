@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 use crate::cli::args::Args;
 use crate::count::{CountEngine, CountResult, EngineConfig, SequenceKind};
-use crate::database::format::{DatabaseHeader, KmerEntry, DATABASE_MAGIC, DATABASE_VERSION};
+use crate::database::format::{DatabaseHeader, DATABASE_MAGIC, DATABASE_VERSION};
 use crate::error::{KmerError, ProcessingResult};
 use crate::hash::filtering::CountFilter;
 use crate::io::discovery::{DiscoveryConfig, FileDiscovery};
@@ -392,6 +392,7 @@ fn output_text_format(
     use std::io::Write;
 
     let kmer_length = count_result.kmer_length();
+    let canonical = count_result.canonical_mode();
     if !quiet {
         eprintln!("Writing results in text format...");
     }
@@ -407,17 +408,21 @@ fn output_text_format(
 
     if output_path.as_os_str() == "-" {
         let stdout = std::io::stdout();
-        let mut writer = std::io::BufWriter::new(stdout.lock());
-        write_text_lines(&mut writer, &kmers, kmer_length, quiet)?;
+        let mut writer = std::io::BufWriter::with_capacity(
+            crate::io::atomic::LARGE_BUFFER_CAPACITY,
+            stdout.lock(),
+        );
+        write_text_lines(&mut writer, &kmers, kmer_length, canonical, quiet)?;
         writer.flush().map_err(|e| {
-            KmerError::FileWriteError(format!("Failed to flush stdout text output: {}", e))
+            crate::error::ProcessingError::with_context("Failed to flush stdout text output", e)
         })?;
     } else {
-        let mut writer = crate::io::atomic::AtomicFileWriter::new(
+        let mut writer = crate::io::atomic::AtomicFileWriter::with_capacity(
             output_path,
             crate::io::atomic::OverwritePolicy::AllowOverwrite,
+            crate::io::atomic::LARGE_BUFFER_CAPACITY,
         )?;
-        write_text_lines(&mut writer, &kmers, kmer_length, quiet)?;
+        write_text_lines(&mut writer, &kmers, kmer_length, canonical, quiet)?;
         writer.commit()?;
     }
 
@@ -432,9 +437,18 @@ fn write_text_lines<W: std::io::Write>(
     writer: &mut W,
     kmers: &[(u128, u32)],
     kmer_length: usize,
+    canonical: bool,
     quiet: bool,
 ) -> ProcessingResult<()> {
     let total = kmers.len();
+    writeln!(
+        writer,
+        "# rustkmer-text v1 k={} canonical={} total={}",
+        kmer_length,
+        if canonical { 1 } else { 0 },
+        total
+    )
+    .map_err(|e| crate::error::ProcessingError::with_context("Failed to write text header", e))?;
     for (idx, &(kmer, count)) in kmers.iter().enumerate() {
         let sequence = decode_kmer(kmer, kmer_length);
         writeln!(writer, "{}\t{}", sequence, count).map_err(|e| {
@@ -467,54 +481,84 @@ fn output_binary_format(
 
     let kmer_length = count_result.kmer_length();
     let canonical = count_result.canonical_mode();
-    let mut kmers = count_result.into_filtered_pairs(filter);
-    let kmer_count = kmers.len();
 
-    // Sort k-mers if requested (required for binary search)
     if sort {
-        if !quiet {
-            eprintln!("Sorting {} k-mers...", kmer_count);
+        // PR-15.5: k<=32 collects compact (u64,u32) pairs (16 B/elem = half the
+        // 32 B-aligned (u128,u32) Vec), parallel-sorts once, and streams linearly
+        // through batched 20-byte LE records into a 16 MiB BufWriter.
+        match count_result.into_dense_pairs_u64(filter) {
+            Ok(mut dense) => {
+                let kmer_count = dense.len();
+                if !quiet {
+                    eprintln!("Sorting {} k-mers...", kmer_count);
+                }
+                dense.par_sort_unstable_by_key(|p| p.0);
+                let header = rkdb_output_header(kmer_length, canonical, kmer_count, true);
+                write_dense_output(output_path, &header, &dense)?;
+                if !quiet {
+                    eprintln!("Completed writing {} k-mers in RKDB format", kmer_count);
+                }
+                return Ok(());
+            }
+            Err(wide_result) => {
+                let mut kmers = wide_result.into_filtered_pairs(filter);
+                let kmer_count = kmers.len();
+                if !quiet {
+                    eprintln!("Sorting {} k-mers...", kmer_count);
+                }
+                sort_pairs_ascending(&mut kmers);
+                let header = rkdb_output_header(kmer_length, canonical, kmer_count, true);
+                if output_path.as_os_str() == "-" {
+                    let stdout = std::io::stdout();
+                    let mut writer = std::io::BufWriter::with_capacity(
+                        crate::io::atomic::LARGE_BUFFER_CAPACITY,
+                        stdout.lock(),
+                    );
+                    write_pairs_batched(&mut writer, &header, kmers.iter().map(|&(k, c)| (k, c)))?;
+                    writer.flush().map_err(|e| {
+                        crate::error::ProcessingError::with_context(
+                            "Failed to flush stdout binary output",
+                            e,
+                        )
+                    })?;
+                } else {
+                    let mut writer = crate::io::atomic::AtomicFileWriter::with_capacity(
+                        output_path,
+                        crate::io::atomic::OverwritePolicy::AllowOverwrite,
+                        crate::io::atomic::LARGE_BUFFER_CAPACITY,
+                    )?;
+                    write_pairs_batched(&mut writer, &header, kmers.iter().map(|&(k, c)| (k, c)))?;
+                    writer.commit()?;
+                }
+                if !quiet {
+                    eprintln!("Completed writing {} k-mers in RKDB format", kmer_count);
+                }
+                return Ok(());
+            }
         }
-        sort_pairs_ascending(&mut kmers);
     }
 
-    // Write RKDB database header with correct data offset
-    // Header size = 4 (magic) + 2 (version) + 1 (kmer_size) + 3 (padding) + 8 (total_kmers) + 1 (flags) + 7 (padding) + 8 (data_offset) + 8 (index_offset) = 42 bytes
-    //
-    // `file_size` is left at 0 to match the canonical `RKDatabase::from_kmer_pairs`
-    // header literal (format.rs:~467). The field is in-memory only and is NOT
-    // serialized by `DatabaseHeader::write_to` (RESEARCH.md §4 verified: only
-    // magic/version/kmer_size/total_kmers/flags/data_offset/index_offset cross
-    // the wire). The golden sha256 (plan 01-03 Task 1) proves byte-identity
-    // between this delegated path and the canonical path.
-    let header = DatabaseHeader {
-        magic: *DATABASE_MAGIC,
-        version: DATABASE_VERSION,
-        kmer_size: kmer_length as u8,
-        total_kmers: kmer_count as u64,
-        sorted: sort,
-        data_offset: 42, // Fixed header size for RKDB format
-        index_offset: 0,
-        canonical,
-        unique_kmers: kmer_count as u64, // Same as total_kmers for now
-        file_size: 0, // In-memory only; not serialized (matches canonical writer)
-    };
+    let kmers = count_result.into_filtered_pairs(filter);
+    let kmer_count = kmers.len();
+    let header = rkdb_output_header(kmer_length, canonical, kmer_count, false);
 
     if output_path.as_os_str() == "-" {
-        // Stream binary directly to stdout (all status/progress goes to stderr).
         let stdout = std::io::stdout();
-        let mut writer = std::io::BufWriter::new(stdout.lock());
-        write_binary_records(&mut writer, &header, &kmers)?;
+        let mut writer = std::io::BufWriter::with_capacity(
+            crate::io::atomic::LARGE_BUFFER_CAPACITY,
+            stdout.lock(),
+        );
+        write_pairs_batched(&mut writer, &header, kmers.iter().map(|&(k, c)| (k, c)))?;
         writer.flush().map_err(|e| {
-            KmerError::FileWriteError(format!("Failed to flush stdout binary output: {}", e))
+            crate::error::ProcessingError::with_context("Failed to flush stdout binary output", e)
         })?;
     } else {
-        // Atomic staging write: never leave a half-written .rkdb behind.
-        let mut writer = crate::io::atomic::AtomicFileWriter::new(
+        let mut writer = crate::io::atomic::AtomicFileWriter::with_capacity(
             output_path,
             crate::io::atomic::OverwritePolicy::AllowOverwrite,
+            crate::io::atomic::LARGE_BUFFER_CAPACITY,
         )?;
-        write_binary_records(&mut writer, &header, &kmers)?;
+        write_pairs_batched(&mut writer, &header, kmers.iter().map(|&(k, c)| (k, c)))?;
         writer.commit()?;
     }
 
@@ -525,21 +569,96 @@ fn output_binary_format(
     Ok(())
 }
 
-/// Write canonical v2 header + 20-byte records via the single entry serializer.
-fn write_binary_records<W: std::io::Write>(
+fn write_dense_output(
+    output_path: &Path,
+    header: &DatabaseHeader,
+    dense: &[(u64, u32)],
+) -> ProcessingResult<()> {
+    use std::io::Write;
+    if output_path.as_os_str() == "-" {
+        let stdout = std::io::stdout();
+        let mut writer = std::io::BufWriter::with_capacity(
+            crate::io::atomic::LARGE_BUFFER_CAPACITY,
+            stdout.lock(),
+        );
+        write_pairs_batched(
+            &mut writer,
+            header,
+            dense.iter().map(|&(k, c)| (k as u128, c)),
+        )?;
+        writer.flush().map_err(|e| {
+            crate::error::ProcessingError::with_context("Failed to flush stdout binary output", e)
+        })
+    } else {
+        let mut writer = crate::io::atomic::AtomicFileWriter::with_capacity(
+            output_path,
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+            crate::io::atomic::LARGE_BUFFER_CAPACITY,
+        )?;
+        write_pairs_batched(
+            &mut writer,
+            header,
+            dense.iter().map(|&(k, c)| (k as u128, c)),
+        )?;
+        writer.commit()
+    }
+}
+
+fn rkdb_output_header(
+    kmer_length: usize,
+    canonical: bool,
+    kmer_count: usize,
+    sort: bool,
+) -> DatabaseHeader {
+    DatabaseHeader {
+        magic: *DATABASE_MAGIC,
+        version: DATABASE_VERSION,
+        kmer_size: kmer_length as u8,
+        total_kmers: kmer_count as u64,
+        sorted: sort,
+        data_offset: 42,
+        index_offset: 0,
+        canonical,
+        unique_kmers: kmer_count as u64,
+        file_size: 0,
+    }
+}
+
+/// Write canonical v2 header followed by exact 20-byte LE (u128 key, u32 count)
+/// records in large batches through the caller's BufWriter.
+fn write_pairs_batched<I, W>(
     writer: &mut W,
     header: &DatabaseHeader,
-    kmers: &[(u128, u32)],
-) -> ProcessingResult<()> {
+    iter: I,
+) -> ProcessingResult<()>
+where
+    I: Iterator<Item = (u128, u32)>,
+    W: std::io::Write,
+{
     header.write_to(writer).map_err(|e| {
-        KmerError::FileWriteError(format!("Failed to write database header: {}", e))
+        crate::error::ProcessingError::with_context("Failed to write database header", e)
     })?;
-    for &(kmer, count) in kmers.iter() {
-        KmerEntry::new(kmer, count).write_to(writer)?;
+
+    const BATCH_RECORDS: usize = 262_144; // 5 MiB staging buffer -> few write calls
+    let mut buf = Vec::with_capacity(BATCH_RECORDS * 20);
+    let mut filled = 0usize;
+    for (key, count) in iter {
+        buf.extend_from_slice(&key.to_le_bytes());
+        buf.extend_from_slice(&count.to_le_bytes());
+        filled += 1;
+        if filled == BATCH_RECORDS {
+            writer.write_all(&buf).map_err(|e| {
+                crate::error::ProcessingError::with_context("Failed to write k-mer batch", e)
+            })?;
+            buf.clear();
+            filled = 0;
+        }
     }
-    writer.flush().map_err(|e| {
-        KmerError::FileWriteError(format!("Failed to flush output file: {}", e))
-    })?;
+    if !buf.is_empty() {
+        writer.write_all(&buf).map_err(|e| {
+            crate::error::ProcessingError::with_context("Failed to write final k-mer batch", e)
+        })?;
+    }
     Ok(())
 }
 

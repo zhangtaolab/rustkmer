@@ -20,17 +20,17 @@ fn read_all_via_default_reader(filename: &str) -> io::Result<Vec<u8>> {
 }
 
 fn assert_fixture_roundtrip(filename: &str) {
-    let expected_sha = std::fs::read_to_string(Path::new(FIXTURE_DIR).join("expected_plaintext.sha256"))
-        .unwrap()
-        .trim()
-        .to_string();
-    let expected_len: usize = std::fs::read_to_string(
-        Path::new(FIXTURE_DIR).join("expected_plaintext_len.txt"),
-    )
-    .unwrap()
-    .trim()
-    .parse()
-    .unwrap();
+    let expected_sha =
+        std::fs::read_to_string(Path::new(FIXTURE_DIR).join("expected_plaintext.sha256"))
+            .unwrap()
+            .trim()
+            .to_string();
+    let expected_len: usize =
+        std::fs::read_to_string(Path::new(FIXTURE_DIR).join("expected_plaintext_len.txt"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
 
     let data = read_all_via_default_reader(filename)
         .unwrap_or_else(|e| panic!("decoding {} failed: {}", filename, e));

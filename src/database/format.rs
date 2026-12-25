@@ -13,6 +13,14 @@ pub const DATABASE_MAGIC: &[u8; 4] = b"RKDB";
 /// Database version
 pub const DATABASE_VERSION: u16 = 2;
 
+/// Canonical `.rkdb` v2 record byte width (u128 LE key + u32 LE count = 20 bytes).
+pub const RKDB_V2_RECORD_SIZE: u64 = 20;
+
+/// Record width for v2 (`_version == 2`, any `_kmer_size`): always 20 bytes.
+pub const fn record_size(_version: u16, _kmer_size: u8) -> u64 {
+    RKDB_V2_RECORD_SIZE
+}
+
 /// Lower bound (in MB) on the per-prefix-bucket merge buffer.
 ///
 /// This value REPLACED a hard-coded 1 GB floor (`merge_buffer_mb.max(1024)`,
@@ -1524,14 +1532,23 @@ impl RKDatabase {
 
         let merge_iter = merger.merge_sorted_chunks()?;
 
-        let file = std::fs::File::create(output_path).map_err(|e| {
-            crate::error::ProcessingError::io_error(format!(
-                "Failed to create merge output file '{}': {}",
-                output_path.display(),
-                e
-            ))
-        })?;
-        let mut writer = BufWriter::new(file);
+        // Stage in destination's parent dir so publish is an atomic same-FS rename;
+        // on any error (overflow, write failure, ENOSPC) Drop removes the staging
+        // file and any pre-existing output_path is left byte-identical.
+        let parent = output_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let mut staging = tempfile::Builder::new()
+            .prefix(".rkdb-merge-")
+            .tempfile_in(parent)
+            .map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to create staging merge output in '{}': {}",
+                    parent.display(),
+                    e
+                ))
+            })?;
 
         // The PLACEHOLDER header: field-for-field the header
         // `from_kmer_pairs(vec![], kmer_size, canonical, true)` produces —
@@ -1558,72 +1575,72 @@ impl RKDatabase {
             unique_kmers: 0,
             file_size: 0,
         };
-        placeholder.write_to(&mut writer)?;
-
-        // The whole substance of CR-02's fix: one `write_to` per yielded
-        // pair, no `Vec`, no `from_kmer_pairs`, no second collection.
         let mut written: u64 = 0;
-        for result in merge_iter {
-            let (kmer, count) = result?;
-            KmerEntry::new(kmer, count)
-                .write_to(&mut writer)
-                .map_err(|e| {
-                    crate::error::ProcessingError::io_error(format!(
-                        "Failed to write merged k-mer to '{}': {}",
-                        output_path.display(),
-                        e
-                    ))
-                })?;
-            written += 1;
-        }
+        {
+            let mut writer = BufWriter::with_capacity(
+                crate::io::atomic::LARGE_BUFFER_CAPACITY,
+                staging.as_file_mut(),
+            );
+            placeholder.write_to(&mut writer)?;
 
-        writer.flush().map_err(|e| {
-            crate::error::ProcessingError::io_error(format!(
-                "Failed to flush merged database to '{}': {}",
-                output_path.display(),
-                e
-            ))
-        })?;
-        drop(writer);
+            // One `write_to` per yielded pair, no intermediate collection.
+            for result in merge_iter {
+                let (kmer, count) = result?;
+                KmerEntry::new(kmer, count)
+                    .write_to(&mut writer)
+                    .map_err(|e| {
+                        crate::error::ProcessingError::io_error(format!(
+                            "Failed to write merged k-mer to staging file: {}",
+                            e
+                        ))
+                    })?;
+                written += 1;
+            }
 
-        // Rewrite the header in place with the real counts. Everything else
-        // is identical to the placeholder — `file_size` still 0.
-        let mut header_file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(output_path)
-            .map_err(|e| {
+            writer.flush().map_err(|e| {
                 crate::error::ProcessingError::io_error(format!(
-                    "Failed to reopen merge output file '{}': {}",
-                    output_path.display(),
+                    "Failed to flush merged database staging file: {}",
                     e
                 ))
             })?;
-        use std::io::{Seek, SeekFrom};
-        header_file.seek(SeekFrom::Start(0)).map_err(|e| {
-            crate::error::ProcessingError::io_error(format!(
-                "Failed to seek to header of '{}': {}",
-                output_path.display(),
-                e
-            ))
-        })?;
-        DatabaseHeader {
-            total_kmers: written,
-            unique_kmers: written,
-            ..placeholder
+            use std::io::{Seek, SeekFrom};
+            writer.get_mut().seek(SeekFrom::Start(0)).map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to seek staging header: {}",
+                    e
+                ))
+            })?;
+            DatabaseHeader {
+                total_kmers: written,
+                unique_kmers: written,
+                ..placeholder
+            }
+            .write_to(&mut writer)
+            .map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to rewrite header of staging merge output: {}",
+                    e
+                ))
+            })?;
+            writer.flush().map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to flush rewritten staging header: {}",
+                    e
+                ))
+            })?;
         }
-        .write_to(&mut header_file)
-        .map_err(|e| {
+
+        staging.as_file().sync_data().map_err(|e| {
             crate::error::ProcessingError::io_error(format!(
-                "Failed to rewrite header of '{}': {}",
-                output_path.display(),
+                "Failed to sync merged database staging file: {}",
                 e
             ))
         })?;
-        header_file.sync_all().map_err(|e| {
+        staging.persist(output_path).map_err(|e| {
             crate::error::ProcessingError::io_error(format!(
-                "Failed to sync merged database '{}': {}",
+                "Failed to publish merged database to '{}': {}",
                 output_path.display(),
-                e
+                e.error
             ))
         })?;
 
@@ -1673,7 +1690,6 @@ impl RKDatabase {
         let mut kmer_size = None;
         #[allow(unused_assignments)]
         let mut canonical = None;
-        let mut sorted = true;
         let mut _total_input_kmers = 0u64;
 
         // Create progress bar for loading databases
@@ -1715,14 +1731,18 @@ impl RKDatabase {
             // Get all k-mers from this database
             let db_kmers = db.all_kmers()?;
 
-            // Merge k-mers with overflow protection
+            // Merge k-mers with checked overflow protection (fail with rc=5 OVERFLOW).
             for (kmer, count) in db_kmers {
                 let entry = all_kmers.entry(kmer).or_insert(0);
-                *entry = (*entry).saturating_add(count);
+                *entry = (*entry).checked_add(count).ok_or_else(|| {
+                    crate::error::ProcessingError::overflow(format!(
+                        "merge count overflow for k-mer key {:#x}: sum exceeds u32::MAX ({})",
+                        kmer,
+                        u32::MAX
+                    ))
+                })?;
                 _total_input_kmers += count as u64;
             }
-
-            sorted = sorted && db.header().sorted;
 
             // Update progress
             if let Some(ref pb) = progress {
@@ -1781,7 +1801,7 @@ impl RKDatabase {
         }
 
         // Create database
-        Self::from_kmer_pairs(sorted_kmers, kmer_size as u8, canonical, sorted)
+        Self::from_kmer_pairs(sorted_kmers, kmer_size as u8, canonical, true)
     }
 
     /// Prefix cache merge (memory-efficient with error isolation), handed off
@@ -1897,12 +1917,50 @@ impl RKDatabase {
                 output_path.display(),
                 rename_err
             );
-            std::fs::copy(&temp_output, output_path).map_err(|e| {
+            // Cross-device rename failed (EXDEV): copy into a staging file in the
+            // destination's directory and atomically publish so a partial copy
+            // never overwrites a pre-existing destination database.
+            let parent = output_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let mut staging = tempfile::Builder::new()
+                .prefix(".rkdb-merge-pc-")
+                .tempfile_in(parent)
+                .map_err(|e| {
+                    crate::error::ProcessingError::io_error(format!(
+                        "Failed to create staging output in '{}': {} (rename error: {})",
+                        parent.display(),
+                        e,
+                        rename_err
+                    ))
+                })?;
+            let mut src = std::fs::File::open(&temp_output).map_err(|e| {
                 crate::error::ProcessingError::io_error(format!(
-                    "Failed to move merged database from '{}' to '{}': {} (rename error: {})",
+                    "Failed to open merge temp output '{}': {}",
+                    temp_output.display(),
+                    e
+                ))
+            })?;
+            std::io::copy(&mut src, &mut staging).map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to copy merged database to staging: {} (rename error: {})",
+                    e, rename_err
+                ))
+            })?;
+            drop(src);
+            staging.as_file().sync_data().map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to sync staging merge output: {}",
+                    e
+                ))
+            })?;
+            staging.persist(output_path).map_err(|e| {
+                crate::error::ProcessingError::io_error(format!(
+                    "Failed to publish merged database from '{}' to '{}': {} (rename error: {})",
                     temp_output.display(),
                     output_path.display(),
-                    e,
+                    e.error,
                     rename_err
                 ))
             })?;

@@ -2,9 +2,9 @@
 //!
 //! Provides file parsing, memory-mapped file operations, and file discovery for genomic data.
 
+pub mod atomic;
 pub mod discovery;
 pub mod fasta;
 pub mod fastq;
 pub mod mmap;
 pub mod system_info;
-pub mod atomic;

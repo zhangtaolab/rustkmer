@@ -67,13 +67,24 @@
     ]
   },
   "ratchet": {
-    "min_audit_fixed": 2,
-    "min_addendum_fixed": 0,
+    "min_audit_fixed": 7,
+    "min_addendum_fixed": 5,
     "locked_fixed_audit_ids": [
       "D01_count_without_o",
+      "D02_format_text_orphan",
+      "D03_positional_query_drops_missing",
+      "D09_unsorted_db_default_query_loss",
+      "D10_truncated_db_silent_success",
+      "D11_merge_u32_saturation",
       "D12_cli_contract_inconsistencies"
     ],
-    "locked_fixed_addendum_ids": []
+    "locked_fixed_addendum_ids": [
+      "C4A_EMPTY_DB_DISK_QUERY_DEBUG_PANIC",
+      "C4B_EMPTY_DB_RELEASE_SILENT_IERR_SWALLOWED",
+      "C5A_UNSORTED_NONPRELOAD_QUERY_SILENT_FAILURE",
+      "C5B_POSITIONAL_OMITS_ZERO_ROWS_INCONSISTENT_WITH_BATCH",
+      "C6_MERGE_U32_OVERFLOW_ROUTE_AND_PROFILE_MISMATCH"
+    ]
   },
   "phases": {
     "P15": {

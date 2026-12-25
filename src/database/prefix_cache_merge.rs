@@ -500,7 +500,7 @@ impl ExternalSortMerger {
         let non_empty_buckets_recorded =
             std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
 
-        let results: Vec<Result<u64, String>> = non_empty_prefixes
+        let results: Vec<Result<u64, anyhow::Error>> = non_empty_prefixes
             .into_par_iter()
             .map(|prefix| {
                 // WR-04: declared-non-empty BEFORE any fallible work, so a
@@ -615,7 +615,7 @@ impl ExternalSortMerger {
                     let _ = std::io::stdout().flush();
                 }
 
-                result.map_err(|e| e.to_string())
+                result
             })
             .collect();
 
@@ -646,9 +646,20 @@ impl ExternalSortMerger {
             .clone();
 
         let mut error_count = 0;
+        let mut first_overflow_msg: Option<String> = None;
         for result in results {
             if let Err(e) = result {
                 log::error!("   error: {}", e);
+                if first_overflow_msg.is_none() {
+                    for cause in e.chain() {
+                        if let Some(pe) = cause.downcast_ref::<crate::error::ProcessingError>() {
+                            if pe.exit_code() == Some(5) {
+                                first_overflow_msg = Some(pe.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
                 error_count += 1;
             }
         }
@@ -680,6 +691,12 @@ impl ExternalSortMerger {
         // deferred from 03-02 precisely because it is a behavioural decision;
         // it belongs to this gap-closure plan (see deferred-items.md's
         // `merge_prefix_buckets` entry).
+        if let Some(ov_msg) = first_overflow_msg {
+            return Err(crate::error::ProcessingError::overflow(format!(
+                "prefix-cache merge count overflow in {} of {} non-empty prefix buckets: {}",
+                error_count, non_empty_count, ov_msg
+            )));
+        }
         if error_count > 0 {
             return Err(crate::error::ProcessingError::new(format!(
                 "prefix-cache merge failed: {} of {} non-empty prefix buckets failed; shard \
@@ -779,7 +796,13 @@ impl ExternalSortMerger {
                         let mut offset = 0usize;
                         while offset + RECORD_SIZE <= pending.len() {
                             let (kmer, count) = read_record_at(&pending, offset);
-                            *kmer_counts.entry(kmer).or_insert(0) += count;
+                            let entry = kmer_counts.entry(kmer).or_insert(0u32);
+                            *entry = entry.checked_add(count).ok_or_else(|| {
+                                anyhow::Error::new(crate::error::ProcessingError::overflow(format!(
+                                    "prefix-cache in-memory merge count overflow for k-mer key {:#x}: sum exceeds u32::MAX ({})",
+                                    kmer, u32::MAX
+                                )))
+                            })?;
                             offset += RECORD_SIZE;
                             processed_kmers += 1;
                         }
@@ -967,7 +990,12 @@ impl ExternalSortMerger {
         while let Some(top) = heap.pop() {
             if let Some(kmer) = current_kmer {
                 if kmer == top.kmer {
-                    current_count += top.count;
+                    current_count = current_count.checked_add(top.count).ok_or_else(|| {
+                        anyhow::Error::new(crate::error::ProcessingError::overflow(format!(
+                            "prefix-cache streaming merge count overflow for k-mer key {:#x}: sum exceeds u32::MAX ({})",
+                            top.kmer, u32::MAX
+                        )))
+                    })?;
                 } else {
                     output_file.write_all(&kmer.to_le_bytes())?;
                     output_file.write_all(&current_count.to_le_bytes())?;
@@ -983,10 +1011,9 @@ impl ExternalSortMerger {
             // WR-03: ONE tail step, iterated. The heap-consumed head is
             // ALWAYS removed from its file's buffer first; then, for as long
             // as the file's next head duplicates the run being accumulated,
-            // it is consumed too (removed, count added with the existing
-            // `+=` arithmetic — WR-02's saturating-add proposal is triaged
-            // separately in 03-REVIEW-DISPOSITION.md and deliberately NOT
-            // introduced here); the first non-duplicate head is pushed onto
+            // it is consumed too (removed, count added with checked_add that
+            // fails closed with rc=5 OVERFLOW instead of wrapping, saturating
+            // or panicking); the first non-duplicate head is pushed onto
             // the heap, restoring the invariant that the heap holds the head
             // of every live file. The pre-fix peek-and-add branches
             // (:886-887/:897-899 pre-plan) consumed a duplicate without
@@ -1040,7 +1067,12 @@ impl ExternalSortMerger {
                         }
                     }
                     last_key_per_file[top.file_idx] = Some(consumed.kmer);
-                    current_count += consumed.count;
+                    current_count = current_count.checked_add(consumed.count).ok_or_else(|| {
+                        anyhow::Error::new(crate::error::ProcessingError::overflow(format!(
+                            "prefix-cache streaming merge count overflow for k-mer key {:#x}: sum exceeds u32::MAX ({})",
+                            consumed.kmer, u32::MAX
+                        )))
+                    })?;
                 } else {
                     heap.push(HeapEntry {
                         kmer: head.kmer,

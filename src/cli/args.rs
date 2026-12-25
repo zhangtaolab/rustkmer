@@ -356,6 +356,10 @@ pub enum Commands {
         /// Disable pre-loading of database file into memory
         #[arg(short = 'L', long, conflicts_with = "load")]
         no_load: bool,
+
+        /// Only output k-mers with count > 0
+        #[arg(long = "only-present")]
+        only_present: bool,
     },
 
     /// Dump k-mer database to text format

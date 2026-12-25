@@ -42,10 +42,6 @@ fn read_database(path: &Path) -> anyhow::Result<(BTreeMap<u32, u64>, HistogramSu
     header
         .validate()
         .map_err(|error| anyhow!("Invalid RKDB header: {error}"))?;
-    if header.total_kmers == 0 {
-        bail!("Cannot build a histogram from an empty RKDB database");
-    }
-
     reader
         .seek(SeekFrom::Start(header.data_offset))
         .context("Failed to seek to the RKDB data section")?;
@@ -81,11 +77,7 @@ fn read_database(path: &Path) -> anyhow::Result<(BTreeMap<u32, u64>, HistogramSu
             .checked_add(weighted)
             .ok_or_else(|| anyhow!("Weighted k-mer total overflow"))?;
     }
-    let max_coverage = frequencies
-        .keys()
-        .next_back()
-        .copied()
-        .ok_or_else(|| anyhow!("Cannot build a histogram from an empty RKDB database"))?;
+    let max_coverage = frequencies.keys().next_back().copied().unwrap_or(0);
 
     Ok((
         frequencies,

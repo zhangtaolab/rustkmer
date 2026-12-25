@@ -335,6 +335,20 @@ impl LocalKmerCounts {
         }
     }
 
+    /// Whether this table uses the dense `u64` key layout (`k <= 32`).
+    pub fn is_dense(&self) -> bool {
+        matches!(self.table, LocalTable::Dense(_))
+    }
+
+    /// Append dense `u64` pairs into `out`, releasing the map allocation when
+    /// the drain temporary is dropped at the end of `extend`.
+    pub fn drain_dense_into(self, out: &mut Vec<(u64, u32)>) {
+        match self.table {
+            LocalTable::Dense(map) => out.extend(map),
+            LocalTable::Wide(map) => out.extend(map.into_iter().map(|(k, c)| (k as u64, c))),
+        }
+    }
+
     /// Seed one key directly at an arbitrary count, for tests and benchmarks.
     ///
     /// This bypasses the four-billion-increment cost of reaching a count near

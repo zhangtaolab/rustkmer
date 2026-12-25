@@ -79,6 +79,10 @@ mod tests {
     #[test]
     fn aggregate_free_disk_bytes_returns_positive_bytes() {
         let free = aggregate_free_disk_bytes().expect("disks must be enumerable on CI host");
-        assert!(free > 1024 * 1024, "expected more than 1 MiB free disk, got {}", free);
+        assert!(
+            free > 1024 * 1024,
+            "expected more than 1 MiB free disk, got {}",
+            free
+        );
     }
 }

@@ -975,11 +975,11 @@ fn database_query_binary_search_answers_every_oracle_key_from_the_new_write_path
     Ok(())
 }
 
-/// Negative control: an unsorted file must be REFUSED by disk binary search
-/// (never answered wrongly), while the preloaded linear route still answers
-/// the full oracle.
+/// An unsorted file (`--no-sort`) is answered exactly by non-preloaded disk
+/// queries (single-key linear scan and single-pass batch scan) and by the
+/// preloaded linear route; binary search is never applied to unsorted records.
 #[test]
-fn disk_binary_search_refuses_an_unsorted_database() -> Result<()> {
+fn disk_query_answers_exactly_on_unsorted_database() -> Result<()> {
     let dir = TempDir::new()?;
     let (input, oracle) = consumer_fixture(dir.path())?;
     let out = dir.path().join("consumer-unsorted.rkdb");
@@ -989,7 +989,7 @@ fn disk_binary_search_refuses_an_unsorted_database() -> Result<()> {
     let parsed = parse_rkdb(&out)?;
     assert!(
         !parsed.header.sorted,
-        "the --no-sort file must carry sorted=false; otherwise this negative control is vacuous"
+        "the --no-sort file must carry sorted=false; otherwise this test is vacuous"
     );
 
     let probe_key = *oracle
@@ -999,15 +999,27 @@ fn disk_binary_search_refuses_an_unsorted_database() -> Result<()> {
     let probe_sequence = decode_kmer_u128(probe_key, CONSUMER_K);
 
     let mut disk = DatabaseQuery::open(&out, false)?;
-    let error = disk
-        .query_kmer(&probe_sequence)
-        .expect_err("disk binary search on an unsorted database must refuse, not answer");
-    let message = error.to_string();
-    assert!(
-        message.contains("unsorted database"),
-        "the refusal must name the unsorted database (the wrong count must never be returned), \
-         got: {message}"
+    assert_eq!(
+        disk.query_kmer(&probe_sequence)?,
+        Some(oracle[&probe_key]),
+        "non-preloaded single query on unsorted DB must return exact count"
     );
+
+    let mut sequences: Vec<String> = oracle
+        .keys()
+        .map(|&k| decode_kmer_u128(k, CONSUMER_K))
+        .collect();
+    sequences.push(decode_kmer_u128(0x3u128 << 2, CONSUMER_K)); // possibly missing key
+    let want_by_seq: std::collections::HashMap<String, u32> = oracle
+        .iter()
+        .map(|(&k, &c)| (decode_kmer_u128(k, CONSUMER_K), c))
+        .collect();
+    let disk_batch = disk.query_multiple(&sequences)?;
+    assert_eq!(disk_batch.len(), sequences.len());
+    for (seq, (_, got)) in sequences.iter().zip(disk_batch.iter()) {
+        let want = want_by_seq.get(seq).copied().unwrap_or(0);
+        assert_eq!(got, &want, "batch answer mismatch for {seq}");
+    }
 
     // Preloaded mode answers the full oracle through the linear route.
     let mut memory = DatabaseQuery::open(&out, true)?;

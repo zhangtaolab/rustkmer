@@ -505,9 +505,19 @@ impl Iterator for StreamingMergeIterator {
                     self.current_kmer = Some(kmer);
                     self.current_count = count;
                 }
-                Some(current) if *current == kmer => {
-                    self.current_count = self.current_count.saturating_add(count);
-                }
+                Some(current) if *current == kmer => match self.current_count.checked_add(count) {
+                    Some(sum) => self.current_count = sum,
+                    None => {
+                        let err = ProcessingError::overflow(format!(
+                                "streaming merge count overflow for k-mer key {:#x}: sum exceeds u32::MAX ({})",
+                                kmer, u32::MAX
+                            ));
+                        self.current_kmer = None;
+                        self.current_count = 0;
+                        self.heap.clear();
+                        return Some(Err(err));
+                    }
+                },
                 Some(_) => {
                     let result = (self.current_kmer.unwrap(), self.current_count);
                     self.current_kmer = Some(kmer);
