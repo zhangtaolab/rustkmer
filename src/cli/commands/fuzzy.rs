@@ -1,13 +1,19 @@
-//! Fuzzy query CLI commands
+//! Fuzzy query CLI commands (`fuzzy-query`, `fuzzy-query-batch`).
 //!
-//! This module implements the command-line interface for fuzzy k-mer queries,
-//! supporting wildcard expansion, length normalization, and mutation tolerance.
+//! JSON contract (§3.4-3):
+//! - Single query: `query_metadata` (`database_size`, `memory_usage_mb`,
+//!   `query_params.mutation_tolerance`), `individual_matches[]` with `sequence`,
+//!   `count`, `match_type` (`Exact`/`Wildcard`/`Substitution`), `hamming_distance`
+//!   (integer), `effective_mutations`, plus `total_matches` (unique DB keys) and
+//!   `total_count` (sum of counts).
+//! - Batch query: `batch_metadata` (`total_queries`, `processed_queries`,
+//!   `successful_queries`, `failed_queries`, `status`) and `query_results` + `failures`.
+//!   Default exit on partial failure = `7` (`--allow-partial` -> `0`, `--fail-fast` -> `4`).
 
 use crate::database::format::RKDatabase;
-use crate::fuzzy::{query::PositionMutationConfig, FuzzyQuery, FuzzyQueryEngine};
-use anyhow::Result;
+use crate::error::{ProcessingError, ProcessingResult};
+use crate::fuzzy::{query::PositionMutationConfig, FuzzyError, FuzzyQuery, FuzzyQueryEngine};
 use clap::Args;
-use serde_json;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -150,6 +156,10 @@ pub struct FuzzyQueryBatchArgs {
     #[arg(long = "fail-fast", help = "Stop on first error")]
     pub fail_fast: bool,
 
+    /// Return exit code 0 with partial results instead of failing with 7
+    #[arg(long = "allow-partial", help = "Allow partial results without failing")]
+    pub allow_partial: bool,
+
     /// Include header row in CSV/TSV output
     #[arg(
         long = "include-headers",
@@ -158,30 +168,34 @@ pub struct FuzzyQueryBatchArgs {
     pub include_headers: bool,
 }
 
-/// Execute fuzzy query command
-pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> Result<()> {
-    let start_time = Instant::now();
+fn fuzzy_err(e: FuzzyError) -> ProcessingError {
+    match e {
+        FuzzyError::InvalidParameters(_)
+        | FuzzyError::InvalidQuery(_)
+        | FuzzyError::TooManyVariants { .. } => ProcessingError::invalid_input(e.to_string()),
+        FuzzyError::IoError(_) => ProcessingError::io_error(e.to_string()),
+        other => ProcessingError::new(other.to_string()),
+    }
+}
 
-    // Load database
-    if !args.quiet {
+/// Execute fuzzy query command
+pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> ProcessingResult<()> {
+    let overall_start = Instant::now();
+
+    if !args.quiet && args.verbose {
         eprintln!("Loading database: {}", args.database.display());
     }
-    let database = RKDatabase::from_file_path(&args.database)?;
-
-    // Get k-mer size before moving database
+    let database = RKDatabase::from_file_path(&args.database)
+        .map_err(|e| ProcessingError::invalid_input(format!("Failed to load database: {}", e)))?;
     let kmer_size = database.kmer_size();
 
-    // Parse position mutations if specified
     let position_mutations = if let Some(ref pos_str) = args.position_mutations {
-        Some(PositionMutationConfig::parse(pos_str)?)
+        Some(PositionMutationConfig::parse(pos_str).map_err(fuzzy_err)?)
     } else {
         None
     };
 
-    // Create fuzzy query with position mutations
-    // When position mutations are specified, ignore the global mutations parameter
     let effective_mutations = if position_mutations.is_some() {
-        // Use kmer_size as a safe upper bound (position mutations will control actual limits)
         kmer_size
     } else {
         args.mutations
@@ -192,14 +206,12 @@ pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> Result<()> {
         kmer_size,
         effective_mutations,
         Some(args.max_variants),
-        false, // Always sequential processing
+        false,
         args.batch_size,
         position_mutations,
     );
 
-    // Create query engine
-    let engine = FuzzyQueryEngine::new(database);
-
+    let engine = FuzzyQueryEngine::new(database).with_batch_size(args.batch_size);
     if args.verbose {
         eprintln!("Executing fuzzy query: {}", query.query_string);
         eprintln!("K-mer size: {}", query.kmer_size);
@@ -207,486 +219,378 @@ pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> Result<()> {
         eprintln!("Max variants: {}", query.max_variants.unwrap_or(0));
     }
 
-    // Execute query
-    let result = engine.execute_query(&query)?;
-
-    // Output results
+    let result = engine.execute_query(&query).map_err(fuzzy_err)?;
     output_fuzzy_result(&result, args)?;
 
     if args.profile {
-        output_performance_profile(&result, &start_time, args)?;
+        output_performance_profile(&result, &overall_start, args);
     }
-
     Ok(())
 }
 
 /// Execute batch fuzzy query command
-pub fn execute_fuzzy_query_batch(args: &FuzzyQueryBatchArgs) -> Result<()> {
+pub fn execute_fuzzy_query_batch(args: &FuzzyQueryBatchArgs) -> ProcessingResult<()> {
     let start_time = Instant::now();
-
-    // Load database
-    if !args.quiet {
-        eprintln!("Loading database: {}", args.database.display());
+    if args.batch_size == 0 {
+        return Err(ProcessingError::usage("Batch size must be > 0"));
     }
-    let database = RKDatabase::from_file_path(&args.database)?;
 
-    // Load queries from file
-    if !args.quiet {
-        eprintln!("Loading queries from: {}", args.query_file.display());
-    }
+    let database = RKDatabase::from_file_path(&args.database)
+        .map_err(|e| ProcessingError::invalid_input(format!("Failed to load database: {}", e)))?;
     let queries = load_queries_from_file(&args.query_file)?;
-
     if !args.quiet {
-        eprintln!("Loaded {} queries", queries.len());
+        eprintln!(
+            "Loaded {} queries from {}",
+            queries.len(),
+            args.query_file.display()
+        );
     }
-
-    // Get k-mer size before moving database
     let kmer_size = database.kmer_size();
+    let engine = FuzzyQueryEngine::new(database).with_batch_size(args.batch_size);
 
-    // Create query engine
-    let engine = FuzzyQueryEngine::new(database);
-
-    // Process queries
-    let mut results = Vec::new();
-    let mut successful_queries = 0;
-    let mut failed_queries = 0;
+    let mut success_pairs: Vec<(String, crate::fuzzy::FuzzyQueryResultData)> = Vec::new();
+    let mut batch_json_items: Vec<serde_json::Value> = Vec::new();
+    let mut failure_items: Vec<serde_json::Value> = Vec::new();
+    let mut attempted = 0usize;
+    let mut fail_fast_error: Option<String> = None;
 
     for (i, query_str) in queries.iter().enumerate() {
-        if args.progress && !args.quiet {
-            eprint!("Processing query {}/{}...\r", i + 1, queries.len());
-            io::stdout().flush()?;
+        if args.progress && !args.quiet && args.verbose {
+            eprint!("\rProcessing query {}/{}...", i + 1, queries.len());
+            let _ = io::stderr().flush();
         }
+        attempted += 1;
 
-        // Create fuzzy query with default parameters
         let query = FuzzyQuery::with_params(
             query_str,
             kmer_size,
             args.default_mutations,
             Some(args.default_max_variants),
-            true,
+            false,
             args.batch_size,
         );
 
-        // Execute query
         match engine.execute_query(&query) {
             Ok(result) => {
-                results.push((query_str.clone(), result));
-                successful_queries += 1;
+                batch_json_items.push(serde_json::json!({
+                    "query": query_str,
+                    "result": result,
+                }));
+                success_pairs.push((query_str.clone(), result));
             }
             Err(e) => {
+                let msg = e.to_string();
                 if args.verbose {
-                    eprintln!("Error processing query '{}': {}", query_str, e);
+                    eprintln!("\nError processing query '{}': {}", query_str, msg);
                 }
-                failed_queries += 1;
-
+                failure_items.push(serde_json::json!({
+                    "query": query_str,
+                    "error": msg,
+                }));
+                batch_json_items.push(serde_json::json!({
+                    "query": query_str,
+                    "error": msg,
+                }));
                 if args.fail_fast {
-                    return Err(e.into());
+                    fail_fast_error = Some(msg);
+                    break;
                 }
             }
         }
     }
 
-    if args.progress && !args.quiet {
-        eprintln!(); // New line after progress
+    if args.progress && !args.quiet && args.verbose {
+        eprintln!();
     }
 
-    // Output batch results
-    output_batch_results(&results, args)?;
+    // --fail-fast: return rc=4 immediately on first failed query (no partial stdout).
+    if let Some(msg) = fail_fast_error {
+        return Err(ProcessingError::invalid_input(format!(
+            "Fuzzy batch --fail-fast stopped on error: {}",
+            msg
+        )));
+    }
+
+    let failed_queries = failure_items.len();
+    let successful_queries = success_pairs.len();
+    let status = if failed_queries == 0 {
+        "success"
+    } else {
+        "partial"
+    };
+
+    output_batch_results(
+        &success_pairs,
+        &batch_json_items,
+        &failure_items,
+        queries.len(),
+        attempted,
+        successful_queries,
+        failed_queries,
+        status,
+        args,
+    )?;
 
     if !args.quiet {
         eprintln!("Batch processing complete:");
+        eprintln!("  Total queries: {}", queries.len());
         eprintln!("  Successful queries: {}", successful_queries);
         eprintln!("  Failed queries: {}", failed_queries);
-        eprintln!("  Total time: {:.2}s", start_time.elapsed().as_secs_f64());
+        eprintln!("  Total time: {:.3}s", start_time.elapsed().as_secs_f64());
+    }
+
+    if failed_queries > 0 && !args.allow_partial {
+        return Err(ProcessingError::partial_failure(format!(
+            "{} of {} fuzzy queries failed",
+            failed_queries,
+            queries.len()
+        )));
     }
 
     Ok(())
 }
 
-/// Load queries from file
-fn load_queries_from_file(file_path: &PathBuf) -> Result<Vec<String>> {
+fn load_queries_from_file(file_path: &PathBuf) -> ProcessingResult<Vec<String>> {
     use std::fs::File;
     use std::io::{BufRead, BufReader};
 
-    let file = File::open(file_path)?;
+    let file = File::open(file_path).map_err(|e| {
+        ProcessingError::invalid_input(format!(
+            "Failed to open query file {}: {}",
+            file_path.display(),
+            e
+        ))
+    })?;
     let reader = BufReader::new(file);
 
     let mut queries = Vec::new();
-
     for line in reader.lines() {
-        let line = line?;
+        let line = line.map_err(|e| ProcessingError::io_error(e.to_string()))?;
         let line = line.trim();
-
-        // Skip empty lines and comments
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-
-        // Parse extended format (query|mutations|max_variants)
         if line.contains('|') {
-            let parts: Vec<&str> = line.split('|').collect();
-            if !parts.is_empty() {
-                queries.push(parts[0].trim().to_string());
+            if let Some(first) = line.split('|').next() {
+                queries.push(first.trim().to_string());
             }
         } else {
             queries.push(line.to_string());
         }
     }
-
     Ok(queries)
 }
 
-/// Output fuzzy query result
+fn write_text_output(text: &str, output: &Option<PathBuf>) -> ProcessingResult<()> {
+    if let Some(path) = output {
+        std::fs::write(path, text).map_err(|e| {
+            ProcessingError::with_context(format!("Failed to write {}", path.display()), e)
+        })?;
+    } else {
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|_| stdout.flush())
+            .map_err(|e| ProcessingError::io_error(e.to_string()))?;
+    }
+    Ok(())
+}
+
 fn output_fuzzy_result(
     result: &crate::fuzzy::FuzzyQueryResultData,
     args: &FuzzyQueryArgs,
-) -> Result<()> {
-    match args.format.as_str() {
-        "table" => output_table_format(result, args),
-        "json" => output_json_format(result, args),
-        "tsv" => output_tsv_format(result, args),
-        "csv" => output_csv_format(result, args),
-        _ => Err(anyhow::anyhow!(
-            "Unsupported output format: {}",
-            args.format
-        )),
-    }
-}
-
-/// Output in table format
-fn output_table_format(
-    result: &crate::fuzzy::FuzzyQueryResultData,
-    args: &FuzzyQueryArgs,
-) -> Result<()> {
-    let mut writer: Box<dyn Write> = if let Some(output_path) = &args.output {
-        Box::new(std::fs::File::create(output_path)?)
-    } else {
-        Box::new(io::stdout())
-    };
-
-    writeln!(
-        writer,
-        "Query: {}",
-        result.query_metadata.query_params.query_string
-    )?;
-    writeln!(
-        writer,
-        "Mutations: {}",
-        result.query_metadata.query_params.mutation_tolerance
-    )?;
-    writeln!(
-        writer,
-        "Variants Generated: {}",
-        result.query_metadata.variants_generated
-    )?;
-    writeln!(writer, "Total Matches: {}", result.total_count)?;
-    writeln!(
-        writer,
-        "Query Time: {}ms",
-        result.query_metadata.query_time_ms
-    )?;
-    writeln!(writer)?;
-
-    if result.individual_matches.is_empty() {
-        writeln!(writer, "No matches found")?;
-    } else {
-        // Table header
-        writeln!(writer, "┌─────────────────────┬───────┬─────────┐")?;
-        writeln!(writer, "│ Sequence            │ Count │ Type    │")?;
-        writeln!(writer, "├─────────────────────┼───────┼─────────┤")?;
-
-        // Table rows
-        for kmer_match in &result.individual_matches {
-            writeln!(
-                writer,
-                "│ {:<19} │ {:<5} │ {:<7} │",
-                kmer_match.sequence,
-                kmer_match.count,
-                format!("{:?}", kmer_match.match_type)
-            )?;
+) -> ProcessingResult<()> {
+    let text = match args.format.as_str() {
+        "json" => serde_json::to_string_pretty(result)
+            .map(|s| s + "\n")
+            .map_err(|e| ProcessingError::new(e.to_string()))?,
+        "tsv" => {
+            let mut s = String::new();
+            for m in &result.individual_matches {
+                s.push_str(&format!(
+                    "{}\t{}\t{}\t{:?}\t{}\n",
+                    result.query_metadata.query_params.query_string,
+                    m.sequence,
+                    m.count,
+                    m.match_type,
+                    m.hamming_distance.unwrap_or(0)
+                ));
+            }
+            s
         }
-
-        writeln!(writer, "└─────────────────────┴───────┴─────────┘")?;
-    }
-
-    Ok(())
-}
-
-/// Output in JSON format
-fn output_json_format(
-    result: &crate::fuzzy::FuzzyQueryResultData,
-    args: &FuzzyQueryArgs,
-) -> Result<()> {
-    let json = serde_json::to_string_pretty(result)?;
-
-    if let Some(output_path) = &args.output {
-        std::fs::write(output_path, json)?;
-    } else {
-        println!("{}", json);
-    }
-
-    Ok(())
-}
-
-/// Output in TSV format
-fn output_tsv_format(
-    result: &crate::fuzzy::FuzzyQueryResultData,
-    args: &FuzzyQueryArgs,
-) -> Result<()> {
-    let mut writer: Box<dyn Write> = if let Some(output_path) = &args.output {
-        Box::new(std::fs::File::create(output_path)?)
-    } else {
-        Box::new(io::stdout())
+        "csv" => {
+            let mut s = String::from(
+                "query,sequence,count,match_type,hamming_distance,effective_mutations\n",
+            );
+            for m in &result.individual_matches {
+                s.push_str(&format!(
+                    "{},{},{},{:?},{},{}\n",
+                    result.query_metadata.query_params.query_string,
+                    m.sequence,
+                    m.count,
+                    m.match_type,
+                    m.hamming_distance.unwrap_or(0),
+                    m.effective_mutations
+                ));
+            }
+            s
+        }
+        _ => render_single_table(result),
     };
-
-    for kmer_match in &result.individual_matches {
-        writeln!(
-            writer,
-            "{}\t{}\t{}\t{:?}",
-            result.query_metadata.query_params.query_string,
-            kmer_match.sequence,
-            kmer_match.count,
-            kmer_match.match_type
-        )?;
-    }
-
-    Ok(())
+    write_text_output(&text, &args.output)
 }
 
-/// Output in CSV format
-fn output_csv_format(
-    result: &crate::fuzzy::FuzzyQueryResultData,
-    args: &FuzzyQueryArgs,
-) -> Result<()> {
-    let mut writer: Box<dyn Write> = if let Some(output_path) = &args.output {
-        Box::new(std::fs::File::create(output_path)?)
+fn render_single_table(result: &crate::fuzzy::FuzzyQueryResultData) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "Query: {}\nMutations: {}\nVariants Generated: {}\nTotal Matches: {}\nTotal Count: {}\nQuery Time: {}ms\n\n",
+        result.query_metadata.query_params.query_string,
+        result.query_metadata.query_params.mutation_tolerance,
+        result.query_metadata.variants_generated,
+        result.total_matches,
+        result.total_count,
+        result.query_metadata.query_time_ms
+    ));
+    if result.individual_matches.is_empty() {
+        s.push_str("No matches found\n");
     } else {
-        Box::new(io::stdout())
-    };
-
-    // CSV header
-    writeln!(writer, "query,sequence,count,match_type")?;
-
-    for kmer_match in &result.individual_matches {
-        writeln!(
-            writer,
-            "{},{},{},{:?}",
-            result.query_metadata.query_params.query_string,
-            kmer_match.sequence,
-            kmer_match.count,
-            kmer_match.match_type
-        )?;
+        s.push_str("Sequence\tCount\tType\tHamming\tEffectiveMutations\n");
+        for m in &result.individual_matches {
+            s.push_str(&format!(
+                "{}\t{}\t{:?}\t{}\t{}\n",
+                m.sequence,
+                m.count,
+                m.match_type,
+                m.hamming_distance.unwrap_or(0),
+                m.effective_mutations
+            ));
+        }
     }
-
-    Ok(())
+    s
 }
 
-/// Output batch results
+#[allow(clippy::too_many_arguments)]
 fn output_batch_results(
-    results: &[(String, crate::fuzzy::FuzzyQueryResultData)],
+    success_pairs: &[(String, crate::fuzzy::FuzzyQueryResultData)],
+    batch_json_items: &[serde_json::Value],
+    failure_items: &[serde_json::Value],
+    total_queries: usize,
+    processed_queries: usize,
+    successful_queries: usize,
+    failed_queries: usize,
+    status: &str,
     args: &FuzzyQueryBatchArgs,
-) -> Result<()> {
-    match args.format.as_str() {
-        "json" => output_batch_json(results, args),
-        "table" => output_batch_table(results, args),
-        "tsv" => output_batch_tsv(results, args),
-        "csv" => output_batch_csv(results, args),
-        _ => Err(anyhow::anyhow!(
-            "Unsupported output format: {}",
-            args.format
-        )),
-    }
-}
-
-/// Output batch results in JSON format
-fn output_batch_json(
-    results: &[(String, crate::fuzzy::FuzzyQueryResultData)],
-    args: &FuzzyQueryBatchArgs,
-) -> Result<()> {
-    let batch_metadata = serde_json::json!({
-        "total_queries": results.len(),
-        "processed_queries": results.len(),
-        "failed_queries": 0,
-        "output_format": args.format
-    });
-
-    let batch_result = serde_json::json!({
-        "batch_metadata": batch_metadata,
-        "query_results": results.iter().map(|(query, result)| {
-            serde_json::json!({
-                "query": query,
-                "result": result
-            })
-        }).collect::<Vec<_>>()
-    });
-
-    let json = serde_json::to_string_pretty(&batch_result)?;
-
-    if let Some(output_path) = &args.output {
-        std::fs::write(output_path, json)?;
-    } else {
-        println!("{}", json);
-    }
-
-    Ok(())
-}
-
-/// Output batch results in table format
-fn output_batch_table(
-    results: &[(String, crate::fuzzy::FuzzyQueryResultData)],
-    args: &FuzzyQueryBatchArgs,
-) -> Result<()> {
-    let mut writer: Box<dyn Write> = if let Some(output_path) = &args.output {
-        Box::new(std::fs::File::create(output_path)?)
-    } else {
-        Box::new(io::stdout())
+) -> ProcessingResult<()> {
+    let text = match args.format.as_str() {
+        "json" => {
+            let payload = serde_json::json!({
+                "batch_metadata": {
+                    "total_queries": total_queries,
+                    "processed_queries": processed_queries,
+                    "successful_queries": successful_queries,
+                    "failed_queries": failed_queries,
+                    "status": status,
+                    "output_format": args.format,
+                },
+                "query_results": batch_json_items,
+                "failures": failure_items,
+            });
+            serde_json::to_string_pretty(&payload)
+                .map(|s| s + "\n")
+                .map_err(|e| ProcessingError::new(e.to_string()))?
+        }
+        "table" => {
+            let mut s = format!(
+                "Batch Query Results\nTotal Queries: {}\nProcessed: {}\nSuccessful: {}\nFailed: {}\nStatus: {}\n\n",
+                total_queries, processed_queries, successful_queries, failed_queries, status
+            );
+            s.push_str("Query\tVars\tMut\tMatches\tCountSum\tTime(ms)\tStatus\n");
+            for (query, result) in success_pairs {
+                s.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{:?}\n",
+                    query,
+                    result.query_metadata.variants_generated,
+                    result.query_metadata.query_params.mutation_tolerance,
+                    result.total_matches,
+                    result.total_count,
+                    result.query_metadata.query_time_ms,
+                    result.status
+                ));
+            }
+            s
+        }
+        "tsv" => {
+            let mut s = String::new();
+            if args.include_headers {
+                s.push_str("query_id\tquery_string\tvariants_generated\tmutations\ttotal_matches\ttotal_count\tquery_time_ms\tstatus\n");
+            }
+            for (i, (query, result)) in success_pairs.iter().enumerate() {
+                s.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}\n",
+                    i + 1,
+                    query,
+                    result.query_metadata.variants_generated,
+                    result.query_metadata.query_params.mutation_tolerance,
+                    result.total_matches,
+                    result.total_count,
+                    result.query_metadata.query_time_ms,
+                    result.status
+                ));
+            }
+            s
+        }
+        _ => {
+            let mut s = String::new();
+            if args.include_headers {
+                s.push_str("query_id,query_string,variants_generated,mutations,total_matches,total_count,query_time_ms,status\n");
+            }
+            for (i, (query, result)) in success_pairs.iter().enumerate() {
+                s.push_str(&format!(
+                    "{},{},{},{},{},{},{},{:?}\n",
+                    i + 1,
+                    query,
+                    result.query_metadata.variants_generated,
+                    result.query_metadata.query_params.mutation_tolerance,
+                    result.total_matches,
+                    result.total_count,
+                    result.query_metadata.query_time_ms,
+                    result.status
+                ));
+            }
+            s
+        }
     };
-
-    writeln!(writer, "Batch Query Results")?;
-    writeln!(writer, "Total Queries: {}", results.len())?;
-    writeln!(writer, "Processed: {}", results.len())?;
-    writeln!(writer)?;
-
-    writeln!(
-        writer,
-        "┌─────┬─────────────────────┬───────┬───────┬──────────┬──────────┬─────────┐"
-    )?;
-    writeln!(
-        writer,
-        "│ #   │ Query               │ Vars  │ Mut   │ Matches  │ Time(ms) │ Status  │"
-    )?;
-    writeln!(
-        writer,
-        "├─────┼─────────────────────┼───────┼───────┼──────────┼──────────┼─────────┤"
-    )?;
-
-    for (i, (query, result)) in results.iter().enumerate() {
-        writeln!(
-            writer,
-            "│ {:<3} │ {:<19} │ {:<5} │ {:<5} │ {:<8} │ {:<8} │ {:<7} │",
-            i + 1,
-            if query.len() > 19 {
-                &query[..16]
-            } else {
-                query
-            },
-            result.query_metadata.variants_generated,
-            result.query_metadata.query_params.mutation_tolerance,
-            result.total_count,
-            result.query_metadata.query_time_ms,
-            format!("{:?}", result.status)
-        )?;
-    }
-
-    writeln!(
-        writer,
-        "└─────┴─────────────────────┴───────┴───────┴──────────┴──────────┴─────────┘"
-    )?;
-
-    Ok(())
+    write_text_output(&text, &args.output)
 }
 
-/// Output batch results in TSV format
-fn output_batch_tsv(
-    results: &[(String, crate::fuzzy::FuzzyQueryResultData)],
-    args: &FuzzyQueryBatchArgs,
-) -> Result<()> {
-    let mut writer: Box<dyn Write> = if let Some(output_path) = &args.output {
-        Box::new(std::fs::File::create(output_path)?)
-    } else {
-        Box::new(io::stdout())
-    };
-
-    if args.include_headers {
-        writeln!(writer, "query_id\tquery_string\tvariants_generated\tmutations\ttotal_matches\tquery_time_ms\tstatus")?;
-    }
-
-    for (i, (query, result)) in results.iter().enumerate() {
-        writeln!(
-            writer,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{:?}",
-            i + 1,
-            query,
-            result.query_metadata.variants_generated,
-            result.query_metadata.query_params.mutation_tolerance,
-            result.total_count,
-            result.query_metadata.query_time_ms,
-            result.status
-        )?;
-    }
-
-    Ok(())
-}
-
-/// Output batch results in CSV format
-fn output_batch_csv(
-    results: &[(String, crate::fuzzy::FuzzyQueryResultData)],
-    args: &FuzzyQueryBatchArgs,
-) -> Result<()> {
-    let mut writer: Box<dyn Write> = if let Some(output_path) = &args.output {
-        Box::new(std::fs::File::create(output_path)?)
-    } else {
-        Box::new(io::stdout())
-    };
-
-    if args.include_headers {
-        writeln!(
-            writer,
-            "query_id,query_string,variants_generated,mutations,total_matches,query_time_ms,status"
-        )?;
-    }
-
-    for (i, (query, result)) in results.iter().enumerate() {
-        writeln!(
-            writer,
-            "{},{},{},{},{},{},{:?}",
-            i + 1,
-            query,
-            result.query_metadata.variants_generated,
-            result.query_metadata.query_params.mutation_tolerance,
-            result.total_count,
-            result.query_metadata.query_time_ms,
-            result.status
-        )?;
-    }
-
-    Ok(())
-}
-
-/// Output performance profiling information
+/// Print real `Instant`-measured stage timings (no hardcoded placeholders).
 fn output_performance_profile(
     result: &crate::fuzzy::FuzzyQueryResultData,
     start_time: &Instant,
-    _args: &FuzzyQueryArgs,
-) -> Result<()> {
-    let total_time = start_time.elapsed().as_millis() as u64;
+    args: &FuzzyQueryArgs,
+) {
+    let m = &result.query_metadata;
+    let total_ms = start_time.elapsed().as_secs_f64() * 1000.0;
+    let avg_ms = if result.total_matches > 0 {
+        m.db_query_time_ms / m.variants_generated.max(1) as f64
+    } else {
+        0.0
+    };
 
     eprintln!("\n=== Performance Profile ===");
-    eprintln!("Total Query Time: {}ms", total_time);
+    eprintln!("Total Query Time: {:.3}ms", total_ms);
+    eprintln!("|- Variant Generation: {:.3}ms", m.expansion_time_ms);
+    eprintln!("|- Database Queries: {:.3}ms", m.db_query_time_ms);
     eprintln!(
-        "├─ Variant Generation: {}ms",
-        total_time - result.query_metadata.query_time_ms
+        "|  +- Avg per variant ({} variants): {:.4}ms",
+        m.variants_generated, avg_ms
     );
     eprintln!(
-        "├─ Database Queries: {}ms",
-        result.query_metadata.query_time_ms
+        "+- Result Aggregation: {:.3}ms ({} unique matches, total_count={})",
+        m.aggregation_time_ms, result.total_matches, result.total_count
     );
-    eprintln!(
-        "│  ├─ Avg per query: {:.1}ms",
-        result.query_metadata.query_time_ms as f64
-            / result.query_metadata.variants_generated as f64
-    );
-    eprintln!("│  └─ Cache hits: N/A"); // TODO: Implement cache tracking
-    eprintln!("└─ Result Aggregation: {}ms", 0); // TODO: Measure aggregation time
-
-    if let Some(memory_usage) = result.query_metadata.memory_usage_mb {
-        eprintln!("\nMemory Usage:");
-        eprintln!("├─ Peak: {:.1}MB", memory_usage);
-        eprintln!("├─ Variants: {:.1}MB", memory_usage * 0.3); // Estimate
-        eprintln!("└─ Results: {:.1}MB", memory_usage * 0.2); // Estimate
+    if let Some(memory_usage) = m.memory_usage_mb {
+        eprintln!("Variant/lookup buffer footprint: {:.3} MB", memory_usage);
     }
-
-    eprintln!("\nProcessing Mode: Sequential");
-
-    Ok(())
+    eprintln!("Processing Mode: Batched (batch_size={})", args.batch_size);
 }

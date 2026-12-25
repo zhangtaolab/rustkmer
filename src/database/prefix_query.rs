@@ -78,9 +78,10 @@ pub fn extract_kmers_by_prefix(
 
     let query_time_ms = start_time.elapsed().as_millis() as u64;
 
+    let total_matches = matches.len();
     Ok(PrefixQueryResult {
         matches,
-        total_matches: 0, // Will be set below
+        total_matches,
         prefix: prefix_upper,
         query_time_ms,
     })
@@ -182,8 +183,8 @@ pub fn extract_kmers_by_multiple_prefixes(
         results.insert(
             prefix_upper.clone(),
             PrefixQueryResult {
+                total_matches: matches.len(),
                 matches,
-                total_matches: 0,
                 prefix: prefix_upper,
                 query_time_ms: 0,
             },

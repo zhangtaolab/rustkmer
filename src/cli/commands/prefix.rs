@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::cli::args::Args;
 use crate::database::format::RKDatabase;
 use crate::database::prefix_query_optimized::MemoryBlockInfo;
-use crate::error::{KmerError, ProcessingResult};
+use crate::error::{KmerError, ProcessingError, ProcessingResult};
 
 /// Arguments for prefix query command
 #[derive(Debug)]
@@ -104,26 +104,26 @@ fn execute_prefix_query_impl(args: &PrefixQueryArgs) -> ProcessingResult<()> {
 
     // Execute query based on pattern type
     let start_time = std::time::Instant::now();
-    let result = if args.hybrid || search_pattern.contains('{') {
-        // Hybrid search mode
+    let result = if args.hybrid
+        || search_pattern.contains('{')
+        || search_pattern.chars().any(|c| c == 'N' || c == 'n')
+    {
         if !args.quiet {
-            eprintln!("Executing hybrid search for pattern: {}", search_pattern);
+            eprintln!("Executing pattern search for: {}", search_pattern);
         }
 
         use crate::database::prefix_query_optimized::extract_hybrid_by_pattern;
 
-        extract_hybrid_by_pattern(&database, &search_pattern.to_uppercase())
-            .map_err(|e| KmerError::ProcessingError(format!("Hybrid query failed: {}", e)))?
+        extract_hybrid_by_pattern(&database, &search_pattern.to_uppercase())?
     } else {
         // Simple prefix search mode
         let prefix_len = search_pattern.len();
 
-        if prefix_len >= kmer_size {
-            return Err(KmerError::ProcessingError(format!(
-                "Prefix length ({}) must be less than k-mer size ({})",
+        if prefix_len > kmer_size {
+            return Err(ProcessingError::invalid_input(format!(
+                "Prefix length ({}) must not exceed k-mer size ({})",
                 prefix_len, kmer_size
-            ))
-            .into());
+            )));
         }
 
         if !search_pattern
@@ -142,8 +142,7 @@ fn execute_prefix_query_impl(args: &PrefixQueryArgs) -> ProcessingResult<()> {
         }
 
         use crate::database::prefix_query_optimized::extract_prefix_optimized;
-        extract_prefix_optimized(&database, &search_pattern.to_uppercase())
-            .map_err(|e| KmerError::ProcessingError(format!("Prefix query failed: {}", e)))?
+        extract_prefix_optimized(&database, &search_pattern.to_uppercase())?
     };
     let query_time = start_time.elapsed();
 
@@ -317,7 +316,7 @@ fn output_performance_info(
         eprintln!("Optimization enabled: Yes");
 
         if memory_info.is_sorted {
-            eprintln!("Performance gain: ~10-100x vs fuzzy-query for prefix patterns");
+            eprintln!("Scan mode: binary-search prefix block + exact predicate");
         }
     }
 

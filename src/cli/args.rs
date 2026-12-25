@@ -470,9 +470,13 @@ pub enum Commands {
         #[arg(long, default_value = "true")]
         progress: bool,
 
-        /// Stop on first error
+        /// Stop on first error (returns exit code 4 on first failed query)
         #[arg(long)]
         fail_fast: bool,
+
+        /// Allow partial results without failing (exit code 0 and batch_metadata.status="partial")
+        #[arg(long = "allow-partial")]
+        allow_partial: bool,
 
         /// Include header row in CSV/TSV output
         #[arg(long)]

@@ -8,6 +8,7 @@ pub mod index;
 pub mod memory;
 pub mod merge_config;
 pub mod merge_error;
+pub mod pattern;
 pub mod prefix_cache_merge;
 pub mod prefix_query;
 pub mod prefix_query_optimized;

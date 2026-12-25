@@ -67,23 +67,40 @@
     ]
   },
   "ratchet": {
-    "min_audit_fixed": 7,
-    "min_addendum_fixed": 5,
+    "min_audit_fixed": 15,
+    "min_addendum_fixed": 14,
     "locked_fixed_audit_ids": [
       "D01_count_without_o",
       "D02_format_text_orphan",
       "D03_positional_query_drops_missing",
+      "D04_positional_N_aborts_batch",
+      "D05_batch_lowercase_skipped",
+      "D06_interactive_error_in_stdout",
+      "D07_sequence_mode_N_and_gzip",
+      "D08_query_no_format_option",
       "D09_unsorted_db_default_query_loss",
       "D10_truncated_db_silent_success",
       "D11_merge_u32_saturation",
-      "D12_cli_contract_inconsistencies"
+      "D12_cli_contract_inconsistencies",
+      "D13_fuzzy_query_wrong_and_mislabeled",
+      "D13b_fuzzy_wildcard_N",
+      "D15_fqb_json_metadata_lies"
     ],
     "locked_fixed_addendum_ids": [
       "C4A_EMPTY_DB_DISK_QUERY_DEBUG_PANIC",
       "C4B_EMPTY_DB_RELEASE_SILENT_IERR_SWALLOWED",
       "C5A_UNSORTED_NONPRELOAD_QUERY_SILENT_FAILURE",
       "C5B_POSITIONAL_OMITS_ZERO_ROWS_INCONSISTENT_WITH_BATCH",
-      "C6_MERGE_U32_OVERFLOW_ROUTE_AND_PROFILE_MISMATCH"
+      "C6_MERGE_U32_OVERFLOW_ROUTE_AND_PROFILE_MISMATCH",
+      "C1_FUZZ_CANONICAL_DOUBLE_COUNT",
+      "C1B_FUZZ_ONEKEY_DOUBLED",
+      "C2_FUZZ_NONCAN_CROSS_STRAND",
+      "C2B_FUZZ_DEFAULT_M0_CROSS_STRAND_EXACT",
+      "C8A_FUZZ_METADATA_AND_PROFILE",
+      "C8B_FUZZ_BATCH_SIZE_UNUSED",
+      "C3_HYBRID_SORTED_RANGE_END_DROPPED",
+      "C9_HYBRID_SYNTAX_NOOP_MATCH_AND_HARDCODED_CLAIMS",
+      "C1B_PYO3_PYFUZZYQUERY_CANONICAL_DOUBLE_COUNT"
     ]
   },
   "phases": {
