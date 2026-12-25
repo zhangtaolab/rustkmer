@@ -36,12 +36,35 @@ fn parse_profile_ploidy(value: &str) -> Result<usize, String> {
 }
 
 #[derive(ClapArgs, Debug, Clone)]
+#[command(group(
+    ArgGroup::new("hist-source")
+        .required(true)
+        .multiple(false)
+        .args(["database", "input"])
+))]
 pub struct HistogramArgs {
-    /// Existing RKDB database
+    /// Existing RKDB database (mutually exclusive with -i/--input)
     #[arg(long)]
-    pub database: std::path::PathBuf,
+    pub database: Option<std::path::PathBuf>,
 
-    /// New two-column histogram file (existing paths are never overwritten)
+    /// Input sequence files (FASTA/FASTQ, plain/.gz/.bz2/.xz) for direct streaming histogram; requires -k and is mutually exclusive with --database
+    #[arg(short = 'i', long = "input", value_name = "FILE", num_args = 1..)]
+    pub input: Vec<std::path::PathBuf>,
+
+    /// K-mer size in 1..=64 (required when using -i direct sequence input)
+    #[arg(
+        short = 'k',
+        long = "kmer-length",
+        required_unless_present = "database",
+        value_parser = crate::cli::common_args::parse_k_1_64
+    )]
+    pub kmer_length: Option<usize>,
+
+    /// Use canonical k-mers (forward/reverse complement minimum) in -i streaming mode
+    #[arg(short = 'C', long = "canonical")]
+    pub canonical: bool,
+
+    /// Output two-column `coverage<TAB>frequency` histogram file (existing files are rejected with exit code 3)
     #[arg(short = 'o', long)]
     pub output: std::path::PathBuf,
 }
@@ -139,6 +162,21 @@ pub struct ProfileArgs {
     pub start_shift: usize,
 }
 
+/// Input `.smu` format convention and column layout.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SmuInputFormat {
+    /// Auto: headerless three-column `covB covA freq` (`smu3`) plus official `.smu` files carrying a recognized column header
+    #[default]
+    #[value(name = "auto")]
+    Auto,
+    /// Strict headerless three columns: `covB covA freq` (`covB` = minor coverage <= `covA` major coverage, `freq` = pair count)
+    #[value(name = "smu3")]
+    Smu3,
+    /// Official Smudgeplot `.smu`: three columns `covB covA freq` with optional `covB covA freq` header line and `#` comments, OR two columns `cov1 cov2` (one raw coverage pair per line; normalized minor<=major and aggregated)
+    #[value(name = "official")]
+    Official,
+}
+
 #[derive(ClapArgs, Debug, Clone)]
 #[command(group(
     ArgGroup::new("smudge-input")
@@ -151,12 +189,23 @@ pub struct SmudgeplotArgs {
     #[arg(long)]
     pub database: Option<std::path::PathBuf>,
 
-    /// Existing headerless three-column SMU table (covB covA freq)
-    #[arg(long)]
+    /// Existing SMU table; column order depends on --input-format (smu3: headerless `covB covA freq`; official: `covB covA freq` with optional header or two-column `cov1 cov2` raw pairs). Column order is minor coverage first, then major coverage, then frequency.
+    #[arg(
+        long,
+        help = "Existing SMU table. Default auto/smu3 columns: covB(=minor) covA(=major) freq (headerless). --input-format official also accepts optional header 'covB covA freq' and two-column raw pairs 'cov1 cov2'."
+    )]
     pub smu: Option<std::path::PathBuf>,
 
-    /// New output directory (existing paths are never overwritten)
-    #[arg(short = 'o', long)]
+    /// SMU input column format: auto, smu3 (headerless covB covA freq) or official (covB covA freq with optional header, or two-column cov1 cov2 raw pairs)
+    #[arg(long = "input-format", value_enum, default_value_t = SmuInputFormat::Auto, help = "SMU column format and order: auto | smu3 (headerless covB covA freq, minor then major then freq) | official (covB covA freq with optional header, or 2-col cov1 cov2 pairs). Only applies to --smu.")]
+    pub input_format: SmuInputFormat,
+
+    /// Output directory (new or existing empty directory is reusable; non-empty existing directory returns exit code 3 unless --overwrite)
+    #[arg(
+        short = 'o',
+        long,
+        help = "Output report directory. Existing empty directory is reused; non-empty directory is rejected with exit code 3 unless --overwrite is given."
+    )]
     pub output_dir: std::path::PathBuf,
 
     /// Minimum canonical k-mer count L; required with --database
@@ -175,9 +224,17 @@ pub struct SmudgeplotArgs {
     #[arg(long, requires = "database")]
     pub legacy_exclude_minor_500: bool,
 
-    /// Fixed monoploid coverage; skips the automatic grid and centrality outputs
+    /// Fixed monoploid coverage; skips the automatic grid unless combined with --refine-lambda
     #[arg(long)]
     pub lambda: Option<f64>,
+
+    /// Refine a supplied --lambda in a small local three-stage neighborhood around the float value (no .trunc())
+    #[arg(long = "refine-lambda", requires = "lambda")]
+    pub refine_lambda: bool,
+
+    /// Allow replacing an existing non-empty output directory atomically (default rejects non-empty dirs with exit code 3)
+    #[arg(long = "overwrite")]
+    pub overwrite: bool,
 
     /// Minimum coverage for the automatic coarse lambda grid
     #[arg(long, default_value_t = 6.0)]
@@ -210,7 +267,7 @@ pub enum EngineArg {
     /// Existing CountEngine backend (default)
     #[default]
     Countengine,
-    /// Compact lock-free table backend (lower RSS, prefix-bucketed writes)
+    /// Compact lock-free table backend for k <= 32 when --size meets the lsize >= 2k-32 floor (prefix-bucketed writes; otherwise falls back to sharded DashMap with a stderr warning unless --strict-engine is set)
     Compact,
 }
 
@@ -233,7 +290,7 @@ pub enum Commands {
 
     /// Count k-mers in sequence files
     Count {
-        /// K-mer size (1-64)
+        /// K-mer size (supported range: 1..=64, i.e. 1-64 inclusive)
         #[arg(short, long)]
         k: usize,
 
@@ -265,8 +322,12 @@ pub enum Commands {
         #[arg(short = 'C', long)]
         canonical: bool,
 
-        /// Hash table size
-        #[arg(long, default_value = "1000000")]
+        /// Hash table initial capacity hint. With --engine compact for k <= 32 the native compact core requires mapped slots lsize >= 2k-32 (default --size 1000000 supports compact core up to k=26); k > 32 or insufficient --size falls back to sharded DashMap with a stderr warning unless --strict-engine fails it
+        #[arg(
+            long,
+            default_value = "1000000",
+            help = "Hash table size (capacity hint). Compact core floor: lsize >= 2k-32 for k <= 32 (default supports compact up to k=26); smaller --size or k > 32 falls back to sharded DashMap with a stderr warning, or errors with --strict-engine."
+        )]
         size: usize,
 
         /// Output format (binary or text)
@@ -322,6 +383,10 @@ pub enum Commands {
         /// Counting backend engine (default: countengine)
         #[arg(long = "engine", value_enum, default_value = "countengine")]
         engine: EngineArg,
+
+        /// Refuse engine fallback: with --engine compact, error (exit code 4) if compact core capacity floor is unmet instead of falling back to DashMap
+        #[arg(long = "strict-engine")]
+        strict_engine: bool,
     },
 
     /// Query k-mer counts from a database
@@ -484,75 +549,7 @@ pub enum Commands {
     },
 
     /// Merge multiple RKDB databases
-    Merge {
-        /// Input database files to merge
-        #[arg(short = 'i', long, num_args = 1.., help = "Input database files to merge (at least 2 required; supports -i a -i b or -i a b)")]
-        input: Vec<std::path::PathBuf>,
-
-        /// Output database file
-        #[arg(short = 'o', long, help = "Output merged database file")]
-        output: std::path::PathBuf,
-
-        /// Temporary directory for merge operations
-        #[arg(
-            long,
-            help = "Temporary directory for merge operations (default: system temp)"
-        )]
-        temp_dir: Option<std::path::PathBuf>,
-
-        /// Enable verbose output
-        #[arg(short = 'v', long, help = "Enable verbose output")]
-        verbose: bool,
-
-        /// Suppress non-error output
-        #[arg(short = 'q', long, help = "Suppress non-error output")]
-        quiet: bool,
-
-        /// Keep intermediate files (for debugging)
-        #[arg(long, help = "Keep intermediate files (for debugging)")]
-        keep_intermediate: bool,
-
-        /// Check compatibility of databases without merging
-        #[arg(
-            long,
-            help = "Check compatibility of databases without performing the merge"
-        )]
-        check_compatibility: bool,
-
-        /// Maximum memory usage for merge operations (e.g., "32GB", "1TB")
-        #[arg(
-            long,
-            help = "Maximum memory usage for merge operations (e.g., '32GB', '1TB'). Defaults to 50% of system memory."
-        )]
-        max_memory: Option<String>,
-
-        /// Use prefix cache merge (memory-efficient with error isolation)
-        #[arg(
-            long,
-            help = "Use prefix cache merge strategy for memory-efficient processing with error isolation"
-        )]
-        use_prefix_cache: bool,
-
-        /// Batch size for prefix cache merge (number of k-mers per buffer flush)
-        #[arg(
-            long,
-            default_value = "100000",
-            help = "Batch size for prefix cache merge. Higher values use more memory but are faster. (default: 100000)"
-        )]
-        batch_size: usize,
-
-        /// Number of threads for parallel processing (0 = all cores)
-        #[arg(
-            long,
-            default_value = "0",
-            help = "Number of threads for parallel processing (0 = use all cores)."
-        )]
-        num_threads: usize,
-
-        /// Merge strategy for prefix cache mode
-        #[arg(long, value_parser = ["auto", "memory", "streaming"], default_value = "auto", help = "Merge strategy for prefix cache mode: auto (use memory if <100MB), memory (force in-memory), streaming (always stream).")]
-        merge_mode: String,
-    },
+    Merge(crate::cli::commands::merge::MergeArgs),
 
     /// Calculate statistics for a k-mer database
     Stats {
@@ -743,7 +740,7 @@ impl Commands {
 
                 // Validate k-mer size
                 if *k == 0 || *k > 64 {
-                    errors.push("K-mer size must be between 1 and 64".to_string());
+                    errors.push("K-mer size must be in 1..=64 (between 1 and 64)".to_string());
                 }
 
                 // Validate thread count (D-07: reject --threads < 1; mirrors

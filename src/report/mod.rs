@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde_json::{Number, Value};
 use sha2::{Digest, Sha256};
 
@@ -40,12 +40,60 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Write a complete report to a sibling temporary directory and rename it only
-/// after every file succeeds. Existing output directories are never overwritten.
-pub fn write_output_directory(output: &Path, files: &BTreeMap<String, String>) -> Result<()> {
-    if output.exists() {
-        bail!("output path already exists: {}", output.display());
+/// Precheck the §3.3-A analysis report directory policy:
+/// - missing path or existing empty directory is reusable;
+/// - existing non-empty directory returns exit code 3 (`OUTPUT_EXISTS`) unless `overwrite`;
+/// - existing non-directory path returns exit code 3.
+pub fn validate_output_directory(output: &Path, overwrite: bool) -> Result<()> {
+    if output.as_os_str().is_empty() {
+        return Err(
+            crate::error::ProcessingError::invalid_input("--output-dir cannot be empty").into(),
+        );
     }
+    if !output.exists() {
+        return Ok(());
+    }
+    if !output.is_dir() {
+        return Err(crate::error::ProcessingError::output_exists(format!(
+            "output path already exists and is not a directory: {}",
+            output.display()
+        ))
+        .into());
+    }
+    let mut entries = std::fs::read_dir(output).with_context(|| {
+        format!(
+            "cannot inspect existing output directory {}",
+            output.display()
+        )
+    })?;
+    let is_empty = entries.next().is_none();
+    if !is_empty && !overwrite {
+        return Err(crate::error::ProcessingError::output_exists(format!(
+            "output path already exists and is not empty: {} (pass --overwrite to replace)",
+            output.display()
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Write a complete report to a sibling temporary directory and publish it via
+/// atomic directory rename under §3.3-A policy (empty existing dir reusable,
+/// non-empty existing dir rejected with rc 3 unless `overwrite`).
+pub fn write_output_directory(output: &Path, files: &BTreeMap<String, String>) -> Result<()> {
+    write_output_directory_with_policy(output, files, false)
+}
+
+/// Same atomic staging write as `write_output_directory` with explicit `overwrite`
+/// support. When replacing an existing directory (empty reused or `overwrite=true`),
+/// the old directory is moved aside to a sibling backup and restored on any rename
+/// failure so previously published reports are never left half-written.
+pub fn write_output_directory_with_policy(
+    output: &Path,
+    files: &BTreeMap<String, String>,
+    overwrite: bool,
+) -> Result<()> {
+    validate_output_directory(output, overwrite)?;
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -66,6 +114,36 @@ pub fn write_output_directory(output: &Path, files: &BTreeMap<String, String>) -
             .with_context(|| format!("cannot flush report file {}", path.display()))?;
     }
     let temporary_path: PathBuf = temporary.keep();
+
+    if output.exists() {
+        // Existing directory (empty or overwrite=true): swap aside old dir first
+        // (cross-platform rename never targets an existing directory on Windows).
+        let backup_holder = tempfile::Builder::new()
+            .prefix(".rustkmer-report-backup-")
+            .tempdir_in(parent)
+            .with_context(|| format!("cannot create backup temp dir in {}", parent.display()))?;
+        let backup_path: PathBuf = backup_holder.keep();
+        if let Err(error) = std::fs::rename(output, &backup_path) {
+            let _ = std::fs::remove_dir_all(&temporary_path);
+            let _ = std::fs::remove_dir_all(&backup_path);
+            return Err(error).with_context(|| {
+                format!("cannot move existing output aside at {}", output.display())
+            });
+        }
+        if let Err(error) = std::fs::rename(&temporary_path, output) {
+            let _ = std::fs::rename(&backup_path, output);
+            let _ = std::fs::remove_dir_all(&temporary_path);
+            return Err(error).with_context(|| {
+                format!(
+                    "cannot move completed report into place at {}",
+                    output.display()
+                )
+            });
+        }
+        let _ = std::fs::remove_dir_all(&backup_path);
+        return Ok(());
+    }
+
     if let Err(error) = std::fs::rename(&temporary_path, output) {
         let _ = std::fs::remove_dir_all(&temporary_path);
         return Err(error).with_context(|| {

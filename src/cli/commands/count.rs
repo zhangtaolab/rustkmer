@@ -117,9 +117,10 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             max_count: _,
             show_warnings,
             engine: _engine,
+            strict_engine: _,
         } => {
             // Validate k-mer size (u128 supports k up to 64)
-            if *k < 1 || *k > 64 {
+            if !crate::cli::common_args::is_valid_k(*k) {
                 return Err(KmerError::InvalidKmerSize(*k as u32).into());
             }
 

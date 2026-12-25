@@ -53,8 +53,9 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
             max_count: _,
             show_warnings,
             engine: _engine,
+            strict_engine,
         } => {
-            if *k < 1 || *k > 64 {
+            if !crate::cli::common_args::is_valid_k(*k) {
                 return Err(KmerError::InvalidKmerSize(*k as u32).into());
             }
 
@@ -131,6 +132,43 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
                 if let Some(out) = output {
                     eprintln!("Output file: {}", out);
                 }
+            }
+
+            // P18 / P1-6: never silently switch backends. Print explicit stderr
+            // warning with requested engine, actual engine, lsize and minimum
+            // --size; --strict-engine turns fallback into exit code 4.
+            if let Some(fb) = crate::hash::compact_counter::compact_fallback_info(*k, *size) {
+                let detail = if fb.min_initial_size > 0 {
+                    format!(
+                        "lsize={} (required min lsize={}), min --size for compact core is {}",
+                        fb.lsize, fb.min_lsize, fb.min_initial_size
+                    )
+                } else {
+                    format!(
+                        "lsize={} (required min lsize={} exceeds compact max lsize=32; compact core supports k<=32 only), min --size=N/A for k>{}",
+                        fb.lsize, fb.min_lsize, crate::cli::common_args::COMPACT_MAX_K
+                    )
+                };
+                let summary = format!(
+                    "requested engine='{}', actual engine='{}', k={}, --size={}, mapped_capacity={}, {} ({})",
+                    fb.requested_engine,
+                    fb.actual_engine,
+                    fb.k,
+                    size,
+                    fb.mapped_capacity,
+                    detail,
+                    fb.reason
+                );
+                if *strict_engine {
+                    return Err(ProcessingError::invalid_input(format!(
+                        "--strict-engine: compact engine fallback refused ({})",
+                        summary
+                    )));
+                }
+                eprintln!(
+                    "WARNING: compact engine fallback ({}); pass --strict-engine to error instead of falling back",
+                    summary
+                );
             }
 
             let counter = Arc::new(CompactKmerCounter::new(

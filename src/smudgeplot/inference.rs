@@ -97,59 +97,134 @@ pub fn infer_lambda(
 
     let parameters = [(0.05, 0.05, 2.0), (-1.9, 1.9, 0.2), (-0.19, 0.19, 0.01)];
     let mut stages = Vec::with_capacity(3);
-    let mut previous_best: Option<f64> = None;
+    let mut previous_stage_best: Option<f64> = None;
+    let mut global_best: Option<CentralityPoint> = None;
 
     for (stage_index, (lower_offset, upper_offset, step)) in parameters.into_iter().enumerate() {
-        let (start, stop) = match previous_best {
-            None => (
-                config.min_cov.trunc() + lower_offset,
-                config.max_cov.trunc() + upper_offset,
-            ),
-            Some(best) => (best.trunc() + lower_offset, best.trunc() + upper_offset),
+        // 02-F1: center on the raw floating-point previous-stage lambda (never `.trunc()`).
+        let (start, stop) = match previous_stage_best {
+            None => (config.min_cov + lower_offset, config.max_cov + upper_offset),
+            Some(best_lambda) => (best_lambda + lower_offset, best_lambda + upper_offset),
         };
         let lambdas = arange(start, stop, step)?;
         let mut points = evaluate_candidates(aggregation, lambdas)?;
-        let grid_best = best_point(&points)?;
-        let mut best = grid_best;
-        let mut half_lambda_check = None;
+        if points.is_empty() {
+            return Err(SmudgeplotError::InvalidLambda(format!(
+                "automatic lambda grid stage {stage_index} produced no valid candidates"
+            )));
+        }
 
+        let mut half_lambda_check = None;
         if stage_index == 2 {
+            let grid_best = best_point(&points)?;
             let half = evaluate_candidates(aggregation, vec![grid_best.lambda / 2.0])?;
             half_lambda_check = half.first().copied();
             points.extend(half);
-            best = best_point(&points)?;
         }
 
+        let best = best_point(&points)?;
+        update_global_min(&mut global_best, &points);
+        if stage_index < 2 {
+            previous_stage_best = Some(best.lambda);
+        }
         stages.push(LambdaStage {
             stage: stage_index,
             start,
             stop,
             step,
-            points,
             best_lambda: best.lambda,
+            points,
             half_lambda_check,
         });
-        previous_best = Some(best.lambda);
     }
 
-    let lambda = previous_best.expect("all three stages were evaluated");
+    // 02-F1: returned lambda is ALWAYS the globally best evaluated point across
+    // all stages, so returned centrality equals the evaluated global minimum.
+    let lambda = global_best
+        .map(|p| p.lambda)
+        .ok_or_else(|| SmudgeplotError::InvalidLambda("no valid lambda evaluated".to_string()))?;
     Ok(LambdaInference { lambda, stages })
 }
 
+fn update_global_min(slot: &mut Option<CentralityPoint>, points: &[CentralityPoint]) {
+    for point in points {
+        if point.centrality.is_finite() && slot.is_none_or(|b| point.centrality < b.centrality) {
+            *slot = Some(*point);
+        }
+    }
+}
+
+/// Evaluate candidates skipping non-finite/unbuildable individual lambdas so a
+/// handful of invalid grid cells cannot poison a good neighborhood.
 fn evaluate_candidates(
     aggregation: &LocalAggregation,
     lambdas: Vec<f64>,
 ) -> SmudgeplotResult<Vec<CentralityPoint>> {
-    lambdas
-        .into_iter()
-        .map(|lambda| {
-            let fishnet = build_fishnet(aggregation, lambda)?;
-            Ok(CentralityPoint {
-                lambda,
-                centrality: fishnet_centrality(&fishnet)?,
-            })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(lambdas.len());
+    for lambda in lambdas {
+        if !lambda.is_finite() || lambda <= 0.0 {
+            continue;
+        }
+        if let Ok(fishnet) = build_fishnet(aggregation, lambda) {
+            if let Ok(centrality) = fishnet_centrality(&fishnet) {
+                if centrality.is_finite() {
+                    out.push(CentralityPoint { lambda, centrality });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Small-radius local refinement around a user-supplied monoploid lambda
+/// (`--lambda X --refine-lambda`), centered on raw float stage best values.
+pub fn refine_lambda(
+    aggregation: &LocalAggregation,
+    center: f64,
+) -> SmudgeplotResult<LambdaInference> {
+    if !center.is_finite() || center <= 0.0 {
+        return Err(SmudgeplotError::InvalidLambda(
+            "refinement center lambda must be positive and finite".to_string(),
+        ));
+    }
+    let radius0 = (center * 0.08).max(0.4);
+    let parameters = [
+        (radius0, 0.05),
+        ((center * 0.01).max(0.12), 0.01),
+        (0.04_f64, 0.002),
+    ];
+    let mut stages = Vec::with_capacity(3);
+    let mut stage_center = center;
+    let mut global_best: Option<CentralityPoint> = None;
+
+    for (index, (half_width, step)) in parameters.into_iter().enumerate() {
+        let start = (stage_center - half_width).max(1e-6);
+        let stop = stage_center + half_width;
+        let lambdas = arange(start, stop, step)?;
+        let points = evaluate_candidates(aggregation, lambdas)?;
+        if points.is_empty() {
+            return Err(SmudgeplotError::InvalidLambda(format!(
+                "local refinement stage {index} produced no valid candidates"
+            )));
+        }
+        let stage_best = best_point(&points)?;
+        update_global_min(&mut global_best, &points);
+        stage_center = stage_best.lambda;
+        stages.push(LambdaStage {
+            stage: index,
+            start,
+            stop,
+            step,
+            points,
+            best_lambda: stage_best.lambda,
+            half_lambda_check: None,
+        });
+    }
+
+    let lambda = global_best.map(|p| p.lambda).ok_or_else(|| {
+        SmudgeplotError::InvalidLambda("no refinement candidate evaluated".to_string())
+    })?;
+    Ok(LambdaInference { lambda, stages })
 }
 
 /// Return the first minimum, preserving candidate-list tie behavior.
@@ -211,7 +286,21 @@ pub fn analyze_smudges(
     grid: &LambdaGridConfig,
     user_lambda: Option<f64>,
 ) -> SmudgeplotResult<SmudgeplotAnalysis> {
+    analyze_smudges_with_refine(aggregation, grid, user_lambda, false)
+}
+
+/// Same as `analyze_smudges`, with optional small-radius refinement of `user_lambda`.
+pub fn analyze_smudges_with_refine(
+    aggregation: &LocalAggregation,
+    grid: &LambdaGridConfig,
+    user_lambda: Option<f64>,
+    refine: bool,
+) -> SmudgeplotResult<SmudgeplotAnalysis> {
     let (lambda, inference) = match user_lambda {
+        Some(lambda) if refine => {
+            let inf = refine_lambda(aggregation, lambda)?;
+            (inf.lambda, Some(inf))
+        }
         Some(lambda) => {
             if !lambda.is_finite() || lambda <= 0.0 {
                 return Err(SmudgeplotError::InvalidLambda(

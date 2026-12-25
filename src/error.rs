@@ -7,7 +7,7 @@ use std::fmt;
 /// Library-specific errors with thiserror for type safety
 #[derive(Debug, thiserror::Error)]
 pub enum KmerError {
-    #[error("Invalid k-mer size: {0}. Must be between 1 and 64")]
+    #[error("Invalid k-mer size: {0}. Must be between 1 and 64 (supported range: 1..=64)")]
     InvalidKmerSize(u32),
 
     #[error("Invalid character at position {pos}: '{char}' in sequence")]
