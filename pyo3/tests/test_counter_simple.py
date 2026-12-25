@@ -2,10 +2,7 @@
 
 import pytest
 
-try:
-    import pyrustkmer
-except ImportError:
-    pytest.skip("pyrustkmer module not installed", allow_module_level=True)
+import pyrustkmer
 
 
 class TestPyCounterBasicAPI:

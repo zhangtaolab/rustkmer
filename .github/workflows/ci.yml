@@ -126,6 +126,8 @@ jobs:
           jellyfish --version
       - name: Run audit ratchet gate (no bypass)
         run: python3 scripts/audit_gate/run_gate.py --phase ratchet --pyo3-wheel-dir pyo3/target/wheels --py-bin "$(command -v python3)" --jellyfish "$(command -v jellyfish)" --report-json audit_gate_report.json
+      - name: Run Phase 17 all-green invariant (--require-all-green)
+        run: python3 scripts/audit_gate/run_gate.py --phase P17 --work-dir "${{ runner.temp }}/audit_gate_p17" --pyo3-wheel-dir pyo3/target/wheels --py-bin "$(command -v python3)" --jellyfish "$(command -v jellyfish)" --report-json audit_gate_p17_report.json
 
   pyo3-build:
     name: pyo3 clippy + wheel
@@ -156,6 +158,9 @@ jobs:
       - name: clippy (pyo3)
         working-directory: pyo3
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: pyo3 unit tests (panic unwind to Python exception)
+        working-directory: pyo3
+        run: cargo test --locked --lib
       - name: maturin build (sdist + wheel)
         working-directory: pyo3
         run: maturin build
@@ -167,7 +172,7 @@ jobs:
   pyo3-pytest:
     name: pyo3 pytest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -178,40 +183,100 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install test dependencies
-        # Exactly what the suite imports (verified live: pyo3/tests/*.py use
-        # only stdlib + pytest — no hypothesis imports, no benchmark fixture
-        # uses, so neither is installed). numpy is pre-installed so the later
-        # --no-index wheel install finds pyrustkmer's runtime dependency
-        # already satisfied.
-        run: pip install 'maturin>=1.0,<2.0' 'pytest>=7.0' 'pytest-cov>=4.0' numpy
+      - name: Install build-time dependencies
+        run: pip install 'maturin>=1.0,<2.0'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            pyo3/target
+          key: ${{ runner.os }}-cargo-pyo3-test-v2-${{ hashFiles('Cargo.lock', 'pyo3/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-pyo3-test-v2-
+      - name: Build release CLI binary (root)
+        run: cargo build --release --locked --bin rustkmer
+      - name: Build release wheel (clean wheel output dir)
+        shell: bash
+        run: |
+          rm -rf pyo3/target/wheels
+          cd pyo3
+          maturin build --release
+      - name: Add release CLI directory to PATH
+        shell: bash
+        run: echo "$GITHUB_WORKSPACE/target/release" >> "$GITHUB_PATH"
+      - name: Install wheel into clean venv and run pytest (zero skips)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv .venv-pytest
+          if [ -f .venv-pytest/bin/activate ]; then
+            source .venv-pytest/bin/activate
+          else
+            source .venv-pytest/Scripts/activate
+          fi
+          python -m pip install --upgrade pip
+          python -m pip install 'pytest>=7.0' numpy
+          WHEEL="$(ls -t pyo3/target/wheels/pyrustkmer-*.whl | head -1)"
+          echo "Installing wheel: $WHEEL"
+          python -m pip install --no-index --no-deps --force-reinstall "$WHEEL"
+          python -c "import pathlib, sys, pyrustkmer; p = pathlib.Path(pyrustkmer.__file__).resolve(); print('imported:', p, 'venv:', sys.prefix); assert pathlib.Path(sys.prefix).resolve() in p.parents"
+          cd pyo3
+          python -m pytest tests/ --junitxml=pytest_junit.xml
+          python -c "import xml.etree.ElementTree as ET; r=ET.parse('pytest_junit.xml').getroot(); ss=[r] if r.tag=='testsuite' else list(r.iter('testsuite')); sk=sum(int(s.attrib.get('skipped',0)) for s in ss); fl=sum(int(s.attrib.get('failures',0)) for s in ss); er=sum(int(s.attrib.get('errors',0)) for s in ss); print(f'junit: skipped={sk} failures={fl} errors={er}'); assert sk==0 and fl==0 and er==0"
+
+  pyo3-rust-coverage:
+    name: pyo3 Rust LLVM coverage >=80%
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install llvm-tools-preview
+        run: rustup component add llvm-tools-preview
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            pyo3/target
+          key: ${{ runner.os }}-cargo-pyo3-cov-${{ hashFiles('Cargo.lock', 'pyo3/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-pyo3-cov-
+      - name: Run LLVM Rust source coverage gate (pyo3/src >= 80%)
+        run: bash scripts/ci/pyo3_rust_coverage.sh --work-dir "${{ runner.temp }}/rk_cov" --threshold 80
+      - name: Upload LLVM coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyo3-rust-llvm-coverage
+          path: |
+            ${{ runner.temp }}/rk_cov/llvm_cov_report.txt
+            ${{ runner.temp }}/rk_cov/pytest_junit.xml
+          if-no-files-found: ignore
+
+  pyo3-mutation-red:
+    name: pyo3 mutation-RED (3 mutants killed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             pyo3/target
-          # Distinct writable cache key (CR-04, see clippy-root for the
-          # rationale): pyo3-pytest runs in parallel with pyo3-build against
-          # the same pyo3/target dir, so it must not write pyo3-build's key.
-          # The shared restore-keys prefix warm-restores stable pytest
-          # artifacts only; pyo3-build uses a separate prefix so its
-          # artifacts cannot enter this job's cache.
-          key: ${{ runner.os }}-cargo-pyo3-test-${{ hashFiles('pyo3/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-pyo3-
-      - name: maturin build (wheel)
-        working-directory: pyo3
-        run: maturin build
-      - name: Install wheel
-        # --no-index + --find-links avoids shell globbing so this works in
-        # Windows PowerShell too. (maturin develop was rejected: it requires
-        # a virtualenv and the runner's setup-python is not one.)
-        run: pip install --no-index --find-links pyo3/target/wheels pyrustkmer
-      - name: pytest
-        # The 80% coverage gate lives here and only here. Coverage traces
-        # the maturin-generated pyrustkmer Python shim (the native .so is
-        # not Python-traceable), so the gate effectively asserts the
-        # freshly built extension imports — a broken build or import
-        # yields 0% and red.
-        working-directory: pyo3
-        run: pytest tests/ --cov=pyrustkmer --cov-report=term-missing --cov-fail-under=80
+          key: ${{ runner.os }}-cargo-pyo3-mut-${{ hashFiles('Cargo.lock', 'pyo3/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-pyo3-mut-
+      - name: Inject 3 mutants; each rebuild must make pytest fail
+        run: python3 scripts/ci/pyo3_mutation_gate.py --work-dir "${{ runner.temp }}/rk_mut" --no-offline
+      - name: Verify mutated source restored byte-identically
+        run: git diff --exit-code -- pyo3/src/

@@ -67,8 +67,8 @@
     ]
   },
   "ratchet": {
-    "min_audit_fixed": 15,
-    "min_addendum_fixed": 14,
+    "min_audit_fixed": 16,
+    "min_addendum_fixed": 20,
     "locked_fixed_audit_ids": [
       "D01_count_without_o",
       "D02_format_text_orphan",
@@ -84,7 +84,8 @@
       "D12_cli_contract_inconsistencies",
       "D13_fuzzy_query_wrong_and_mislabeled",
       "D13b_fuzzy_wildcard_N",
-      "D15_fqb_json_metadata_lies"
+      "D15_fqb_json_metadata_lies",
+      "D16_pyo3_contract_and_stubs"
     ],
     "locked_fixed_addendum_ids": [
       "C4A_EMPTY_DB_DISK_QUERY_DEBUG_PANIC",
@@ -100,7 +101,13 @@
       "C8B_FUZZ_BATCH_SIZE_UNUSED",
       "C3_HYBRID_SORTED_RANGE_END_DROPPED",
       "C9_HYBRID_SYNTAX_NOOP_MATCH_AND_HARDCODED_CLAIMS",
-      "C1B_PYO3_PYFUZZYQUERY_CANONICAL_DOUBLE_COUNT"
+      "C1B_PYO3_PYFUZZYQUERY_CANONICAL_DOUBLE_COUNT",
+      "C7A_PYO3_MEMORYMAPPED_QUERY_RETURNS_ZERO",
+      "C7B_PYO3_FORCE_LAZY_MODE_BREAKS_LOOKUP",
+      "C7C_PYO3_LAZY_PREFIX_EMPTY",
+      "C10_PYO3_QUERY_FUZZY_PLACEHOLDER_STUB",
+      "C11_PYO3_DUMP_HEX_ALL_MODES",
+      "C7E_PYO3_PREFIX_COUNTS_ARE_STRINGS"
     ]
   },
   "phases": {

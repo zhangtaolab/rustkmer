@@ -14,6 +14,7 @@ pub mod prefix_query;
 pub mod prefix_query_optimized;
 pub mod query;
 pub mod query_service;
+pub mod reader;
 pub mod stats;
 pub mod streaming_merge;
 pub mod suffix_query;

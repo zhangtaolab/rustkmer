@@ -11,10 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-try:
-    import pyrustkmer
-except ImportError:
-    pytest.skip("pyrustkmer module not installed", allow_module_level=True)
+import pyrustkmer
 
 K = 21
 TIMEOUT_SECONDS = 120

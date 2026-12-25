@@ -467,118 +467,134 @@ impl FuzzyQueryEngine {
         self
     }
 
-    /// Execute a fuzzy query with exact strand, canonical-dedup and match-type semantics:
-    /// - Non-canonical DB: literal variants `u` only (never `revcomp`).
-    /// - Canonical DB: variants mapped via `canon(u)` before lookup, deduplicated by
-    ///   stored DB key `s = canon(u)`, keeping minimal `effective_mutations`.
     pub fn execute_query(&self, query: &FuzzyQuery) -> FuzzyQueryResult<FuzzyQueryResultData> {
-        let overall_start = Instant::now();
+        execute_fuzzy_with_lookup(
+            query,
+            self.database.is_canonical(),
+            self.database.size(),
+            self.batch_size,
+            |chunk| chunk.iter().map(|k| self.database.query_kmer(k)).collect(),
+        )
+    }
+}
 
-        query.validate()?;
-        if query.query_string.len() != query.kmer_size {
-            return Err(FuzzyError::InvalidParameters(format!(
-                "Query length {} does not match k-mer size {}",
-                query.query_string.len(),
-                query.kmer_size
-            )));
-        }
+/// Shared fuzzy query body over any batched exact-key lookup closure (`lookup_batch`
+/// receives chunks of `<= batch_size` keys). Non-canonical DBs pass literal lookup
+/// keys only; canonical DBs fold variants to canonical representatives before lookup.
+pub fn execute_fuzzy_with_lookup<F>(
+    query: &FuzzyQuery,
+    is_canonical: bool,
+    database_size: Option<u64>,
+    batch_size: usize,
+    mut lookup_batch: F,
+) -> FuzzyQueryResult<FuzzyQueryResultData>
+where
+    F: FnMut(&[String]) -> Vec<Option<u64>>,
+{
+    let overall_start = Instant::now();
 
-        // Stage 1: exact budget precheck + variant generation (Instant timed).
-        let exp_start = Instant::now();
-        let variants = expansion::generate_exact_variants(query)?;
-        let variants_generated = variants.len();
-        let expansion_time_ms = exp_start.elapsed().as_secs_f64() * 1000.0;
-
-        let is_canonical = self.database.is_canonical();
-        let query_upper = &query.query_string;
-        let query_has_n = query_upper.contains('N');
-
-        // Stage 2: map variants to DB lookup keys (canonical fold only on canonical DBs),
-        // dedup lookups by stored key, then probe DB in real `self.batch_size` batches.
-        if self.batch_size == 0 {
-            return Err(FuzzyError::InvalidParameters(
-                "Batch size must be > 0".to_string(),
-            ));
-        }
-        let db_start = Instant::now();
-        let mut best_eff_by_key: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::with_capacity(variants.len());
-        for (variant, eff) in &variants {
-            let lookup = if is_canonical {
-                canonical_representative(variant)
-            } else {
-                variant.clone()
-            };
-            best_eff_by_key
-                .entry(lookup)
-                .and_modify(|e| *e = (*e).min(*eff))
-                .or_insert(*eff);
-        }
-        let mut lookup_keys: Vec<String> = best_eff_by_key.keys().cloned().collect();
-        lookup_keys.sort_unstable();
-
-        let hit_options: Vec<Option<u64>> =
-            batched_lookup(&lookup_keys, self.batch_size, |chunk| {
-                chunk.iter().map(|k| self.database.query_kmer(k)).collect()
-            });
-        let db_query_time_ms = db_start.elapsed().as_secs_f64() * 1000.0;
-
-        // Stage 3: build deduplicated match list with exact labels.
-        let agg_start = Instant::now();
-        let mut individual_matches: Vec<KmerMatch> = Vec::new();
-        for (key, maybe_count) in lookup_keys.iter().zip(hit_options) {
-            let Some(count) = maybe_count else {
-                continue;
-            };
-            // `key` is the exact DB stored key on canonical DB (canonical rep stored in DB)
-            // and exact literal DB key on non-canonical DB (queried literally).
-            let eff = best_eff_by_key.get(key).copied().unwrap_or(0);
-            let hd = literal_hamming(key, query_upper);
-            let match_type = if key == query_upper && !query_has_n {
-                MatchType::Exact
-            } else if eff == 0 || query_has_n {
-                MatchType::Wildcard
-            } else {
-                MatchType::Substitution
-            };
-            individual_matches.push(KmerMatch {
-                sequence: key.clone(),
-                count,
-                match_type,
-                hamming_distance: Some(hd),
-                effective_mutations: eff,
-            });
-        }
-        let total_matches = individual_matches.len();
-        let total_count: u64 = individual_matches
-            .iter()
-            .fold(0u64, |acc, m| acc.saturating_add(m.count));
-        let aggregation_time_ms = agg_start.elapsed().as_secs_f64() * 1000.0;
-
-        let buffer_bytes: usize = variants
-            .iter()
-            .map(|(s, _)| s.capacity())
-            .sum::<usize>()
-            .saturating_add(lookup_keys.iter().map(|s| s.capacity()).sum::<usize>());
-
-        Ok(FuzzyQueryResultData {
-            total_matches,
-            total_count,
-            individual_matches,
-            query_metadata: QueryMetadata {
-                query_params: query.clone(),
-                variants_generated,
-                query_time_ms: overall_start.elapsed().as_millis() as u64,
-                database_size: self.database.size(),
-                memory_usage_mb: Some(buffer_bytes as f64 / 1_048_576.0),
-                expansion_time_ms,
-                db_query_time_ms,
-                aggregation_time_ms,
-            },
-            status: QueryStatus::Success,
-        })
+    query.validate()?;
+    if query.query_string.len() != query.kmer_size {
+        return Err(FuzzyError::InvalidParameters(format!(
+            "Query length {} does not match k-mer size {}",
+            query.query_string.len(),
+            query.kmer_size
+        )));
     }
 
+    // Stage 1: exact budget precheck + variant generation (Instant timed).
+    let exp_start = Instant::now();
+    let variants = expansion::generate_exact_variants(query)?;
+    let variants_generated = variants.len();
+    let expansion_time_ms = exp_start.elapsed().as_secs_f64() * 1000.0;
+
+    let query_upper = &query.query_string;
+    let query_has_n = query_upper.contains('N');
+
+    // Stage 2: map variants to lookup keys and batch probe.
+    if batch_size == 0 {
+        return Err(FuzzyError::InvalidParameters(
+            "Batch size must be > 0".to_string(),
+        ));
+    }
+    let db_start = Instant::now();
+    let mut best_eff_by_key: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(variants.len());
+    for (variant, eff) in &variants {
+        let lookup = if is_canonical {
+            canonical_representative(variant)
+        } else {
+            variant.clone()
+        };
+        best_eff_by_key
+            .entry(lookup)
+            .and_modify(|e| *e = (*e).min(*eff))
+            .or_insert(*eff);
+    }
+    let mut lookup_keys: Vec<String> = best_eff_by_key.keys().cloned().collect();
+    lookup_keys.sort_unstable();
+
+    let hit_options: Vec<Option<u64>> =
+        batched_lookup(&lookup_keys, batch_size, |chunk| lookup_batch(chunk));
+    let db_query_time_ms = db_start.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 3: build deduplicated match list with exact labels.
+    let agg_start = Instant::now();
+    let mut individual_matches: Vec<KmerMatch> = Vec::new();
+    for (key, maybe_count) in lookup_keys.iter().zip(hit_options) {
+        let Some(count) = maybe_count else {
+            continue;
+        };
+        // `key` is the exact DB stored key on canonical DB (canonical rep stored in DB)
+        // and exact literal DB key on non-canonical DB (queried literally).
+        let eff = best_eff_by_key.get(key).copied().unwrap_or(0);
+        let hd = literal_hamming(key, query_upper);
+        let match_type = if key == query_upper && !query_has_n {
+            MatchType::Exact
+        } else if eff == 0 || query_has_n {
+            MatchType::Wildcard
+        } else {
+            MatchType::Substitution
+        };
+        individual_matches.push(KmerMatch {
+            sequence: key.clone(),
+            count,
+            match_type,
+            hamming_distance: Some(hd),
+            effective_mutations: eff,
+        });
+    }
+    let total_matches = individual_matches.len();
+    let total_count: u64 = individual_matches
+        .iter()
+        .fold(0u64, |acc, m| acc.saturating_add(m.count));
+    let aggregation_time_ms = agg_start.elapsed().as_secs_f64() * 1000.0;
+
+    let buffer_bytes: usize = variants
+        .iter()
+        .map(|(s, _)| s.capacity())
+        .sum::<usize>()
+        .saturating_add(lookup_keys.iter().map(|s| s.capacity()).sum::<usize>());
+
+    Ok(FuzzyQueryResultData {
+        total_matches,
+        total_count,
+        individual_matches,
+        query_metadata: QueryMetadata {
+            query_params: query.clone(),
+            variants_generated,
+            query_time_ms: overall_start.elapsed().as_millis() as u64,
+            database_size,
+            memory_usage_mb: Some(buffer_bytes as f64 / 1_048_576.0),
+            expansion_time_ms,
+            db_query_time_ms,
+            aggregation_time_ms,
+        },
+        status: QueryStatus::Success,
+    })
+}
+
+impl FuzzyQueryEngine {
     /// Execute multiple queries in batch
     pub fn execute_batch(
         &self,
