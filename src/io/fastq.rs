@@ -1,14 +1,14 @@
-//! FASTQ file parsing using the bio crate
-//!
-//! Provides efficient FASTQ file reading and processing capabilities with transparent compression support.
+//! FASTQ file processing backed by the pure Rust [`SequenceStream`] reader,
+//! with transparent multi-member gzip / bzip2 / xz decompression.
 
 use std::io;
 use std::path::Path;
 
-use bio::io::fastq::Reader;
-use bio::io::fastq::Record;
-
 use crate::error::{ProcessingError, ProcessingResult};
+use crate::io::sequence_stream::{SequenceFormat, SequenceRecord, SequenceStream};
+
+/// FASTQ record type returned by this module's processors.
+pub type FastqRecord = SequenceRecord;
 
 /// Compression types supported for FASTQ files
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,37 +56,42 @@ pub struct DefaultCompressedFileReader;
 
 impl CompressedFileReader for DefaultCompressedFileReader {
     fn open_compressed(path: &Path) -> ProcessingResult<(Box<dyn io::BufRead>, CompressionType)> {
-        let compression_type = CompressionType::from_path(path);
+        use std::io::BufRead;
 
         let file = std::fs::File::open(path).map_err(|e| {
             ProcessingError::with_context(format!("Failed to open file: {:?}", path), e)
         })?;
+        let mut base = io::BufReader::new(file);
+        // Magic-byte detection on the buffered prefix (no bytes consumed/lost):
+        // handles compressed inputs without a `.gz`/`.bz2`/`.xz` suffix. Unknown
+        // magic falls back to extension (so a non-gzip `.gz` file fails loudly).
+        let head = base.fill_buf().unwrap_or(&[]);
+        let magic_type = if head.starts_with(&[0x1f, 0x8b]) {
+            Some(CompressionType::Gzip)
+        } else if head.starts_with(b"BZh") {
+            Some(CompressionType::Bzip2)
+        } else if head.starts_with(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) {
+            Some(CompressionType::Xz)
+        } else {
+            None
+        };
+        let compression_type = magic_type.unwrap_or_else(|| CompressionType::from_path(path));
 
         let reader: Box<dyn io::BufRead> = match compression_type {
-            CompressionType::None => Box::new(io::BufReader::new(file)),
+            CompressionType::None => Box::new(base),
             CompressionType::Gzip => {
-                // Multi-member (concatenated) gzip files are common for
-                // archive-downloaded FASTQ/FASTA inputs; a single-member
-                // decoder silently stops at the first member's EOF.
-                // MultiGzDecoder decodes all concatenated members. Its
-                // output matches the single-member decoder's only when
-                // nothing follows the final member; any trailing non-gzip
-                // bytes (padded writes, appended text, a torn second
-                // member) surface as a mid-stream io error instead of
-                // being silently ignored — loud failure is deliberate.
-                // Pinned by test_read_all_errors_on_trailing_garbage_after_gzip_member.
-                let decoder = flate2::read::MultiGzDecoder::new(file);
+                // MultiGzDecoder decodes all concatenated gzip members and
+                // surfaces trailing non-gzip bytes as mid-stream errors.
+                let decoder = flate2::read::MultiGzDecoder::new(base);
                 Box::new(io::BufReader::new(decoder))
             }
             CompressionType::Bzip2 => {
-                let decoder = bzip2::read::BzDecoder::new(file);
+                let decoder = bzip2::read::BzDecoder::new(base);
                 Box::new(io::BufReader::new(decoder))
             }
             CompressionType::Xz => {
-                // Pure Rust XzReader (lzma-rust2): allow_multiple_streams=true
-                // decodes concatenated .xz streams to EOF. Wrap inner file in
-                // BufReader to avoid tiny unbuffered header/block reads.
-                let decoder = lzma_rust2::XzReader::new(io::BufReader::new(file), true);
+                // Pure Rust XzReader (lzma-rust2): allow_multiple_streams=true.
+                let decoder = lzma_rust2::XzReader::new(base, true);
                 Box::new(io::BufReader::new(decoder))
             }
         };
@@ -138,45 +143,14 @@ impl FastqProcessor {
     ///
     /// # Returns
     /// Processing result
-    pub fn process_file<F>(&self, mut processor: F) -> ProcessingResult<()>
+    pub fn process_file<F>(&self, processor: F) -> ProcessingResult<()>
     where
-        F: FnMut(&Record) -> ProcessingResult<()>,
+        F: FnMut(&SequenceRecord) -> ProcessingResult<()>,
     {
-        let (reader, compression_type) = DefaultCompressedFileReader::open_compressed(Path::new(
-            &self.file_path,
-        ))
-        .map_err(|e| {
-            ProcessingError::with_context(
-                format!(
-                    "Failed to open FASTQ file: {} ({})",
-                    self.file_path,
-                    self.compression_type.name()
-                ),
-                e,
-            )
-        })?;
-
-        let fastq_reader = Reader::new(reader);
-
-        for record_result in fastq_reader.records() {
-            let record = record_result.map_err(|e| {
-                ProcessingError::with_context(
-                    format!(
-                        "Error reading FASTQ record from file: {} ({})",
-                        self.file_path,
-                        compression_type.name()
-                    ),
-                    e,
-                )
-            })?;
-
-            if let Err(e) = processor(&record) {
-                log::error!("Error processing record {}: {}", record.id(), e);
-                return Err(e);
-            }
-        }
-
-        Ok(())
+        self.process_file_with_progress(
+            processor,
+            None::<fn(usize, Option<u64>) -> ProcessingResult<()>>,
+        )
     }
 
     /// Process a FASTQ file with progress tracking
@@ -193,25 +167,28 @@ impl FastqProcessor {
         mut progress_callback: Option<G>,
     ) -> ProcessingResult<()>
     where
-        F: FnMut(&Record) -> ProcessingResult<()>,
+        F: FnMut(&SequenceRecord) -> ProcessingResult<()>,
         G: FnMut(usize, Option<u64>) -> ProcessingResult<()>,
     {
-        let (reader, compression_type) = DefaultCompressedFileReader::open_compressed(Path::new(
-            &self.file_path,
-        ))
-        .map_err(|e| {
-            ProcessingError::with_context(
-                format!(
-                    "Failed to open FASTQ file: {} ({})",
-                    self.file_path,
-                    self.compression_type.name()
-                ),
-                e,
-            )
-        })?;
-
-        let fastq_reader = Reader::new(reader);
-        let mut record_count = 0;
+        let path = Path::new(&self.file_path);
+        let mut stream =
+            SequenceStream::open_with_hint(path, SequenceFormat::Fastq).map_err(|e| {
+                ProcessingError::with_context(
+                    format!(
+                        "Error reading FASTQ record from file: {} ({})",
+                        self.file_path,
+                        self.compression_type.name()
+                    ),
+                    e,
+                )
+            })?;
+        let compression_type = stream.compression_type();
+        if stream.format() != SequenceFormat::Fastq {
+            return Err(ProcessingError::invalid_input(format!(
+                "Expected FASTQ format in file: {}",
+                self.file_path
+            )));
+        }
 
         // Get file size for progress estimation (only meaningful for uncompressed files)
         let total_size = if compression_type == CompressionType::None {
@@ -220,8 +197,10 @@ impl FastqProcessor {
             None
         };
 
-        for record_result in fastq_reader.records() {
-            let record = record_result.map_err(|e| {
+        let mut record_count = 0usize;
+        let mut record = SequenceRecord::default();
+        loop {
+            let has_record = stream.next_into(&mut record).map_err(|e| {
                 ProcessingError::with_context(
                     format!(
                         "Error reading FASTQ record from file: {} ({})",
@@ -231,6 +210,9 @@ impl FastqProcessor {
                     e,
                 )
             })?;
+            if !has_record {
+                break;
+            }
 
             if let Err(e) = processor(&record) {
                 log::error!("Error processing record {}: {}", record.id(), e);
@@ -239,8 +221,7 @@ impl FastqProcessor {
 
             record_count += 1;
 
-            // Call progress callback if provided
-            if let Some(ref mut callback) = progress_callback {
+            if let Some(callback) = &mut progress_callback {
                 if let Err(e) = callback(record_count, total_size) {
                     log::error!("Error in progress callback: {}", e);
                     return Err(e);
@@ -255,7 +236,7 @@ impl FastqProcessor {
     ///
     /// # Returns
     /// Vector of sequence records
-    pub fn read_all(&self) -> ProcessingResult<Vec<Record>> {
+    pub fn read_all(&self) -> ProcessingResult<Vec<FastqRecord>> {
         let mut sequences = Vec::new();
 
         self.process_file(|record| {
@@ -302,7 +283,7 @@ impl FastqProcessor {
     ///
     /// # Returns
     /// Vector of records meeting quality threshold
-    pub fn filter_by_quality(&self, min_quality_ascii: u8) -> ProcessingResult<Vec<Record>> {
+    pub fn filter_by_quality(&self, min_quality_ascii: u8) -> ProcessingResult<Vec<FastqRecord>> {
         let mut filtered = Vec::new();
 
         self.process_file(|record| {
@@ -338,9 +319,7 @@ pub fn validate_fastq_file<P: AsRef<Path>>(file_path: P) -> ProcessingResult<()>
     }
 
     let compression_type = CompressionType::from_path(path);
-
-    // Try to read the first few records to validate format
-    let (reader, _) = DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
+    let mut stream = SequenceStream::open_with_hint(path, SequenceFormat::Fastq).map_err(|e| {
         ProcessingError::with_context(
             format!(
                 "Failed to open FASTQ file: {:?} ({})",
@@ -350,12 +329,14 @@ pub fn validate_fastq_file<P: AsRef<Path>>(file_path: P) -> ProcessingResult<()>
             e,
         )
     })?;
+    if stream.format() != SequenceFormat::Fastq {
+        return Err(ProcessingError::new("File is not in FASTQ format"));
+    }
 
-    let reader = Reader::new(reader);
-    let mut record_count = 0;
-
-    for record_result in reader.records() {
-        let record = record_result.map_err(|e| {
+    let mut record_count = 0usize;
+    let mut record = SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|e| {
             ProcessingError::with_context(
                 format!(
                     "Error reading FASTQ record during validation: {:?} ({})",
@@ -365,26 +346,16 @@ pub fn validate_fastq_file<P: AsRef<Path>>(file_path: P) -> ProcessingResult<()>
                 e,
             )
         })?;
-
+        if !has_record {
+            break;
+        }
         record_count += 1;
-
-        // Validate record structure
         if record.id().is_empty() {
             log::warn!("Warning: Record {} has empty ID", record_count);
         }
-
         if record.seq().is_empty() {
             log::warn!("Warning: Record {} has empty sequence", record_count);
         }
-
-        if record.qual().len() != record.seq().len() {
-            log::warn!(
-                "Warning: Record {} has mismatched sequence/quality length",
-                record_count
-            );
-        }
-
-        // Stop after reading a few records for validation
         if record_count >= 10 {
             break;
         }
@@ -406,32 +377,31 @@ pub fn validate_fastq_file<P: AsRef<Path>>(file_path: P) -> ProcessingResult<()>
 /// Number of sequences or error
 pub fn count_sequences<P: AsRef<Path>>(file_path: P) -> ProcessingResult<usize> {
     let path = file_path.as_ref();
-    let compression_type = CompressionType::from_path(path);
-
-    let (reader, _) = DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
+    let mut stream = SequenceStream::open_with_hint(path, SequenceFormat::Fastq).map_err(|e| {
         ProcessingError::with_context(
-            format!(
-                "Failed to open FASTQ file: {} ({})",
-                path.display(),
-                compression_type.name()
-            ),
+            format!("Error reading FASTQ record from file: {}", path.display()),
             e,
         )
     })?;
+    if stream.format() != SequenceFormat::Fastq {
+        return Err(ProcessingError::invalid_input(format!(
+            "File is not in FASTQ format: {}",
+            path.display()
+        )));
+    }
 
-    let reader = Reader::new(reader);
-    let mut count = 0;
-
-    // WR-16: bind each record Result and propagate failures instead of
-    // tallying malformed/truncated records as sequences — the same error
-    // contract `process_file` and `validate_fastq_file` already follow.
-    for record_result in reader.records() {
-        record_result.map_err(|e| {
+    let mut count = 0usize;
+    let mut record = SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|e| {
             ProcessingError::with_context(
                 format!("Error reading FASTQ record from file: {}", path.display()),
                 e,
             )
         })?;
+        if !has_record {
+            break;
+        }
         count += 1;
     }
 
@@ -449,11 +419,7 @@ pub fn total_sequence_length<P: AsRef<Path>>(file_path: P) -> ProcessingResult<u
     let path = file_path.as_ref();
     let compression_type = CompressionType::from_path(path);
 
-    // WR-15: route through the compression-aware opener so `.fastq.gz` /
-    // `.bz2` / `.xz` inputs are decompressed before bio's reader parses
-    // them — the same opener `process_file` and `count_sequences` use (and
-    // the same fix WR-03 applied to the FASTA analogues).
-    let (reader, _) = DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
+    let mut stream = SequenceStream::open_with_hint(path, SequenceFormat::Fastq).map_err(|e| {
         ProcessingError::with_context(
             format!(
                 "Failed to open FASTQ file: {:?} ({})",
@@ -463,14 +429,22 @@ pub fn total_sequence_length<P: AsRef<Path>>(file_path: P) -> ProcessingResult<u
             e,
         )
     })?;
+    if stream.format() != SequenceFormat::Fastq {
+        return Err(ProcessingError::invalid_input(format!(
+            "File is not in FASTQ format: {}",
+            path.display()
+        )));
+    }
 
-    let reader = Reader::new(reader);
-    let mut total_length = 0;
-
-    for record_result in reader.records() {
-        let record = record_result.map_err(|e| {
+    let mut total_length = 0usize;
+    let mut record = SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|e| {
             ProcessingError::with_context(format!("Error reading FASTQ record: {:?}", path), e)
         })?;
+        if !has_record {
+            break;
+        }
         total_length += record.seq().len();
     }
 
@@ -488,11 +462,7 @@ pub fn average_quality<P: AsRef<Path>>(file_path: P) -> ProcessingResult<f64> {
     let path = file_path.as_ref();
     let compression_type = CompressionType::from_path(path);
 
-    // WR-15: route through the compression-aware opener so `.fastq.gz` /
-    // `.bz2` / `.xz` inputs are decompressed before bio's reader parses
-    // them — the same opener `process_file` and `count_sequences` use (and
-    // the same fix WR-03 applied to the FASTA analogues).
-    let (reader, _) = DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
+    let mut stream = SequenceStream::open_with_hint(path, SequenceFormat::Fastq).map_err(|e| {
         ProcessingError::with_context(
             format!(
                 "Failed to open FASTQ file: {:?} ({})",
@@ -502,13 +472,18 @@ pub fn average_quality<P: AsRef<Path>>(file_path: P) -> ProcessingResult<f64> {
             e,
         )
     })?;
+    if stream.format() != SequenceFormat::Fastq {
+        return Err(ProcessingError::invalid_input(format!(
+            "File is not in FASTQ format: {}",
+            path.display()
+        )));
+    }
 
-    let reader = Reader::new(reader);
     let mut total_quality = 0u64;
     let mut total_positions = 0u64;
-
-    for record_result in reader.records() {
-        let record = record_result.map_err(|e| {
+    let mut record = SequenceRecord::default();
+    loop {
+        let has_record = stream.next_into(&mut record).map_err(|e| {
             ProcessingError::with_context(
                 format!(
                     "Error reading FASTQ record for quality calculation: {:?}",
@@ -517,7 +492,9 @@ pub fn average_quality<P: AsRef<Path>>(file_path: P) -> ProcessingResult<f64> {
                 e,
             )
         })?;
-
+        if !has_record {
+            break;
+        }
         for &qual in record.qual() {
             total_quality += qual as u64;
             total_positions += 1;

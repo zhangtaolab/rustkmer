@@ -78,10 +78,7 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
     // Validate query arguments first
     if let rustkmer::cli::args::Commands::Query { .. } = &args.command {
         if let Err(errors) = rustkmer::cli::commands::query::validate_query_args(&args) {
-            for error in errors {
-                log::error!("Error: {}", error);
-            }
-            std::process::exit(1);
+            return Err(ProcessingError::invalid_input(errors.join("; ")).into());
         }
     }
 
@@ -115,6 +112,9 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
             load: _,
             no_load: _,
             only_present: _,
+            format: _,
+            invalid_key_policy: _,
+            unique_keys: _,
         } => {
             rustkmer::cli::commands::query::execute_query(&args)?;
         }

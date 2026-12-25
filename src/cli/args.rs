@@ -360,6 +360,18 @@ pub enum Commands {
         /// Only output k-mers with count > 0
         #[arg(long = "only-present")]
         only_present: bool,
+
+        /// Output format (tsv: key\\tcount; plain: count column; json: JSON array; csv: key,count CSV)
+        #[arg(short = 'f', long = "format", default_value = "tsv", value_parser = ["tsv", "plain", "json", "csv"])]
+        format: String,
+
+        /// Policy for invalid tokens (length != k or non-ACGT/N): zero (emit 0), error (rc=4, empty stdout), skip
+        #[arg(long = "invalid-key-policy", default_value = "zero", value_parser = ["zero", "error", "skip"])]
+        invalid_key_policy: String,
+
+        /// In -s sequence mode, output each distinct valid k-mer at most once
+        #[arg(long = "unique-keys")]
+        unique_keys: bool,
     },
 
     /// Dump k-mer database to text format

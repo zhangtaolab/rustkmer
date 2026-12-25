@@ -321,10 +321,11 @@ fn process_fasta_file(
     canonical: bool,
     show_warnings: bool,
 ) -> ProcessingResult<()> {
-    use crate::io::fastq::{CompressedFileReader, DefaultCompressedFileReader};
+    use crate::io::sequence_stream::{SequenceFormat, SequenceRecord, SequenceStream};
 
-    let (reader, _compression) = DefaultCompressedFileReader::open_compressed(
-        processor.file_path().as_ref(),
+    let mut stream = SequenceStream::open_with_hint(
+        std::path::Path::new(processor.file_path()),
+        SequenceFormat::Fasta,
     )
     .map_err(|e| {
         ProcessingError::with_context(
@@ -332,12 +333,16 @@ fn process_fasta_file(
             e,
         )
     })?;
-    let reader = bio::io::fasta::Reader::new(reader);
+    if stream.format() != SequenceFormat::Fasta {
+        return Err(ProcessingError::invalid_input(format!(
+            "Expected FASTA format in file: {}",
+            processor.file_path()
+        )));
+    }
 
-    let mut chunk: Vec<bio::io::fasta::Record> = Vec::with_capacity(CHUNK_SIZE);
-
-    for record_result in reader.records() {
-        let record = record_result.map_err(|e| {
+    let mut chunk: Vec<SequenceRecord> = Vec::with_capacity(CHUNK_SIZE);
+    loop {
+        let record = stream.next_record().map_err(|e| {
             ProcessingError::with_context(
                 format!(
                     "Error reading FASTA record from file: {}",
@@ -346,7 +351,9 @@ fn process_fasta_file(
                 e,
             )
         })?;
-
+        let Some(record) = record else {
+            break;
+        };
         chunk.push(record);
 
         if chunk.len() == CHUNK_SIZE {
@@ -370,36 +377,45 @@ fn process_fastq_file(
     canonical: bool,
     show_warnings: bool,
 ) -> ProcessingResult<()> {
-    use crate::io::fastq::{CompressedFileReader, DefaultCompressedFileReader};
+    use crate::io::sequence_stream::{SequenceFormat, SequenceRecord, SequenceStream};
 
-    let (reader, compression_type) =
-        DefaultCompressedFileReader::open_compressed(std::path::Path::new(processor.file_path()))
-            .map_err(|e| {
-            ProcessingError::with_context(
-                format!(
-                    "Failed to open FASTQ file: {} ({})",
-                    processor.file_path(),
-                    processor.compression_type().name()
-                ),
-                e,
-            )
-        })?;
-    let reader = bio::io::fastq::Reader::new(reader);
+    let mut stream = SequenceStream::open_with_hint(
+        std::path::Path::new(processor.file_path()),
+        SequenceFormat::Fastq,
+    )
+    .map_err(|e| {
+        ProcessingError::with_context(
+            format!(
+                "Failed to open FASTQ file: {} ({})",
+                processor.file_path(),
+                processor.compression_type().name()
+            ),
+            e,
+        )
+    })?;
+    let compression_name = stream.compression_type().name();
+    if stream.format() != SequenceFormat::Fastq {
+        return Err(ProcessingError::invalid_input(format!(
+            "Expected FASTQ format in file: {}",
+            processor.file_path()
+        )));
+    }
 
-    let mut chunk: Vec<bio::io::fastq::Record> = Vec::with_capacity(CHUNK_SIZE);
-
-    for record_result in reader.records() {
-        let record = record_result.map_err(|e| {
+    let mut chunk: Vec<SequenceRecord> = Vec::with_capacity(CHUNK_SIZE);
+    loop {
+        let record = stream.next_record().map_err(|e| {
             ProcessingError::with_context(
                 format!(
                     "Error reading FASTQ record from file: {} ({})",
                     processor.file_path(),
-                    compression_type.name()
+                    compression_name
                 ),
                 e,
             )
         })?;
-
+        let Some(record) = record else {
+            break;
+        };
         chunk.push(record);
 
         if chunk.len() == CHUNK_SIZE {
