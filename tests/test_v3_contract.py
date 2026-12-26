@@ -42,6 +42,23 @@ except Exception as e:  # pragma: no cover
     pyrustkmer = None  # type: ignore
     PYO3_IMPORT_ERROR = e
 
+if ARGS.allow_no_pyo3:
+    # Explicit CLI-only mode: never touch a possibly stale global pyrustkmer installation.
+    pyrustkmer = None  # type: ignore
+elif pyrustkmer is not None:
+    # In strict mode, PyO3 checks must run against this interpreter's isolated venv extension
+    # (matching run_gate.py's isolated pyo3_venv), never a global stale installation.
+    import os as _os
+
+    _so_path = _os.path.realpath(str(pyrustkmer.__file__))
+    _prefix = _os.path.realpath(sys.prefix)
+    if not _so_path.startswith(_prefix + _os.sep):
+        raise RuntimeError(
+            f"pyrustkmer resolved outside sys.prefix ({_so_path} not under {_prefix}); "
+            "run via scripts/audit_gate/run_gate.py or an isolated venv with this commit's PyO3, "
+            "or pass --allow-no-pyo3 for CLI-only checks."
+        )
+
 
 CODE = {"A": 0, "C": 1, "G": 2, "T": 3}
 COMP = str.maketrans("ACGT", "TGCA")
@@ -331,18 +348,22 @@ class TestV3NativeContract(unittest.TestCase):
 def main() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
+    skipped_n = len(result.skipped)
+    # Strict mode (used by run_gate.py, never passing --allow-no-pyo3) requires 0 skipped.
+    # With explicit --allow-no-pyo3, skipping only the PyO3 case is allowed and "ok" stays consistent with exit 0.
+    strict_ok = result.wasSuccessful() and (ARGS.allow_no_pyo3 or skipped_n == 0)
     summary = {
-        "ok": result.wasSuccessful(),
+        "ok": strict_ok,
         "tests_run": result.testsRun,
         "failures": len(result.failures),
         "errors": len(result.errors),
-        "skipped": len(result.skipped),
+        "skipped": skipped_n,
     }
     if ARGS.report_json:
         ARGS.report_json.parent.mkdir(parents=True, exist_ok=True)
         ARGS.report_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("V3_NATIVE_SUMMARY=" + json.dumps(summary))
-    return 0 if (result.wasSuccessful() and summary["skipped"] == 0) else 1
+    return 0 if strict_ok else 1
 
 
 if __name__ == "__main__":
