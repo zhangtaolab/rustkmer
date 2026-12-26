@@ -151,6 +151,8 @@ pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
                     extra_text.push(("archive_uncompressed_sha256".into(), sha_hex(d)));
                 }
             }
+            root.insert("producer".into(), serde_json::json!(m.producer));
+            root.insert("build_params".into(), m.build_params_value());
             root.insert("provenance".into(), provenance_json(&m));
             root.insert(
                 "runtime_context".into(),
@@ -253,6 +255,9 @@ pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
         }
         if let Some(mc) = m.max_count {
             writeln!(out, "max_count: {}", mc)?;
+        }
+        if !m.producer.is_empty() {
+            writeln!(out, "producer: {}", m.producer)?;
         }
         writeln!(out, "input_sha256_count: {}", m.input_digests.len())?;
         for (i, d) in m.input_digests.iter().enumerate() {

@@ -581,6 +581,7 @@ fn execute_merge_u64_path(args: &MergeArgs, target_format: u16, start_time: Inst
 
     if target_format == 3 {
         let mut meta = V3Metadata::new(u16::from(first.kmer_size), first.canonical)?;
+        meta.producer = "merge".to_string();
         meta.input_digests = sha256_and_size_of_files(&args.input)?;
         write_v3_sorted_to_file_with_policy(
             &args.output,

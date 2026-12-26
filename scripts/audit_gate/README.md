@@ -63,4 +63,8 @@ Note: `--pyo3-venv-python` is intentionally **not** `Path.resolve()`d because `v
 
 ## v3 forward compatibility (Phase 20+)
 
-`reproduce_audit.py` and `reproduce_addendum_bugs.py` hardcode the v2 binary layout (42B header, 20B records). When v3 becomes the default `count`/`merge` output in P20, run the gate with `--inject-format-version 2`. This generates a transparent wrapper that only appends `--format-version 2` to `count`/`merge` commands lacking an explicit `--format-version` flag, leaving all other subcommands untouched. Equivalent v3 invariants are covered by native Rust/Python contract tests.
+`reproduce_audit.py` and `reproduce_addendum_bugs.py` hardcode the v2 binary layout (42B header, 20B records).
+
+**Since Phase 20d the gate defaults to the v2 track (`--inject-format-version 2`)**: it writes `gate_bin_v2` and `gate_bin_v2_dbg` (POSIX `sh` `exec` wrappers) and passes them as `--binary`, `--rk-release`, and `--rk-debug` to the two upstream scripts. They append `--format-version 2` only to `count`/`merge` invocations lacking an explicit `--format-version` flag (`--format-version=...` also counts as explicit); every other subcommand and explicit version flag passes straight through via `exec` (preserving stdout, stderr, and exit code). `run_gate.py` self-verifies this contract against the real binary before running the upstream scripts. Pass `--inject-format-version none` for pure passthrough.
+
+Because the upstream scripts run on the v2 track, `run_gate.py` also runs the **native v3 invariant suite** `tests/test_v3_contract.py` against the real, unwrapped release binary with the freshly built PyO3 extension in the isolated venv (requiring `0` skips, `0` failures, `0` errors). Equivalent v3 coverage additionally lives in `tests/rkdb_v3_contract_tests.rs`, `tests/rkdb_v3_reader_contract_tests.rs`, `tests/rkdb_v3_memory_contract_tests.rs`, `tests/rkdb_v3_provenance_tests.rs` and `pyo3/tests/test_v3_database_reader.py`.

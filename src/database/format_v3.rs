@@ -62,6 +62,7 @@ pub const TAG_PARAM_COMPRESS: u16 = 0x0015;
 pub const TAG_PARAM_MIN_COUNT: u16 = 0x0016;
 pub const TAG_PARAM_MAX_COUNT: u16 = 0x0017;
 pub const TAG_INPUT_DIGESTS: u16 = 0x0018;
+pub const TAG_BUILD_PARAMS: u16 = 0x0019;
 pub const TAG_ARCHIVE_UNCOMPRESSED_SIZE: u16 = 0x0020;
 pub const TAG_ARCHIVE_UNCOMPRESSED_SHA256: u16 = 0x0021;
 
@@ -387,6 +388,7 @@ pub struct V3Metadata {
     pub compress_param: String,
     pub min_count: Option<u64>,
     pub max_count: Option<u64>,
+    pub producer: String,
     pub input_digests: Vec<V3InputDigest>,
     pub bucket_count: u32,
     pub split_tree_hash: u64,
@@ -411,6 +413,7 @@ impl V3Metadata {
             compress_param: "none".to_string(),
             min_count: None,
             max_count: None,
+            producer: "count".to_string(),
             input_digests: Vec::new(),
             bucket_count: 0,
             split_tree_hash: 0,
@@ -446,6 +449,7 @@ impl V3Metadata {
             raw.extend_from_slice(&d.sha256);
         }
         map.insert(TAG_INPUT_DIGESTS, raw);
+        map.insert(TAG_BUILD_PARAMS, self.build_params_json()?.into_bytes());
         for (tag, val) in &self.extra_tags {
             if map.contains_key(tag) {
                 return Err(invalid(format!(
@@ -490,6 +494,71 @@ impl V3Metadata {
         map.insert(TAG_ARCHIVE_UNCOMPRESSED_SHA256, digest.to_vec());
         encode_tlv_map(&map)
     }
+}
+
+impl V3Metadata {
+    /// Canonical compact JSON of all content-determining build parameters (sorted keys).
+    /// Excludes runtime execution knobs (`--threads`, `--memory`, engine choice) so
+    /// cross-thread and cross-memory v3 byte identity is preserved.
+    pub fn build_params_json(&self) -> ProcessingResult<String> {
+        serde_json::to_string(&self.build_params_map())
+            .map_err(|e| invalid(format!("failed to serialize build params JSON: {e}")))
+    }
+
+    pub fn build_params_value(&self) -> serde_json::Value {
+        serde_json::Value::Object(self.build_params_map().into_iter().collect())
+    }
+
+    fn build_params_map(&self) -> BTreeMap<String, serde_json::Value> {
+        build_params_btree_map(
+            self.kmer_size,
+            self.canonical,
+            &self.strand,
+            &self.compress_param,
+            self.min_count,
+            self.max_count,
+            &self.producer,
+        )
+    }
+}
+
+fn build_params_btree_map(
+    kmer_size: u16,
+    canonical: bool,
+    strand: &str,
+    compress_param: &str,
+    min_count: Option<u64>,
+    max_count: Option<u64>,
+    producer: &str,
+) -> BTreeMap<String, serde_json::Value> {
+    let mut m = BTreeMap::new();
+    m.insert("canonical".to_string(), serde_json::Value::Bool(canonical));
+    m.insert(
+        "compress".to_string(),
+        serde_json::Value::String(compress_param.to_string()),
+    );
+    m.insert("format_version".to_string(), serde_json::Value::from(3u64));
+    m.insert(
+        "kmer_size".to_string(),
+        serde_json::Value::from(u64::from(kmer_size)),
+    );
+    m.insert(
+        "max_count".to_string(),
+        max_count.map_or(serde_json::Value::Null, serde_json::Value::from),
+    );
+    m.insert(
+        "min_count".to_string(),
+        min_count.map_or(serde_json::Value::Null, serde_json::Value::from),
+    );
+    m.insert(
+        "producer".to_string(),
+        serde_json::Value::String(producer.to_string()),
+    );
+    m.insert(
+        "strand".to_string(),
+        serde_json::Value::String(strand.to_string()),
+    );
+    m
 }
 
 fn encode_tlv_map(map: &BTreeMap<u16, Vec<u8>>) -> ProcessingResult<Vec<u8>> {
@@ -724,6 +793,38 @@ fn decode_common_meta(
             });
         }
     }
+    let producer = match map.remove(&TAG_BUILD_PARAMS) {
+        Some(raw) => {
+            let text = std::str::from_utf8(&raw)
+                .map_err(|_| invalid("TAG_BUILD_PARAMS tag is not valid UTF-8"))?;
+            let parsed: serde_json::Value = serde_json::from_str(text)
+                .map_err(|e| invalid(format!("TAG_BUILD_PARAMS tag is invalid JSON: {e}")))?;
+            let prod_str = parsed
+                .get("producer")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| invalid("TAG_BUILD_PARAMS tag missing string field producer"))?;
+            let expected: serde_json::Value = serde_json::Value::Object(
+                build_params_btree_map(
+                    header_k,
+                    header_canon,
+                    &strand,
+                    &compress_param,
+                    min_count,
+                    max_count,
+                    prod_str,
+                )
+                .into_iter()
+                .collect(),
+            );
+            if parsed != expected {
+                return Err(invalid(
+                    "TLV TAG_BUILD_PARAMS values disagree with fixed header or metadata parameter tags",
+                ));
+            }
+            prod_str.to_string()
+        }
+        None => String::new(),
+    };
     Ok(V3Metadata {
         kmer_size: header_k,
         canonical: header_canon,
@@ -733,6 +834,7 @@ fn decode_common_meta(
         compress_param,
         min_count,
         max_count,
+        producer,
         input_digests,
         bucket_count: 0,
         split_tree_hash: 0,
