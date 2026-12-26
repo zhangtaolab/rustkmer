@@ -182,7 +182,11 @@ fn binary_stdout_dash_matches_file_bytes_for_both_engines() {
             "-o",
             fdb.to_str().unwrap(),
         ]);
-        assert!(file_run.status.success(), "{engine} file run failed");
+        assert!(
+            file_run.status.success(),
+            "{engine} file run failed: {}",
+            String::from_utf8_lossy(&file_run.stderr)
+        );
 
         let stdout_run = run(&[
             "count",
@@ -206,4 +210,73 @@ fn binary_stdout_dash_matches_file_bytes_for_both_engines() {
             "{engine} -o - stdout bytes must equal -o file.rkdb bytes"
         );
     }
+}
+
+/// macOS default `ulimit -n` (RLIMIT_NOFILE soft limit) is 256. Sorted compact output
+/// must not keep all 256 bucket spill files open simultaneously (EMFILE on stock macOS).
+#[cfg(unix)]
+#[test]
+fn compact_sorted_write_respects_low_fd_limit_like_default_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let fa = make_fasta(
+        dir.path(),
+        "a.fa",
+        ">s\nACGTACGTACGTACGTAATTTGGGGACGTACGTACGTACGTAATTTGGGG\n",
+    );
+    let fdb = dir.path().join("compact_low_fd.rkdb");
+    let mut cmd = Command::new(bin());
+    cmd.args([
+        "count",
+        "-k",
+        "7",
+        "--engine",
+        "compact",
+        "-i",
+        fa.to_str().unwrap(),
+        "-o",
+        fdb.to_str().unwrap(),
+    ]);
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            let lim = libc::rlimit {
+                rlim_cur: 256,
+                rlim_max: 256,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let out = cmd.output().expect("run compact under RLIMIT_NOFILE=256");
+    assert!(
+        out.status.success(),
+        "compact sorted write must succeed under macOS default RLIMIT_NOFILE=256: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Output bytes must be identical to a run without the tight fd limit.
+    let fdb_ref = dir.path().join("compact_normal_fd.rkdb");
+    let ref_out = run(&[
+        "count",
+        "-k",
+        "7",
+        "--engine",
+        "compact",
+        "-i",
+        fa.to_str().unwrap(),
+        "-o",
+        fdb_ref.to_str().unwrap(),
+    ]);
+    assert!(
+        ref_out.status.success(),
+        "reference run failed: {}",
+        String::from_utf8_lossy(&ref_out.stderr)
+    );
+    assert_eq!(
+        fs::read(&fdb).unwrap(),
+        fs::read(&fdb_ref).unwrap(),
+        "compact output must not depend on fd limit / spill grouping"
+    );
 }

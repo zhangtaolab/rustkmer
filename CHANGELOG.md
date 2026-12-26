@@ -16,6 +16,16 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`count --engine compact` sorted output on stock macOS (`EMFILE` / `Too many open files`, os error 24)**:
+  `CompactTable::for_each_sorted_bucketed` previously opened and held all 256 prefix-bucket spill
+  files simultaneously, exceeding macOS's default `RLIMIT_NOFILE = 256` soft limit on the 252nd
+  chunk. Spill now partitions the contiguous bucket space into at most 64 contiguous group files
+  (at most 64 writers open during pass 1 and only one reader during pass 2). Because keys are unique
+  and group ranges are contiguous and ascending, each group's key-sorted records emitted in ascending
+  group order are byte-for-byte identical to the previous per-bucket sorted output on every OS.
+
 ### Phase 20c — Strict `--memory` external budget engine and recursive median split
 
 - **`count --memory <SIZE>` and `--engine bucket`** (`src/count/external_memory.rs`, SPEC §10): new

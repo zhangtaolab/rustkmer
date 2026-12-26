@@ -155,10 +155,20 @@ const BUCKET_PREFIX_BITS: u32 = 8;
 /// so the output bytes are identical to the keys-only sorted path.
 const BUCKET_RECORD_BYTES: usize = 12;
 
-/// Per-bucket spill writer buffer (256 × 64 KiB = 16 MiB total resident).
+/// Spill files partition the contiguous bucket space into at most 64 contiguous
+/// groups so at most `SPILL_GROUP_FILES` writers (or ONE reader in pass 2) are
+/// open at once. Stock macOS sets `RLIMIT_NOFILE` soft limit to 256: holding all
+/// 256 bucket writers open simultaneously (plus output/std fds) failed with
+/// `EMFILE` at file #252. 64 open handles (≈68 total fds) stays well below both
+/// 128 and 256. Each group spans a contiguous key interval and keys in the table
+/// are unique, so sorting each group by key and emitting groups in ascending
+/// order produces the exact same global ascending `(key, count)` stream.
+const SPILL_GROUP_FILES: usize = 64;
+
+/// Per-group spill writer buffer (64 × 64 KiB = 4 MiB total resident).
 const BUCKET_SPILL_BUF_BYTES: usize = 64 * 1024;
 
-/// Per-bucket read buffer (only ONE bucket is open at a time).
+/// Per-group read buffer (only ONE group is open at a time).
 const BUCKET_READ_BUF_BYTES: usize = 1024 * 1024;
 
 /// Records per bounded `read_exact` chunk: 8192 × 12 B = 96 KiB, a multiple
@@ -1020,26 +1030,32 @@ impl CompactTable {
     /// CRR 2.27B distinct) on top of the live 36 GiB table → ≈ 52.9 GiB
     /// end-to-end, missing jellyfish's 45.19 GiB (Plan 03 measurement — the
     /// gate FIRES). This path partitions the canonical key space by its top
-    /// [`BUCKET_PREFIX_BITS`] bits into `2^8 = 256` prefix buckets:
+    /// [`BUCKET_PREFIX_BITS`] bits into up to `2^8 = 256` prefix buckets grouped
+    /// into at most [`SPILL_GROUP_FILES`] contiguous bucket-group spill files:
     ///
     /// 1. ONE scan of the slots reconstructs `(key, count)` for filter-passing
-    ///    occupants and appends a 12-byte record to the bucket's temp file
-    ///    (buffered writers under the RAII [`TempFileManager`] inside a
-    ///    process-unique [`create_merge_temp_subdir`] — the MERGE-03 temp
-    ///    lifecycle, including the startup sweep).
-    /// 2. For each bucket in ASCENDING order: bounded `read_exact` of that
-    ///    bucket's records into a `Vec` (≈ 2.27B/256 × 12 B ≈ 106 MB at CRR),
-    ///    `sort_unstable` by key, emit through the SAME callback the keys-only
-    ///    path uses. Only ONE bucket is resident at a time.
+    ///    occupants and appends a 12-byte record to its bucket group's temp
+    ///    file (at most 64 open `BufWriter<File>` handles, closed before pass 2;
+    ///    files under the RAII [`TempFileManager`] inside a process-unique
+    ///    [`create_merge_temp_subdir`] — the MERGE-03 temp lifecycle, including
+    ///    the startup sweep). Never opens all 256 bucket files at once because
+    ///    stock macOS has `RLIMIT_NOFILE = 256`.
+    /// 2. For each group in ASCENDING order (only ONE group file open at a time):
+    ///    bounded `read_exact` of that group's records into a `Vec`, `sort_unstable`
+    ///    by key, emit through the SAME callback the keys-only path uses. Only
+    ///    ONE group is resident in memory at a time.
     ///
     /// Bucket `b` covers the contiguous key range `[b << shift, (b+1) << shift)`
     /// with `shift = 2k - 8` — the top 8 bits of the `2k`-bit canonical key
     /// space (for k=31 that is `key >> 54`, giving 256 ~equal buckets under
     /// the RESEARCH §10.8 uniformity premise; for `2k ≤ 8` the shift is 0 and
-    /// there are `2^(2k)` single-key buckets). Ascending bucket order +
-    /// ascending within-bucket order ⇒ globally ascending ⇒ BYTE-IDENTICAL
-    /// output to the keys-only sorted path: the emitted `(u128, u32)` stream
-    /// is identical and the canonical `.rkdb` writer callback is unchanged.
+    /// there are `2^(2k)` single-key buckets). Group `g` covers the contiguous
+    /// bucket range `bucket * n_groups / n_buckets == g`, which is monotone in
+    /// `key`. Ascending group order + ascending within-group key order ⇒
+    /// globally ascending (table keys are unique, so cross-bucket ties cannot
+    /// exist) ⇒ BYTE-IDENTICAL output to the original per-bucket sorted path:
+    /// the emitted `(u128, u32)` stream is identical and the canonical `.rkdb`
+    /// writer callback is unchanged.
     ///
     /// Temp files are NEVER memory-mapped (anti-pattern 5): reads are bounded
     /// `read_exact` calls into a `Vec`. RAII cleanup covers normal return,
@@ -1103,25 +1119,37 @@ impl CompactTable {
         let shift = key_bits.saturating_sub(BUCKET_PREFIX_BITS as usize);
         let n_buckets = 1usize << key_bits.min(BUCKET_PREFIX_BITS as usize);
 
-        let mut paths: Vec<PathBuf> = Vec::with_capacity(n_buckets);
-        let mut writers: Vec<BufWriter<File>> = Vec::with_capacity(n_buckets);
-        for _ in 0..n_buckets {
+        let n_groups = n_buckets.min(SPILL_GROUP_FILES);
+        // Pre-create and immediately close all group files so path creation never
+        // depends on how many handles remain open, then open only n_groups writers.
+        let mut paths: Vec<PathBuf> = Vec::with_capacity(n_groups);
+        for _ in 0..n_groups {
             let (path, writer) = manager.create_temp_file()?;
-            // Re-buffer at 64 KiB (the manager default is 8 KiB) to cut spill
-            // syscalls ~8x at CRR scale. into_inner flushes the empty fresh
-            // buffer (no-op) and hands back the manager-registered File.
-            let file = writer.into_inner().map_err(|e| {
+            writer.into_inner().map_err(|e| {
                 ProcessingError::io_error(format!(
-                    "Failed to finalize bucket temp file '{}': {}",
+                    "Failed to finalize group temp file '{}': {}",
                     path.display(),
                     e
                 ))
             })?;
             paths.push(path);
+        }
+        let mut writers: Vec<BufWriter<File>> = Vec::with_capacity(n_groups);
+        for path in &paths {
+            let file = File::options().append(true).open(path).map_err(|e| {
+                ProcessingError::io_error(format!(
+                    "Failed to open group temp file '{}': {}",
+                    path.display(),
+                    e
+                ))
+            })?;
             writers.push(BufWriter::with_capacity(BUCKET_SPILL_BUF_BYTES, file));
         }
 
-        // --- ONE spill scan: reconstruct (key, count), append 12-B records.
+        // --- ONE spill scan: reconstruct (key, count), append 12-B records to
+        // the group covering the contiguous bucket range. Group index is monotone
+        // in bucket (hence in key), and keys in the table are unique, so sorting
+        // each group in pass 2 yields exact global ascending order.
         for s in 0..self.words.len() {
             let w = self.words[s].load(Ordering::Acquire);
             if w == 0 {
@@ -1135,13 +1163,14 @@ impl CompactTable {
             }
             let key = self.reconstruct(s, w >> 32);
             let bucket = (key >> shift) as usize;
+            let group = bucket * n_groups / n_buckets;
             let mut rec = [0u8; BUCKET_RECORD_BYTES];
             rec[..8].copy_from_slice(&key.to_le_bytes());
             rec[8..].copy_from_slice(&count.to_le_bytes());
-            writers[bucket].write_all(&rec).map_err(|e| {
+            writers[group].write_all(&rec).map_err(|e| {
                 ProcessingError::io_error(format!(
-                    "Failed to spill bucket record to '{}': {}",
-                    paths[bucket].display(),
+                    "Failed to spill group record to '{}': {}",
+                    paths[group].display(),
                     e
                 ))
             })?;
@@ -1149,15 +1178,15 @@ impl CompactTable {
         for (path, writer) in paths.iter().zip(writers.iter_mut()) {
             writer.flush().map_err(|e| {
                 ProcessingError::io_error(format!(
-                    "Failed to flush bucket temp file '{}': {}",
+                    "Failed to flush group temp file '{}': {}",
                     path.display(),
                     e
                 ))
             })?;
         }
-        drop(writers); // close all bucket files before reading them back
+        drop(writers); // close all group files before reading them back
 
-        // --- Ascending bucket order: read ONE bucket, sort, emit, drop.
+        // --- Ascending group order: read ONE group, sort, emit, drop.
         let mut written = 0u64;
         let chunk_bytes = BUCKET_READ_CHUNK_RECORDS * BUCKET_RECORD_BYTES;
         let mut chunk = vec![0u8; chunk_bytes];
