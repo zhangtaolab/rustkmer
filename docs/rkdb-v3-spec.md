@@ -171,6 +171,7 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
 | `0x0016` | `TAG_PARAM_MIN_COUNT` | `u64 LE` | optional (when `-L` set) |
 | `0x0017` | `TAG_PARAM_MAX_COUNT` | `u64 LE` | optional (when `-U` set) |
 | `0x0018` | `TAG_INPUT_DIGESTS` | concatenated `(size u64 LE, sha256 32B)` records, `val_len % 40 == 0`, sorted by `(sha256, size)` | optional (may be empty `val_len=0`) |
+| `0x0019` | `TAG_BUILD_PARAMS` | UTF-8 canonical compact JSON (sorted keys) of content-determining build parameters (see §11.1); `producer` field distinguishes FASTQ-input SHA-256 digests from intermediate DB digests | optional on read (Phase 20d+ writers emit it; absent in 20a–20c files) |
 | `0x0020` | `TAG_ARCHIVE_UNCOMPRESSED_SIZE` | `u64 LE` | required for `codec=1` archive wrapper |
 | `0x0021` | `TAG_ARCHIVE_UNCOMPRESSED_SHA256` | raw 32-byte SHA-256 digest | required for `codec=1` archive wrapper |
 
@@ -200,7 +201,7 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
 - Pure-Rust `gzip` (`flate2` with `zlib-rs`) is used instead of introducing new compression dependencies;
   `lz4`/`zstd-sys` are not needed and `zstd-sys` remains banned.
 
-## 8. Phase split boundaries (20a–20b delivered vs 20c–20d remaining)
+## 8. Phase split boundaries (20a–20d delivered)
 
 - **20a (delivered)**: v3 codec + frozen SPEC + `V3FileReader` (validated mmap header/directory, O(1) direct
   block-offset entry access, `probe` point lookup, streaming iteration), `convert` (v2↔v3, sort-canonicalize,
@@ -217,15 +218,17 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
   materialization, callback short-circuit supported); PyO3 `PyDatabase`, `PyPrefixQuery`, `PyFuzzyQuery` on v3
   for all three `LoadMode`s and `PyCounter.get_count`/`get_all_counts` returning Python `int` (`u64`); CLI
   `prefix-query`, `fuzzy-query`, `fuzzy-query-batch`, `smudgeplot`, `lineage-audit` transparently reading
-  uncompressed v3 (`lineage-audit` content/metadata layers on v3; provenance-first SHA-256 check remains 20d).
+  uncompressed v3 (`lineage-audit` content/metadata layers on v3; provenance-first SHA-256 check delivered in 20d).
 - **20c (delivered)**: `--memory` strict budget engine and `--engine bucket` (`src/count/external_memory.rs`)
   per §10: Pass-1 lex prefix-interval tables spilling sorted pre-aggregated runs into contiguous-range
   group files with exact offset manifests, LPT scheduling, exact `S_max = 32,768` median recursion
   (`d_cap = 24` fallback), byte-identical v3 output across `countengine`/`bucket` engines, budgets and
   threads, real `estimated_peak_bytes`/`spill_bytes` accounting, and Linux cgroup v2 `MemoryMax` tests.
-- **20d**: `lineage-audit` preferring embedded input SHA-256 and switching CI `run_gate.py` to transparent
-  `gate_bin_v2` wrapper (v2 script track) while native v3 invariant tests run alongside. Also switches default
-  writer format to v3 at the `1.0.0` release boundary per §1.
+- **20d (delivered)**: `TAG_BUILD_PARAMS` (`0x0019`) + `producer` provenance TLV (§11.1); `lineage-audit`
+  embedded SHA-256 first check with sampling fallback (§11.2); CI `run_gate.py` default v2 track via
+  transparent `gate_bin_v2` / `gate_bin_v2_dbg` wrappers while native v3 invariants run on the unwrapped
+  binary alongside (§11.3); frozen v3 byte-identity reference golden (§11.4). Default writer format stays
+  v2 on `0.6.0`; switching default to v3 belongs to the `1.0.0` version bump (Phase 22).
 
 ## 9. Point-lookup and reader contract (Phase 20b)
 
@@ -357,3 +360,89 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
   no-op on non-Linux targets where `posix_fadvise` is unavailable, such as macOS)
   (pure libc FFI, zero C compiled, `libc` already an allowlisted dependency). Initial disk-space check
   uses `statvfs` to fail early before exhausting a nearly-full filesystem.
+
+## 11. Phase 20d: build parameters, provenance-first `lineage-audit`, and audit-gate dual track
+
+### 11.1 `TAG_BUILD_PARAMS` (`0x0019`) and `producer` semantics
+
+- Phase 20d writers emit `TAG_BUILD_PARAMS` (`0x0019`) in `RKMT` containing canonical compact JSON
+  (`serde_json` of a `BTreeMap<String, Value>`, so keys are lexicographically sorted and no spaces appear)
+  with **exact** keys:
+  `{"canonical":<bool>,"compress":<string>,"format_version":3,"kmer_size":<u16>,"max_count":<u64|null>,"min_count":<u64|null>,"producer":<string>,"strand":<string>}`.
+- Only **content-determining** parameters are included. Execution knobs (`--threads`, `--memory`,
+  `--engine`, file paths, wall time) are deliberately excluded so cross-thread, cross-budget,
+  and cross-engine `.rkdb` v3 outputs remain byte-identical.
+- `producer` is a deterministic field on `V3Metadata` (serialized inside `TAG_BUILD_PARAMS`):
+  - `"count"` (default of `V3Metadata::new`): raw sequence counting (`count` in-memory `countengine`
+    and `count --engine bucket` external path). `TAG_INPUT_DIGESTS` entries are `(size, SHA-256)` of
+    **raw input sequence files** (identical hash basis to `fastq-stats` `input_file_sha256`).
+  - `"merge"` (`merge --format-version 3`): `TAG_INPUT_DIGESTS` entries hash the input **database** files,
+    not FASTQs.
+  - `"convert"` (`convert` v2/text → v3 or v2/text → gzip archive inner v3): `TAG_INPUT_DIGESTS` hashes the
+    input `.rkdb`/text file. Uncompressed `convert` v3 → v3 preserves the source `V3Metadata` verbatim
+    (including `producer` and `TAG_BUILD_PARAMS`), keeping byte-identical fixed points.
+- On decode, `TAG_BUILD_PARAMS` is **optional** (absent in Phase 20a–20c files → `producer` decodes as `""`).
+  When present, its JSON must parse as an object and equal the expected object derived from header
+  `kmer_size`/`canonical` and metadata `strand`/`compress_param`/`min_count`/`max_count`/`producer` —
+  any disagreement is rejected as invalid input (exit code `4`). Because it is regenerated from those
+  same fields, `convert` v3 → v3 remains byte-identical.
+- `info` exposes `producer` and `build_params` (JSON object in `--format json`, `producer` line in text).
+
+### 11.2 `lineage-audit` embedded SHA-256 priority and sampling fallback
+
+`lineage-audit` adds a top-level `provenance` object to its report JSON (`checks` object shape unchanged)
+and computes identity as follows:
+
+1. Candidate FASTQ SHA-256 values come from `fastq-stats` JSON: per-file `per_file[*].input_file_sha256`
+   when present and non-empty, else top-level `input_file_sha256` (lowercase hex).
+2. Embedded digests are **FASTQ-provenance eligible** iff database is v3 (`format_version == 3`) with
+   `producer == "count"` and non-empty `input_digests`. `merge`/`convert`-produced (or untagged 20a–20c)
+   v3 databases are **not** FASTQ-SHA256-eligible because their digests describe intermediate databases.
+3. When eligible AND `fastq-stats` supplies SHA-256 values (`decision_source = "embedded_sha256"`,
+   `checked = true`):
+   - `sha256_match = true` iff every FASTQ SHA-256 value is among the database's embedded input digests
+     (recognizes renamed/copied identical files). Identity passes iff the SHA-256 check matches AND any
+     sampled-key check performed also passes.
+   - `sha256_match = false` → `checks.content_sample_identity_matches = false`, report `status = "fail"`,
+     CLI exits `rc=4` with an `Embedded SHA-256 provenance mismatch` diagnostic — **even if forged sample
+     keys would pass sampling** (file-content swap detection beyond content-sampling power).
+4. Otherwise (`decision_source = "sampling_fallback"`, `checked = false`, `sha256_match = null`) for v2
+   databases, `merge`/`convert`/untagged v3 databases, or `fastq-stats` lacking `input_file_sha256`:
+   `lineage-audit` uses the unchanged Phase 18 three-layer k-mer sampling check (rc=4 on A/B cross-sample
+   content mismatch). `content_identity.indistinguishability_boundary` retains its explicit `"SAME genome"`
+   cross-batch statement.
+
+### 11.3 Audit-gate v2 track (`gate_bin_v2`) and native v3 track
+
+- `scripts/audit_gate/run_gate.py` defaults to `--inject-format-version 2` (v2 track per plan §6.5-4).
+  It writes POSIX `sh` `exec` wrappers named `gate_bin_v2` and `gate_bin_v2_dbg` and passes them as
+  `--binary`, `--rk-release`, and `--rk-debug` to the two SHA-256-pinned upstream scripts.
+  Wrapper behavior:
+  - Subcommand `count` or `merge` whose arguments contain neither `--format-version` nor
+    `--format-version=...` has `--format-version 2` appended before `exec`.
+  - Explicit `--format-version <v>` / `--format-version=<v>` and all other subcommands are passed through
+    unchanged via `exec` (preserving stdout, stderr, and exit code).
+  - Before invoking upstream scripts, `run_gate.py` self-checks `gate_bin_v2` and `gate_bin_v2_dbg` on the
+    real binary (default `count`/`merge` produce v2; explicit `--format-version 3` produces v3;
+    non-`count`/`merge` exit codes and stdout are identical to direct invocation).
+  - Pass `--inject-format-version none` for pure passthrough (not the CI default).
+- Because the pinned scripts run on the v2 track, `run_gate.py` also executes the native v3 invariant
+  suite `tests/test_v3_contract.py` against the **real, unwrapped** release binary and the current PyO3
+  extension inside the isolated venv. The gate only passes (`ok: true`, exit `0`) when:
+  - upstream audit/ratchet/`P17` invariants pass (`expected 28/28` / `buggy 8/28` at `P17`), **and**
+  - `tests/test_v3_contract.py` passes all tests with `0` skipped, `0` failures, `0` errors.
+- Default `count`/`merge` format version stays `2` while `Cargo.toml` version is `0.6.0`; `1.0.0` switches
+  the default write format to v3 (Phase 22 version bump) without changing `run_gate.py`'s v2 script track.
+
+### 11.4 Frozen v3 byte-identity golden
+
+- `tests/fixtures/golden_v3_reference.rkdb` (marked `binary` in `.gitattributes`),
+  `tests/fixtures/golden_v3_reference.hex` (`text eol=lf`), and
+  `tests/fixtures/golden_v3_reference.sha256` (`text eol=lf`) pin one reference v3 database:
+  `k=25` canonical, 600 keys across 3 buckets (`bid` 10, 5000, 16383) with block `count_width` values
+  `{1, 2, 4, 8}` all exercised, and fixed metadata (`rustkmer_version="v3-golden"`,
+  `git_commit="phase20d-golden"`, `producer="count"`, fixed synthetic input digests) so the bytes do not
+  depend on Cargo package version or git commit.
+- `tests/rkdb_v3_golden_tests.rs` asserts that the committed binary, hex dump, and SHA-256 all equal the
+  freshly encoded bytes, and that all 600 keys/counts probe back exactly. Any encoder change that alters
+  these bytes fails unless accompanied by a `format_version` bump and explicit golden regeneration.

@@ -127,6 +127,35 @@ class TestGateWrapper(unittest.TestCase):
                 r = subprocess.run([str(wrapper), *args], capture_output=True, text=True, check=True)
                 self.assertEqual(r.stdout.splitlines(), expected, f"args={args}")
 
+    def test_default_gate_wrapper_pins_v2_with_gate_bin_v2_names(self):
+        parser = run_gate.build_arg_parser()
+        ns = parser.parse_args([])
+        self.assertEqual(ns.inject_format_version, "2")
+        with tempfile.TemporaryDirectory() as td:
+            rel_w, dbg_w = run_gate.gate_wrapper_paths(Path(td), "2")
+            self.assertEqual(rel_w.name, "gate_bin_v2")
+            self.assertEqual(dbg_w.name, "gate_bin_v2_dbg")
+            rel_w_none, _ = run_gate.gate_wrapper_paths(Path(td), "none")
+            self.assertNotEqual(rel_w_none.name, "gate_bin_v2")
+
+    def test_v2_wrapper_exec_preserves_exit_code_stdout_and_stderr(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = Path(td) / "fake_rk"
+            fake_bin.write_text(
+                '#!/usr/bin/env bash\n'
+                'echo "OUT:$1"\n'
+                'echo "ERR:$1" >&2\n'
+                'exit 7\n',
+                encoding="utf-8",
+            )
+            fake_bin.chmod(0o755)
+            wrapper = run_gate.write_gate_wrapper(fake_bin, Path(td) / "gate_bin_v2", inject_version="2")
+            for sub in ("count", "merge", "query", "fuzzy-query"):
+                r = subprocess.run([str(wrapper), sub, "--format-version", "3"], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 7)
+                self.assertEqual(r.stdout, f"OUT:{sub}\n")
+                self.assertTrue(r.stderr.endswith(f"ERR:{sub}\n"), r.stderr)
+
 
 class TestEvaluation(unittest.TestCase):
     def setUp(self):

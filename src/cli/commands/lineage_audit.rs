@@ -18,6 +18,11 @@ use crate::lineage::evaluate_content_sample;
 const MAX_DIAGNOSTICS: usize = 16;
 
 #[derive(Deserialize)]
+struct FastqAuditPerFile {
+    input_file_sha256: String,
+}
+
+#[derive(Deserialize)]
 struct FastqAudit {
     kmer_length: u32,
     totals: FastqTotals,
@@ -27,6 +32,8 @@ struct FastqAudit {
     sample_key_strand_counts: Option<BTreeMap<String, u64>>,
     #[serde(default)]
     input_file_sha256: Option<String>,
+    #[serde(default)]
+    per_file: Option<Vec<FastqAuditPerFile>>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +80,10 @@ struct DatabaseData {
     min_count: u64,
     canonical: bool,
     sorted: bool,
+    format_version: u16,
+    producer: String,
+    embedded_input_sha256: Vec<String>,
+    min_count_param: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -134,6 +145,21 @@ struct ContentIdentityReport {
 }
 
 #[derive(Serialize)]
+struct ProvenanceReport {
+    database_format_version: u16,
+    producer: String,
+    embedded_sha256_eligible: bool,
+    embedded_input_sha256: Vec<String>,
+    fastq_input_file_sha256: Option<String>,
+    fastq_file_sha256s: Vec<String>,
+    checked: bool,
+    sha256_match: Option<bool>,
+    decision_source: &'static str,
+    min_count_param: Option<u64>,
+    note: &'static str,
+}
+
+#[derive(Serialize)]
 struct Report {
     inputs: InputPaths,
     expected: ExpectedCounts,
@@ -142,6 +168,7 @@ struct Report {
     histogram: HistogramReport,
     checks: Checks,
     content_identity: ContentIdentityReport,
+    provenance: ProvenanceReport,
     status: &'static str,
     diagnostics: Vec<String>,
 }
@@ -153,7 +180,16 @@ struct HistogramData {
     min_nonzero_coverage: Option<u64>,
 }
 
-const INDISTINGUISHABILITY_BOUNDARY: &str = "K-mer content sampling verifies sequence composition and counts only; it CANNOT distinguish different sequencing batches of the SAME genome/individual (biologically identical material sequenced in different runs has near-identical k-mer content). Same-material cross-batch swaps are indistinguishable by k-mer content alone. File-level identity requires SHA-256 provenance (input_file_sha256 from fastq-stats in M1; .rkdb v3 embedded SHA-256 provenance in M2 Phase 20).";
+const INDISTINGUISHABILITY_BOUNDARY: &str = "K-mer content sampling verifies sequence composition and counts only; it CANNOT distinguish different sequencing batches of the SAME genome/individual (biologically identical material sequenced in different runs has near-identical k-mer content). Same-material cross-batch swaps are indistinguishable by k-mer content alone. File-level identity requires SHA-256 provenance: in Phase 20d, count-produced .rkdb v3 embedded input SHA-256 digests are checked first against fastq-stats input_file_sha256, falling back to k-mer content sampling for v2, merge/convert-produced, or missing-digest databases.";
+
+fn hex32_digest(b: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(64);
+    for byte in b {
+        let _ = write!(s, "{:02x}", byte);
+    }
+    s
+}
 
 /// Execute the lineage audit command.
 pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
@@ -162,7 +198,7 @@ pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
     let database = read_database(&args.database)?;
     let mut diagnostics = Vec::new();
     let histogram = read_histogram(&args.histogram, &database, &mut diagnostics)?;
-    let (content_ok, metadata_ok, content_identity) = evaluate_content_layer(
+    let (content_ok, metadata_ok, content_identity, provenance) = evaluate_content_layer(
         &args,
         &fastq,
         &database,
@@ -291,6 +327,7 @@ pub fn execute_lineage_audit(args: LineageAuditArgs) -> Result<()> {
         histogram: histogram.report,
         checks,
         content_identity,
+        provenance,
         status: if passed { "pass" } else { "fail" },
         diagnostics,
     };
@@ -321,7 +358,7 @@ fn evaluate_content_layer(
     database: &DatabaseData,
     histogram_min_nonzero: Option<u64>,
     diagnostics: &mut Vec<String>,
-) -> Result<(bool, bool, ContentIdentityReport)> {
+) -> Result<(bool, bool, ContentIdentityReport, ProvenanceReport)> {
     let threshold_t = 2u64.max(database.min_count);
     let metadata_ok = fastq.kmer_length == database.report.kmer_length
         && (database.report.distinct_kmers == 0
@@ -336,52 +373,74 @@ fn evaluate_content_layer(
         );
     }
 
-    if let (Some(canon_map), Some(strand_map)) =
-        (&fastq.sample_key_counts, &fastq.sample_key_strand_counts)
-    {
-        let mut triples = Vec::with_capacity(canon_map.len());
-        for (dna_key, canonical_total) in canon_map {
-            let encoded = encode_kmer_u128(dna_key).map_err(|e| {
-                anyhow!("Invalid sampled key DNA '{dna_key}' in fastq-stats JSON: {e}")
+    // Collect per-file raw FASTQ SHA-256 candidates recorded by fastq-stats (fallback to top-level).
+    let mut fastq_sha256s: Vec<String> = match &fastq.per_file {
+        Some(pf) if !pf.is_empty() && pf.iter().all(|e| !e.input_file_sha256.trim().is_empty()) => {
+            pf.iter()
+                .map(|e| e.input_file_sha256.trim().to_ascii_lowercase())
+                .collect()
+        }
+        _ => fastq
+            .input_file_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| vec![s.to_ascii_lowercase()])
+            .unwrap_or_default(),
+    };
+    fastq_sha256s.sort();
+    fastq_sha256s.dedup();
+
+    // Embedded digests are raw input sequence file SHA-256s only for producer == "count" v3 DBs.
+    // For merge/convert outputs or older v3 files without a producer tag, digests may describe
+    // intermediate .rkdb inputs rather than FASTQs, so those conservatively use sampling fallback.
+    let embedded_sha256_eligible = database.format_version == 3
+        && database.producer == "count"
+        && !database.embedded_input_sha256.is_empty();
+    let sha_checked = embedded_sha256_eligible && !fastq_sha256s.is_empty();
+    let sha256_match: Option<bool> = if sha_checked {
+        Some(fastq_sha256s.iter().all(|fq_s| {
+            database
+                .embedded_input_sha256
+                .iter()
+                .any(|emb_s| emb_s.eq_ignore_ascii_case(fq_s))
+        }))
+    } else {
+        None
+    };
+    let decision_source: &'static str = if sha_checked {
+        "embedded_sha256"
+    } else {
+        "sampling_fallback"
+    };
+
+    let (sample_ok, sample_performed, content_identity) =
+        if let (Some(canon_map), Some(strand_map)) =
+            (&fastq.sample_key_counts, &fastq.sample_key_strand_counts)
+        {
+            let mut triples = Vec::with_capacity(canon_map.len());
+            for (dna_key, canonical_total) in canon_map {
+                let encoded = encode_kmer_u128(dna_key).map_err(|e| {
+                    anyhow!("Invalid sampled key DNA '{dna_key}' in fastq-stats JSON: {e}")
+                })?;
+                let (expected_db_count, freq_for_threshold) = if database.canonical {
+                    (*canonical_total, *canonical_total)
+                } else {
+                    let lit = strand_map.get(dna_key).copied().unwrap_or(0);
+                    (lit, lit)
+                };
+                triples.push((encoded, expected_db_count, freq_for_threshold));
+            }
+            let sampled_total = triples.len();
+            // Sorted DB uses mmap binary search (no preload HashMap); unsorted or small DB preloads map once.
+            let preload = !database.sorted || database.report.distinct_kmers <= 50_000;
+            let reader = DatabaseReader::open(&args.database, preload).map_err(|e| {
+                anyhow!("Failed to open RKDB via DatabaseReader for content audit: {e}")
             })?;
-            let (expected_db_count, freq_for_threshold) = if database.canonical {
-                (*canonical_total, *canonical_total)
-            } else {
-                let lit = strand_map.get(dna_key).copied().unwrap_or(0);
-                (lit, lit)
-            };
-            triples.push((encoded, expected_db_count, freq_for_threshold));
-        }
-        let sampled_total = triples.len();
-        // Sorted DB uses mmap binary search (no preload HashMap); unsorted or small DB preloads map once.
-        let preload = !database.sorted || database.report.distinct_kmers <= 50_000;
-        let reader = DatabaseReader::open(&args.database, preload).map_err(|e| {
-            anyhow!("Failed to open RKDB via DatabaseReader for content audit: {e}")
-        })?;
-        let outcome = evaluate_content_sample(&triples, threshold_t, |target| {
-            reader.query_encoded(target).ok().flatten()
-        });
-
-        if !outcome.passed {
-            add_diagnostic(
-                diagnostics,
-                format!(
-                    "Content sample identity check failed: hit={}/{} (Wilson 95% lower bound {:.4}), count_exact={}/{} (fraction {:.4}), T={}, gate requires hit_lower_95>=0.90 and count_exact_fraction>=0.98 (or 100% on small n<30)",
-                    outcome.hit_keys,
-                    outcome.eligible_keys,
-                    outcome.hit_lower_95,
-                    outcome.count_exact_keys,
-                    outcome.eligible_keys,
-                    outcome.count_exact_fraction,
-                    threshold_t
-                ),
-            );
-        }
-
-        Ok((
-            outcome.passed,
-            metadata_ok,
-            ContentIdentityReport {
+            let outcome = evaluate_content_sample(&triples, threshold_t, |target| {
+                reader.query_encoded(target).ok().flatten()
+            });
+            let report = ContentIdentityReport {
                 performed: true,
                 database_canonical: database.canonical,
                 database_min_count: database.min_count,
@@ -397,33 +456,95 @@ fn evaluate_content_layer(
                 input_file_sha256: fastq.input_file_sha256.clone(),
                 allow_min_count_filter_applied: args.allow_min_count_filter,
                 indistinguishability_boundary: INDISTINGUISHABILITY_BOUNDARY,
-            },
-        ))
-    } else {
-        // Legacy fastq-stats JSON without sampled keys (hand-built audit fixture):
-        // budget and metadata layers still run; content layer marked not performed.
-        Ok((
-            true,
-            metadata_ok,
-            ContentIdentityReport {
-                performed: false,
-                database_canonical: database.canonical,
-                database_min_count: database.min_count,
-                count_threshold_t: threshold_t,
-                sampled_keys_total: 0,
-                eligible_keys: 0,
-                filtered_low_count: 0,
-                hit_keys: 0,
-                count_exact_keys: 0,
-                hit_lower_95: None,
-                count_exact_fraction: None,
-                wilson_z_95: 1.959_963_984_540_054,
-                input_file_sha256: fastq.input_file_sha256.clone(),
-                allow_min_count_filter_applied: args.allow_min_count_filter,
-                indistinguishability_boundary: INDISTINGUISHABILITY_BOUNDARY,
-            },
-        ))
+            };
+            (outcome.passed, true, report)
+        } else {
+            // Legacy fastq-stats JSON without sampled keys: sampling layer marked not performed.
+            (
+                true,
+                false,
+                ContentIdentityReport {
+                    performed: false,
+                    database_canonical: database.canonical,
+                    database_min_count: database.min_count,
+                    count_threshold_t: threshold_t,
+                    sampled_keys_total: 0,
+                    eligible_keys: 0,
+                    filtered_low_count: 0,
+                    hit_keys: 0,
+                    count_exact_keys: 0,
+                    hit_lower_95: None,
+                    count_exact_fraction: None,
+                    wilson_z_95: 1.959_963_984_540_054,
+                    input_file_sha256: fastq.input_file_sha256.clone(),
+                    allow_min_count_filter_applied: args.allow_min_count_filter,
+                    indistinguishability_boundary: INDISTINGUISHABILITY_BOUNDARY,
+                },
+            )
+        };
+
+    // Priority: embedded SHA-256 proves exact file identity first; k-mer sampling is the fallback
+    // and remains cross-checked when present. A SHA-256 mismatch fails even if sample keys pass.
+    let content_identity_pass = match (sha_checked, sha256_match) {
+        (true, Some(true)) => sample_ok,
+        (true, _) => false,
+        _ => sample_ok,
+    };
+
+    if sha_checked && sha256_match == Some(false) {
+        let unmatched: Vec<&String> = fastq_sha256s
+            .iter()
+            .filter(|s| {
+                !database
+                    .embedded_input_sha256
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(s))
+            })
+            .collect();
+        add_diagnostic(
+            diagnostics,
+            format!(
+                "Embedded SHA-256 provenance mismatch: FASTQ input SHA-256 {:?} not found among database embedded input digests {:?} (audited FASTQ is not a recorded input file of this database; decision_source=embedded_sha256)",
+                unmatched, database.embedded_input_sha256
+            ),
+        );
     }
+    if sample_performed && !sample_ok {
+        add_diagnostic(
+            diagnostics,
+            format!(
+                "Content sample identity check failed: hit={}/{} (Wilson 95% lower bound {:.4}), count_exact={}/{} (fraction {:.4}), T={}, gate requires hit_lower_95>=0.90 and count_exact_fraction>=0.98 (or 100% on small n<30)",
+                content_identity.hit_keys,
+                content_identity.eligible_keys,
+                content_identity.hit_lower_95.unwrap_or(0.0),
+                content_identity.count_exact_keys,
+                content_identity.eligible_keys,
+                content_identity.count_exact_fraction.unwrap_or(0.0),
+                threshold_t
+            ),
+        );
+    }
+
+    let provenance = ProvenanceReport {
+        database_format_version: database.format_version,
+        producer: database.producer.clone(),
+        embedded_sha256_eligible,
+        embedded_input_sha256: database.embedded_input_sha256.clone(),
+        fastq_input_file_sha256: fastq.input_file_sha256.clone(),
+        fastq_file_sha256s: fastq_sha256s,
+        checked: sha_checked,
+        sha256_match,
+        decision_source,
+        min_count_param: database.min_count_param,
+        note: "Embedded input SHA-256 digests are authoritative for file identity when producer=='count' (exact FASTQ file SHA-256 recorded at count time; recognizes renamed/copied identical files and rejects different file content). Fallback to k-mer sampling applies for v2 databases, merge/convert-produced or untagged v3 databases, or fastq-stats lacking input_file_sha256.",
+    };
+
+    Ok((
+        content_identity_pass,
+        metadata_ok,
+        content_identity,
+        provenance,
+    ))
 }
 
 fn read_fastq_audit(path: &Path) -> Result<FastqAudit> {
@@ -488,6 +609,15 @@ fn read_database(path: &Path) -> Result<DatabaseData> {
             min_count: if distinct_kmers == 0 { 0 } else { min_count },
             canonical,
             sorted,
+            format_version: 3,
+            producer: vr.metadata().producer.clone(),
+            embedded_input_sha256: vr
+                .metadata()
+                .input_digests
+                .iter()
+                .map(|d| hex32_digest(&d.sha256))
+                .collect(),
+            min_count_param: vr.metadata().min_count,
         });
     }
 
@@ -549,6 +679,10 @@ fn read_database(path: &Path) -> Result<DatabaseData> {
         min_count: if distinct_kmers == 0 { 0 } else { min_count },
         canonical: header.canonical,
         sorted: header.sorted,
+        format_version: header.version,
+        producer: String::new(),
+        embedded_input_sha256: Vec::new(),
+        min_count_param: None,
     })
 }
 

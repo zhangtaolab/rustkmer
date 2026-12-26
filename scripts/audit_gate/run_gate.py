@@ -24,6 +24,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import struct
 import zipfile
 
 
@@ -269,7 +270,7 @@ def render_gate_wrapper(real_bin: str, inject_version: str | None = None) -> str
         return f"#!/usr/bin/env bash\nexec {qbin} \"$@\"\n"
     qv = shlex.quote(str(inject_version))
     return (
-        "#!/usr/bin/env bash\n"
+        "#!/bin/sh\n"
         "if [ \"${1:-}\" = \"count\" ] || [ \"${1:-}\" = \"merge\" ]; then\n"
         "  _has_fv=0\n"
         "  for _a in \"$@\"; do\n"
@@ -285,6 +286,74 @@ def write_gate_wrapper(real_bin: Path, out_path: Path, inject_version: str | Non
     out_path.write_text(render_gate_wrapper(str(real_bin.resolve()), inject_version), encoding="utf-8")
     out_path.chmod(0o755)
     return out_path
+
+
+def normalize_inject_version(raw: str | None) -> str | None:
+    if raw is None or str(raw).strip().lower() in ("", "none", "passthrough", "off"):
+        return None
+    return str(raw).strip()
+
+
+def gate_wrapper_paths(work_dir: Path, inject_version: str | None) -> tuple[Path, Path]:
+    """Return wrapper paths (release/debug) per the §6.5-4 gate_bin_v2 naming contract."""
+    ver = normalize_inject_version(inject_version)
+    if ver is None:
+        return work_dir / "gate_bin_passthrough", work_dir / "gate_bin_passthrough_dbg"
+    if ver == "2":
+        return work_dir / "gate_bin_v2", work_dir / "gate_bin_v2_dbg"
+    return work_dir / f"gate_bin_v{ver}", work_dir / f"gate_bin_v{ver}_dbg"
+
+
+def verify_v2_wrapper_on_real_binary(
+    rel_wrapper: Path, dbg_wrapper: Path, real_rel: Path, child_env: dict, work_dir: Path
+) -> None:
+    """Self-check the §6.5-4 wrapper against the real binary before running upstream scripts."""
+    chk_dir = work_dir / "wrapper_self_check"
+    chk_dir.mkdir(parents=True, exist_ok=True)
+    fa = chk_dir / "tiny.fa"
+    fa.write_text(">r1\nACGTACGTACGTACGTACGTACGT\n>r2\nTTGCAACTGTACGTACGTACGTAC\n", encoding="utf-8")
+
+    def run_or_setup(cmd: list[str]) -> subprocess.CompletedProcess:
+        r = subprocess.run(cmd, env=child_env, capture_output=True, timeout=60)
+        if r.returncode != 0:
+            raise GateSetupError(f"wrapper self-check command failed rc={r.returncode}: {cmd}\n{r.stderr.decode(errors='replace')[-800:]}")
+        return r
+
+    def version_of(p: Path) -> int:
+        b = p.read_bytes()
+        if len(b) < 6 or b[:4] != b"RKDB":
+            raise GateSetupError(f"wrapper output is not RKDB: {p}")
+        return struct.unpack_from("<H", b, 4)[0]
+
+    default_out = chk_dir / "default.rkdb"
+    run_or_setup([str(rel_wrapper), "count", "-k", "11", "-i", str(fa), "-o", str(default_out)])
+    if version_of(default_out) != 2:
+        raise GateSetupError("gate_bin_v2 failed to pin default count output to format version 2")
+
+    explicit_v3 = chk_dir / "explicit_v3.rkdb"
+    run_or_setup([str(rel_wrapper), "count", "-k", "11", "-i", str(fa), "-o", str(explicit_v3), "--format-version", "3"])
+    if version_of(explicit_v3) != 3:
+        raise GateSetupError("gate_bin_v2 overrode an explicit --format-version 3 (must pass through)")
+
+    merge_default = chk_dir / "merge_default.rkdb"
+    run_or_setup([str(rel_wrapper), "merge", "-i", str(default_out), "-i", str(default_out), "-o", str(merge_default), "-q"])
+    if version_of(merge_default) != 2:
+        raise GateSetupError("gate_bin_v2 failed to pin default merge output to format version 2")
+
+    # Debug wrapper also pins count to v2.
+    dbg_default = chk_dir / "dbg_default.rkdb"
+    run_or_setup([str(dbg_wrapper), "count", "-k", "11", "-i", str(fa), "-o", str(dbg_default)])
+    if version_of(dbg_default) != 2:
+        raise GateSetupError("gate_bin_v2_dbg failed to pin default count output to format version 2")
+
+    # Non-count/merge exec transparency: exact exit code and stdout must equal direct binary invocation.
+    missing = chk_dir / "missing_db.rkdb"
+    direct = subprocess.run([str(real_rel), "query", str(missing), "ACGTACGTACG"], capture_output=True, timeout=30)
+    wrapped = subprocess.run([str(rel_wrapper), "query", str(missing), "ACGTACGTACG"], capture_output=True, timeout=30)
+    if direct.returncode != wrapped.returncode or direct.stdout != wrapped.stdout:
+        raise GateSetupError(
+            f"gate_bin_v2 altered passthrough behavior: rc {wrapped.returncode} vs {direct.returncode}"
+        )
 
 
 def run_checked(cmd: list[str], cwd: Path | None = None, env: dict | None = None, timeout: int = 900) -> subprocess.CompletedProcess:
@@ -393,7 +462,7 @@ def find_jellyfish(explicit: str | None) -> str:
     return found
 
 
-def main() -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo-root", type=Path, default=None)
     ap.add_argument("--phase", choices=["baseline", "ratchet", "P15", "P16", "P17", "all"], default="ratchet")
@@ -407,9 +476,17 @@ def main() -> int:
     ap.add_argument("--pyo3-wheel-dir", type=Path, default=None, help="Directory containing a built pyrustkmer wheel")
     ap.add_argument("--pyo3-so", type=Path, default=None, help="Prebuilt libpyrustkmer.so path")
     ap.add_argument("--jellyfish", default=None)
-    ap.add_argument("--inject-format-version", default=None, help="Pin count/merge to --format-version N via wrapper (e.g. 2 in P20+)")
+    ap.add_argument(
+        "--inject-format-version",
+        default="2",
+        help="Pin count/merge lacking an explicit --format-version to version N via transparent gate_bin_v2 wrappers (default: 2 per §6.5-4; pass 'none' for pure passthrough)",
+    )
     ap.add_argument("--report-json", type=Path, default=None, help="Write gate summary JSON here")
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    args = build_arg_parser().parse_args()
 
     gate_dir = Path(__file__).resolve().parent
     repo_root = args.repo_root.resolve() if args.repo_root else Path(
@@ -453,8 +530,12 @@ def main() -> int:
                 pyo3_so=args.pyo3_so.resolve() if args.pyo3_so else None,
             )
 
-        gate_rel = write_gate_wrapper(rel_bin, work_dir / "gate_bin_release", args.inject_format_version)
-        gate_dbg = write_gate_wrapper(dbg_bin, work_dir / "gate_bin_debug", args.inject_format_version)
+        inject_ver = normalize_inject_version(args.inject_format_version)
+        gate_rel_path, gate_dbg_path = gate_wrapper_paths(work_dir, inject_ver)
+        gate_rel = write_gate_wrapper(rel_bin, gate_rel_path, inject_ver)
+        gate_dbg = write_gate_wrapper(dbg_bin, gate_dbg_path, inject_ver)
+        if inject_ver == "2":
+            verify_v2_wrapper_on_real_binary(gate_rel, gate_dbg, rel_bin, child_env, work_dir)
 
         print(f"[gate] work_dir={work_dir}")
         print(f"[gate] phase={phase} release={rel_bin} debug={dbg_bin} py={venv_py}")
@@ -518,14 +599,53 @@ def main() -> int:
 
         exp_rep, exp_rc = add_reports["expected"]
         bug_rep, bug_rc = add_reports["buggy"]
+        # Phase 20d: native RKDB v3 invariants run on the REAL, unwrapped binary with current PyO3.
+        v3_script = repo_root / "tests" / "test_v3_contract.py"
+        v3_report_path = work_dir / "v3_native_contract.json"
+        if not v3_script.is_file():
+            raise GateSetupError(f"native v3 invariant suite missing: {v3_script}")
+        r_v3 = subprocess.run(
+            [
+                str(venv_py),
+                str(v3_script),
+                "--binary",
+                str(rel_bin),
+                "--debug-binary",
+                str(dbg_bin),
+                "--report-json",
+                str(v3_report_path),
+            ],
+            cwd=str(repo_root),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        v3_summary: dict = {}
+        if v3_report_path.is_file():
+            v3_summary = json.loads(v3_report_path.read_text(encoding="utf-8"))
+        v3_errors: list[str] = []
+        if (
+            r_v3.returncode != 0
+            or not v3_summary.get("ok")
+            or v3_summary.get("skipped", 1) != 0
+            or v3_summary.get("tests_run", 0) < 6
+        ):
+            v3_errors.append(
+                f"native v3 contract failed (rc={r_v3.returncode}, summary={v3_summary}): "
+                f"{r_v3.stdout[-1500:]}\n{r_v3.stderr[-2500:]}"
+            )
+
         e1, s1 = evaluate_audit_report(audit_report, manifest, phase, ratchet_cfg)
         e2, s2 = evaluate_addendum_report(exp_rep, exp_rc, bug_rep, bug_rc, manifest, phase, ratchet_cfg)
-        all_errors = e1 + e2
+        all_errors = e1 + e2 + v3_errors
         summary = {
             "phase": phase,
             "ok": not all_errors,
             "errors": all_errors,
+            "gate_wrapper_format_version": inject_ver,
             "stats": {**s1, **s2},
+            "v3_native": v3_summary,
             "work_dir": str(work_dir),
         }
         if args.report_json:

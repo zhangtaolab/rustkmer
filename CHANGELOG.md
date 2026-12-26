@@ -16,6 +16,12 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Phase 20d — v3 provenance-first `lineage-audit` and dual-track audit gate (2026-12-26)
+
+- **v3 build-parameter TLV & `producer` provenance**: v3 writers now emit `TAG_BUILD_PARAMS` (`0x0019`) — canonical sorted-key compact JSON recording all content-determining parameters (`kmer_size`, `canonical`, `strand`, `compress`, `min_count`, `max_count`, `format_version`, `producer`), validated against header/metadata fields on open and surfaced by `info`. `producer` is `"count"` for direct sequence counting (where `TAG_INPUT_DIGESTS` are raw input FASTQ SHA-256 digests), `"merge"` for `merge --format-version 3`, and `"convert"` for fresh `convert` v2/text→v3 outputs; uncompressed `convert` v3→v3 preserves source metadata byte-for-byte. Cross-thread and cross-`--memory` byte identity is unchanged.
+- **`lineage-audit` embedded SHA-256 first check + sampling fallback**: for `count`-produced v3 databases, `lineage-audit` checks the `input_file_sha256` recorded by `fastq-stats` against embedded `TAG_INPUT_DIGESTS` first (recognizes renamed/copied identical files, rejects different file content with `rc=4` even if k-mer sample keys are forged to match, and overlays sampling cross-check when present). Reports gain a deterministic `provenance` object (`decision_source`: `"embedded_sha256"` or `"sampling_fallback"`); v2 databases, `merge`/`convert`/untagged v3 databases and stats lacking `input_file_sha256` keep the Phase 18 sampling fallback.
+- **Audit gate dual track (`scripts/audit_gate/run_gate.py`)**: switches the pinned upstream reproduction scripts to the §6.5-4 transparent `gate_bin_v2` / `gate_bin_v2_dbg` wrappers by default (`--inject-format-version` default `"2"`, append `--format-version 2` only to `count`/`merge` lacking an explicit version flag, everything else `exec` passthrough with untouched exit code/stdout/stderr; `--inject-format-version none` disables). Live self-check verifies wrapper behavior on the real binary. `run_gate.py` also runs the new stdlib native v3 invariant suite `tests/test_v3_contract.py` on the real unwrapped release binary and current PyO3 venv (truncation/garbage rejection without partial stdout, `2.5e9+2.5e9=5e9` merge across modes with `u64` readback, compressed FASTQ exactness, fuzzy/prefix/query/batch metadata invariants, and PyO3 multi-mode consistency) and requires `ok: true` with `0` skips.
+
 ### Fixed
 
 - **`count --engine compact` sorted output on stock macOS (`EMFILE` / `Too many open files`, os error 24)**:

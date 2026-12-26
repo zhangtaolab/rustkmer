@@ -129,6 +129,7 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
         let mut pairs = read_db_pairs_u64(&args.input)?;
         pairs.sort_unstable_by_key(|p| p.0);
         let mut meta = V3Metadata::new(u16::from(info.kmer_size), info.canonical)?;
+        meta.producer = "convert".to_string();
         meta.input_digests = sha256_and_size_of_files(std::slice::from_ref(&args.input))?;
         write_v3_sorted_to_file(
             &tmp_v3,
@@ -196,6 +197,7 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
             pairs.sort_unstable_by_key(|p| p.0);
             pairs.dedup_by_key(|p| p.0);
             let mut meta = V3Metadata::new(u16::from(info.kmer_size), info.canonical)?;
+            meta.producer = "convert".to_string();
             meta.input_digests = sha256_and_size_of_files(std::slice::from_ref(&args.input))?;
             write_v3_sorted_to_file_with_policy(
                 &args.output,
