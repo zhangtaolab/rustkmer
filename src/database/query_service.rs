@@ -95,7 +95,7 @@ pub fn is_valid_kmer_token(token: &str, k: usize) -> bool {
 #[derive(Serialize)]
 struct JsonRow<'a> {
     key: &'a str,
-    count: u32,
+    count: u64,
 }
 
 fn push_csv_field(out: &mut Vec<u8>, field: &str) {
@@ -146,7 +146,7 @@ impl RowFormatter {
         self.started = true;
     }
 
-    pub fn push_row(&mut self, out: &mut Vec<u8>, key: &str, count: u32) {
+    pub fn push_row(&mut self, out: &mut Vec<u8>, key: &str, count: u64) {
         self.start(out);
         match self.format {
             QueryFormat::Tsv => {
@@ -169,7 +169,7 @@ impl RowFormatter {
                 if self.emitted_rows > 0 {
                     out.push(b',');
                 }
-                // Serialization of string key + u32 cannot fail on String writer.
+                // Serialization of string key + u64 cannot fail on String writer.
                 if let Ok(json) = serde_json::to_vec(&JsonRow { key, count }) {
                     out.extend_from_slice(&json);
                 }
@@ -198,7 +198,7 @@ impl<'a> QueryService<'a> {
 
     /// Query an already-validated list of uppercase k-mers in sorted/deduplicated
     /// internal order and map counts back to the exact input order and multiplicity.
-    pub fn query_valid_upper(&mut self, valid_upper_keys: &[String]) -> ProcessingResult<Vec<u32>> {
+    pub fn query_valid_upper(&mut self, valid_upper_keys: &[String]) -> ProcessingResult<Vec<u64>> {
         if valid_upper_keys.is_empty() {
             return Ok(Vec::new());
         }
@@ -212,7 +212,7 @@ impl<'a> QueryService<'a> {
                 "Internal query batch returned mismatched result count",
             ));
         }
-        let mut counts: HashMap<&str, u32> = HashMap::with_capacity(unique_keys.len());
+        let mut counts: HashMap<&str, u64> = HashMap::with_capacity(unique_keys.len());
         for (key, (_, count)) in unique_keys.iter().zip(probed) {
             counts.insert(key.as_str(), count);
         }

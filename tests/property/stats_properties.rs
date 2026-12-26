@@ -10,7 +10,7 @@ proptest! {
 
     #[test]
     fn test_stats_mean_median_invariants(
-        counts in prop::collection::vec(1u32..=1000u32, 1..=100)
+        counts in prop::collection::vec(1u64..=1000u64, 1..=100)
     ) {
         let config = StatsConfiguration {
             output_format: OutputFormat::Text,
@@ -26,8 +26,8 @@ proptest! {
         // Track expected values
         let mut expected_total = 0u64;
         let mut expected_unique = counts.len() as u64;
-        let mut expected_min = u32::MAX;
-        let mut expected_max = 0u32;
+        let mut expected_min = u64::MAX;
+        let mut expected_max = 0u64;
 
         for count in &counts {
             processor.add_count(*count).unwrap();
@@ -73,7 +73,7 @@ proptest! {
 
     #[test]
     fn test_frequency_distribution_properties(
-        counts in prop::collection::vec(1u32..=20u32, 1..=50)
+        counts in prop::collection::vec(1u64..=20u64, 1..=50)
     ) {
         let config = StatsConfiguration {
             output_format: OutputFormat::Text,
@@ -105,7 +105,7 @@ proptest! {
             let freq_dist = stats.frequency_distribution.unwrap();
 
             // Property 2: Should have entries from min to max count
-            prop_assert_eq!(freq_dist.len() as u32, stats.max_count - stats.min_count + 1);
+            prop_assert_eq!(freq_dist.len() as u64, stats.max_count - stats.min_count + 1);
 
             // Property 3: Sum of frequencies should equal unique k-mers
             let total_freq: u64 = freq_dist.iter().map(|(_, f)| *f).sum();
@@ -133,7 +133,7 @@ proptest! {
 
     #[test]
     fn test_monotonic_properties(
-        counts in prop::collection::vec(1u32..=100u32, 10..=100)
+        counts in prop::collection::vec(1u64..=100u64, 10..=100)
     ) {
         // Test that adding more counts never decreases any statistic
         let config = StatsConfiguration {
@@ -187,7 +187,7 @@ proptest! {
 
     #[test]
     fn test_count_preservation(
-        counts in prop::collection::vec(1u32..=50u32, 1..=50)
+        counts in prop::collection::vec(1u64..=50u64, 1..=50)
     ) {
         // Test that the sum of all counts equals total_kmers
         let config = StatsConfiguration {

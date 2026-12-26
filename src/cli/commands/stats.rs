@@ -105,7 +105,7 @@ fn calculate_statistics(
             let mut processor =
                 crate::database::stats::StreamingStatsProcessor::new(config.clone());
             for (i, entry) in reader.entries().iter().enumerate() {
-                processor.add_count(entry.count)?;
+                processor.add_count(u64::from(entry.count))?;
                 if config.show_progress && (i + 1) % 100000 == 0 {
                     eprint!("\rProcessed {} k-mers...", i + 1);
                 }
@@ -121,6 +121,35 @@ fn calculate_statistics(
                 info.sorted,
                 processing_time,
             ));
+        }
+        crate::database::DatabaseFileKind::BinaryV3 => {
+            let reader = crate::database::format_v3::V3FileReader::open(&path).map_err(|e| {
+                StatsError::InvalidFormat {
+                    reason: e.to_string(),
+                }
+            })?;
+            let info = reader.header();
+            let k_size = info.kmer_size as u8;
+            let is_canon = info.is_canonical();
+            let is_sorted = info.is_sorted();
+            let mut processor =
+                crate::database::stats::StreamingStatsProcessor::new(config.clone());
+            reader
+                .for_each_entry(|_key, count| {
+                    processor.add_count(count).map_err(|e| {
+                        crate::error::ProcessingError::new(format!(
+                            "stats accumulation failed: {}",
+                            e
+                        ))
+                    })
+                })
+                .map_err(|e| StatsError::InvalidFormat {
+                    reason: e.to_string(),
+                })?;
+            if config.show_progress {
+                eprintln!("\rProcessed {} k-mers... Done!", info.total_distinct);
+            }
+            return Ok(processor.finalize(path, k_size, is_canon, is_sorted, start_time.elapsed()));
         }
         crate::database::DatabaseFileKind::Binary => {}
     }
@@ -183,7 +212,7 @@ fn calculate_statistics(
         let entry = crate::database::format::KmerEntry::read_from(&mut file)?;
 
         // Add count to statistics
-        processor.add_count(entry.count)?;
+        processor.add_count(u64::from(entry.count))?;
 
         // Show progress if enabled
         if config.show_progress && (i + 1) % 100000 == 0 {

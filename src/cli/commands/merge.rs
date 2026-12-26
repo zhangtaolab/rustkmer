@@ -138,6 +138,10 @@ pub struct MergeArgs {
         help = "Merge strategy for prefix cache mode: auto (use memory if <100MB), memory (force in-memory), streaming (always stream). (default: auto)"
     )]
     pub merge_mode: String,
+
+    /// Output RKDB binary format version for merged result (default: v2; v3 writes canonical sorted v3 with exact u64 counts)
+    #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
+    pub format_version: Option<u16>,
 }
 
 /// Execute merge command
@@ -149,6 +153,18 @@ pub fn execute_merge(args: &MergeArgs) -> Result<()> {
         return Err(anyhow::anyhow!(
             "At least 2 input databases are required for merging"
         ));
+    }
+
+    // Phase 20a: exact u64 merge path for --format-version 3 output or v3 input databases.
+    let target_format = args.format_version.unwrap_or(2);
+    let any_v3_input = args.input.iter().any(|p| {
+        matches!(
+            crate::database::detect_database_file_kind(p),
+            Ok(crate::database::DatabaseFileKind::BinaryV3)
+        )
+    });
+    if target_format == 3 || any_v3_input {
+        return execute_merge_u64_path(args, target_format, start_time);
     }
 
     if !args.quiet {
@@ -488,6 +504,127 @@ pub fn validate_merge_compatibility(
     Ok(())
 }
 
+// Phase 20a exact u64 merge for v3 output or v3 inputs. Uses BTreeMap for lexicographic key
+// order (k-way streaming merge optimization is Phase 21 scope). Exact checked u64 sums;
+// converting to v2 rejects counts exceeding u32::MAX with overflow exit code 5.
+fn execute_merge_u64_path(args: &MergeArgs, target_format: u16, start_time: Instant) -> Result<()> {
+    use std::collections::BTreeMap;
+    use std::io::Write as _;
+
+    use crate::database::format_v3::{
+        sha256_and_size_of_files, write_v3_sorted_to_file_with_policy, V3Metadata,
+    };
+    use crate::database::pairs_io::{read_db_pairs_u64, read_db_summary_info};
+    use crate::io::atomic::{AtomicFileWriter, OverwritePolicy};
+
+    let mut summaries = Vec::with_capacity(args.input.len());
+    for p in &args.input {
+        if !p.exists() {
+            return Err(crate::error::ProcessingError::invalid_input(format!(
+                "Input database does not exist: {}",
+                p.display()
+            ))
+            .into());
+        }
+        let s = read_db_summary_info(p)?;
+        summaries.push(s);
+    }
+    let first = &summaries[0];
+    for (idx, s) in summaries.iter().enumerate().skip(1) {
+        if s.kmer_size != first.kmer_size {
+            return Err(crate::error::ProcessingError::invalid_input(format!(
+                "Incompatible k-mer sizes: input 0 has k={}, input {} has k={}",
+                first.kmer_size, idx, s.kmer_size
+            ))
+            .into());
+        }
+        if s.canonical != first.canonical {
+            return Err(crate::error::ProcessingError::invalid_input(format!(
+                "Incompatible canonical modes: input 0 canonical={}, input {} canonical={}",
+                first.canonical, idx, s.canonical
+            ))
+            .into());
+        }
+    }
+
+    if args.check_compatibility {
+        if !args.quiet {
+            let mut err = std::io::stderr().lock();
+            writeln!(err, "Checking database compatibility only...")?;
+            writeln!(
+                err,
+                "All {} databases are compatible (k-mer size: {}, canonical: {})",
+                args.input.len(),
+                first.kmer_size,
+                first.canonical
+            )?;
+        }
+        return Ok(());
+    }
+
+    let mut merged: BTreeMap<u128, u64> = BTreeMap::new();
+    for p in &args.input {
+        let pairs = read_db_pairs_u64(p)?;
+        for (k, c) in pairs {
+            if c == 0 {
+                continue;
+            }
+            let slot = merged.entry(k).or_insert(0);
+            *slot = slot.checked_add(c).ok_or_else(|| {
+                crate::error::ProcessingError::overflow("merge count overflow (u64::MAX exceeded)")
+            })?;
+        }
+    }
+
+    let policy = OverwritePolicy::AllowOverwrite;
+    let merged_distinct = merged.len();
+
+    if target_format == 3 {
+        let mut meta = V3Metadata::new(u16::from(first.kmer_size), first.canonical)?;
+        meta.input_digests = sha256_and_size_of_files(&args.input)?;
+        write_v3_sorted_to_file_with_policy(
+            &args.output,
+            u16::from(first.kmer_size),
+            first.canonical,
+            meta,
+            merged,
+            policy,
+        )?;
+    } else {
+        let mut header = crate::database::format::DatabaseHeader::new(
+            first.kmer_size,
+            merged.len() as u64,
+            first.canonical,
+        );
+        header.sorted = true;
+        let mut atomic = AtomicFileWriter::new(&args.output, policy)?;
+        header.write_to(&mut atomic)?;
+        for (k, c) in &merged {
+            let c_u32 = u32::try_from(*c).map_err(|_| {
+                crate::error::ProcessingError::overflow(
+                    "merged k-mer count exceeds u32::MAX for RKDB v2 output; use --format-version 3",
+                )
+            })?;
+            crate::database::format::KmerEntry::new(*k, c_u32).write_to(&mut atomic)?;
+        }
+        atomic.commit()?;
+    }
+
+    if !args.quiet {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "Merge completed successfully!")?;
+        writeln!(out, "  Output: {}", args.output.display())?;
+        writeln!(out, "  Format version: {}", target_format)?;
+        writeln!(out, "  Unique k-mers: {}", merged_distinct)?;
+        writeln!(
+            out,
+            "  Time taken: {:.2}s",
+            start_time.elapsed().as_secs_f64()
+        )?;
+    }
+    Ok(())
+}
+
 /// Parse memory size string like "32GB", "1TB", "512MB" into bytes
 ///
 /// Public so the PyO3 binding can reuse it: MERGE-04 requires Python's
@@ -669,6 +806,7 @@ mod tests {
             batch_size: 50000,
             num_threads: 0,
             merge_mode: "auto".to_string(),
+            format_version: None,
         };
 
         // Execute merge

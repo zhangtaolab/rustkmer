@@ -37,6 +37,7 @@ fn dump_database(database_path: &str, output_path: Option<&str>) -> ProcessingRe
 
     match format {
         DatabaseFileKind::Binary => dump_rkdb_database(path, output_path)?,
+        DatabaseFileKind::BinaryV3 => dump_v3_database(path, output_path)?,
         DatabaseFileKind::Text => dump_text_database(path, output_path)?,
     }
 
@@ -177,6 +178,51 @@ fn dump_text_database(path: &Path, output_path: Option<&str>) -> ProcessingResul
         .flush()
         .map_err(|e| ProcessingError::with_context("Failed to flush dump output", e))?;
     eprintln!("Successfully dumped {} k-mers", header.total_kmers);
+    Ok(())
+}
+
+/// Dump a v3 database after full structural validation so corrupt inputs never emit partial rows.
+fn dump_v3_database(path: &Path, output_path: Option<&str>) -> ProcessingResult<()> {
+    let reader = crate::database::format_v3::V3FileReader::open(path)?;
+    let info = reader.header();
+    let k = info.kmer_size as usize;
+    let total = info.total_distinct;
+    let canonical = info.is_canonical();
+
+    eprintln!("Database info:");
+    eprintln!("  K-mer size: {}", k);
+    eprintln!("  Total k-mers: {}", total);
+    eprintln!("  Sorted: true");
+    eprintln!("  Canonical: {}", canonical);
+    eprintln!("  Format version: 3");
+
+    let mut writer: Box<dyn Write> = if let Some(out_path) = output_path {
+        let file = std::fs::File::create(out_path).map_err(|e| {
+            KmerError::FileWriteError(format!("Failed to create output file: {}", e))
+        })?;
+        Box::new(BufWriter::new(file))
+    } else {
+        Box::new(BufWriter::new(std::io::stdout()))
+    };
+
+    writeln!(writer, "# rustkmer database dump")?;
+    writeln!(writer, "# k: {}", k)?;
+    writeln!(writer, "# total_kmers: {}", total)?;
+    writeln!(writer, "# sorted: true")?;
+    writeln!(writer, "# canonical: {}", canonical)?;
+    writeln!(writer, "# format: RKDB")?;
+    writeln!(writer, "#")?;
+
+    reader.for_each_entry(|key, count| {
+        let sequence = decode_kmer_to_sequence_u128(key, k);
+        writeln!(writer, "{}\t{}", sequence, count)?;
+        Ok(())
+    })?;
+
+    writer
+        .flush()
+        .map_err(|e| ProcessingError::with_context("Failed to flush dump output", e))?;
+    eprintln!("Successfully dumped {} k-mers", total);
     Ok(())
 }
 

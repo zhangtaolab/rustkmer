@@ -3,12 +3,14 @@
 //! Contains the implementation of all rustkmer subcommands.
 
 pub mod args;
+pub mod convert;
 pub mod count;
 pub mod count_compact;
 pub mod dump;
 pub mod fastq_stats;
 pub mod fuzzy;
 pub mod histogram;
+pub mod info;
 pub mod lineage_audit;
 pub mod merge;
 pub mod prefix;

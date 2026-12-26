@@ -54,7 +54,13 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
             show_warnings,
             engine: _engine,
             strict_engine,
+            format_version,
         } => {
+            if format_version.unwrap_or(2) == 3 {
+                return Err(ProcessingError::usage(
+                    "--format-version 3 requires the default --engine countengine backend; --engine compact writes legacy v2",
+                ));
+            }
             if !crate::cli::common_args::is_valid_k(*k) {
                 return Err(KmerError::InvalidKmerSize(*k as u32).into());
             }

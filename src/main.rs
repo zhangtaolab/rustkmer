@@ -187,6 +187,12 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
         rustkmer::cli::args::Commands::Merge(m_args) => {
             rustkmer::cli::commands::merge::execute_merge(&m_args)?;
         }
+        rustkmer::cli::args::Commands::Convert(c_args) => {
+            rustkmer::cli::commands::convert::execute_convert(&c_args)?;
+        }
+        rustkmer::cli::args::Commands::Info(i_args) => {
+            rustkmer::cli::commands::info::execute_info(&i_args)?;
+        }
         rustkmer::cli::args::Commands::PrefixQuery { .. } => {
             rustkmer::cli::commands::prefix::execute_prefix_query(&args)?;
         }

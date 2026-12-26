@@ -34,8 +34,10 @@ const MAX_TEXT_K: u32 = 64;
 /// Content-level database file kind detected from leading bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseFileKind {
-    /// Binary `.rkdb` v2 starting with `RKDB` magic.
+    /// Binary `.rkdb` v2 (or legacy `RKDB` magic with non-v3 version handled by v2 reader) starting with `RKDB` magic.
     Binary,
+    /// Binary `.rkdb` v3 (`RKDB` magic and `version == 3` u16 LE at bytes 4..6).
+    BinaryV3,
     /// Text count table starting with a valid `# rustkmer-text v1 ...` header.
     Text,
 }
@@ -53,11 +55,14 @@ pub fn detect_database_file_kind(path: &Path) -> ProcessingResult<DatabaseFileKi
         ProcessingError::with_context(format!("Cannot open database {}", path.display()), e)
     })?;
     let mut reader = BufReader::new(file);
-    let mut magic = [0u8; 4];
+    let mut head = [0u8; 8];
     let n = reader
-        .read(&mut magic)
+        .read(&mut head)
         .map_err(|e| ProcessingError::with_context("Cannot read database header", e))?;
-    if n == 4 && magic == *DATABASE_MAGIC {
+    if n >= 4 && head[0..4] == DATABASE_MAGIC[..] {
+        if n >= 6 && u16::from_le_bytes([head[4], head[5]]) == 3 {
+            return Ok(DatabaseFileKind::BinaryV3);
+        }
         return Ok(DatabaseFileKind::Binary);
     }
 

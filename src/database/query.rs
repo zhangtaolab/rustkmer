@@ -313,6 +313,7 @@ impl DatabaseQuery {
 #[derive(Debug)]
 pub enum UnifiedQueryReader {
     Binary(DatabaseQuery),
+    BinaryV3(Box<crate::database::format_v3::V3FileReader>),
     Text(TextDbReader),
 }
 
@@ -321,6 +322,9 @@ impl UnifiedQueryReader {
         let p = std::path::Path::new(path);
         match detect_database_file_kind(p)? {
             DatabaseFileKind::Binary => Ok(Self::Binary(DatabaseQuery::open(p, preload)?)),
+            DatabaseFileKind::BinaryV3 => Ok(Self::BinaryV3(Box::new(
+                crate::database::format_v3::V3FileReader::open(p)?,
+            ))),
             DatabaseFileKind::Text => Ok(Self::Text(TextDbReader::from_file(p)?)),
         }
     }
@@ -328,21 +332,35 @@ impl UnifiedQueryReader {
     pub fn get_info(&self) -> &DatabaseHeader {
         match self {
             Self::Binary(q) => q.get_info(),
+            Self::BinaryV3(r) => r.info_header(),
             Self::Text(r) => r.get_info(),
         }
     }
 
-    pub fn query_kmer(&mut self, kmer: &str) -> ProcessingResult<Option<u32>> {
+    pub fn query_kmer(&mut self, kmer: &str) -> ProcessingResult<Option<u64>> {
         match self {
-            Self::Binary(q) => q.query_kmer(kmer),
-            Self::Text(r) => r.query_kmer(kmer),
+            Self::Binary(q) => q.query_kmer(kmer).map(|opt| opt.map(u64::from)),
+            Self::BinaryV3(r) => r.probe_str(kmer),
+            Self::Text(r) => r.query_kmer(kmer).map(|opt| opt.map(u64::from)),
         }
     }
 
-    pub fn query_multiple(&mut self, kmers: &[String]) -> ProcessingResult<Vec<(String, u32)>> {
+    pub fn query_multiple(&mut self, kmers: &[String]) -> ProcessingResult<Vec<(String, u64)>> {
         match self {
-            Self::Binary(q) => q.query_multiple(kmers),
-            Self::Text(r) => r.query_multiple(kmers),
+            Self::Binary(q) => q
+                .query_multiple(kmers)
+                .map(|v| v.into_iter().map(|(k, c)| (k, u64::from(c))).collect()),
+            Self::BinaryV3(r) => {
+                let mut out = Vec::with_capacity(kmers.len());
+                for k in kmers {
+                    let cnt = r.probe_str(k)?.unwrap_or(0);
+                    out.push((k.clone(), cnt));
+                }
+                Ok(out)
+            }
+            Self::Text(r) => r
+                .query_multiple(kmers)
+                .map(|v| v.into_iter().map(|(k, c)| (k, u64::from(c))).collect()),
         }
     }
 }
