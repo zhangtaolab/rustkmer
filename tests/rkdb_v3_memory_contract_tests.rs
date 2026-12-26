@@ -11,11 +11,13 @@
 //!   `estimated_peak_bytes` within ±10% of RSS/anon, cross-budget byte identity)
 //! - concurrent temp-dir isolation and RAII cleanup; empty/small-k/v2 `--memory` and usage errors
 
+#[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use rustkmer::count::external_memory::{

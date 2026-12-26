@@ -161,6 +161,7 @@ pub fn parse_memory_size_bytes(spec: &str, percent_base_bytes: u64) -> Processin
         .map_err(|_| usage(format!("--memory size exceeds u64 bytes: {spec:?}")))
 }
 
+#[cfg(target_os = "linux")]
 fn read_proc_meminfo_kb(key: &str) -> Option<u64> {
     let txt = fs::read_to_string("/proc/meminfo").ok()?;
     for line in txt.lines() {
@@ -452,7 +453,7 @@ fn read_at_exact(file: &File, mut buf: &mut [u8], mut offset: u64) -> Processing
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn fadvise_dontneed(file: &File) {
     use std::os::unix::io::AsRawFd;
     let fd = file.as_raw_fd();
@@ -463,7 +464,7 @@ fn fadvise_dontneed(file: &File) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn fadvise_dontneed(_file: &File) {}
 
 #[cfg(unix)]
@@ -1350,10 +1351,12 @@ fn run_pass1<K: KeyRepr>(
         let has_live_tables = tables
             .iter()
             .any(|s| s.as_ref().is_some_and(|m| !m.is_empty()));
-        let cand = match read_rss_anon_bytes() {
-            Some(rss_now) => rss_now,
-            None => estimate_model_bytes(tables, manifest, group_writers, base_rss_anon),
-        };
+        #[cfg(target_os = "linux")]
+        let cand = read_rss_anon_bytes().unwrap_or_else(|| {
+            estimate_model_bytes(tables, manifest, group_writers, base_rss_anon)
+        });
+        #[cfg(not(target_os = "linux"))]
+        let cand = estimate_model_bytes(tables, manifest, group_writers, base_rss_anon);
         if (tracker.pass1_spilled || has_live_tables) && tracker.estimated_peak < cand {
             tracker.estimated_peak = cand;
         }
@@ -1413,7 +1416,14 @@ fn run_pass1<K: KeyRepr>(
             let _ = libc::malloc_trim(0);
         }
         tracker.pass1_spilled = true;
-        tracker.rss_floor = read_rss_anon_bytes().unwrap_or(base_rss_anon);
+        #[cfg(target_os = "linux")]
+        {
+            tracker.rss_floor = read_rss_anon_bytes().unwrap_or(base_rss_anon);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            tracker.rss_floor = cand;
+        }
         Ok(())
     };
 

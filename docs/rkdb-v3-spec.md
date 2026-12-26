@@ -353,6 +353,7 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
 
 - Temporary workspace: unique directory `rustkmer-budget-<pid>-<counter>` under `RUSTKMER_TMPDIR` or
   `TMPDIR` (or system temp dir), guarded by an RAII guard that removes only its own directory on drop;
-  temporary group files call `posix_fadvise(POSIX_FADV_DONTNEED)` after flush/write where supported
+  temporary group files call `posix_fadvise(POSIX_FADV_DONTNEED)` on Linux after flush/sync (advisory
+  no-op on non-Linux targets where `posix_fadvise` is unavailable, such as macOS)
   (pure libc FFI, zero C compiled, `libc` already an allowlisted dependency). Initial disk-space check
   uses `statvfs` to fail early before exhausting a nearly-full filesystem.
