@@ -363,8 +363,8 @@ jobs:
           echo "3.13|${{ steps.py313.outputs.python-path }}" >> pylist.txt
           echo "3.14|${{ steps.py314.outputs.python-path }}" >> pylist.txt
           while IFS='|' read -r pv pybin; do
-            echo "building wheel for Python $pv at $pybin"
-            (cd pyo3 && maturin build --release --out dist -i "$pybin")
+            echo "building wheel for Python $pv at $pybin for target ${{ matrix.mt }}"
+            (cd pyo3 && maturin build --release --target "${{ matrix.mt }}" --out dist -i "$pybin")
           done < pylist.txt
           shopt -s nullglob
           whls=(pyo3/dist/rustkmer-*.whl)
