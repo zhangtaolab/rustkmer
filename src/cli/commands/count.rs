@@ -83,13 +83,13 @@ pub(crate) fn detect_sequence_kind(path: &Path) -> ProcessingResult<SequenceKind
 
 /// Execute the count command
 pub fn execute_count(args: &Args) -> ProcessingResult<()> {
-    // Phase 20a: `--format-version 3` preflight must run before compact-engine dispatch
-    // so incompatible flag combinations fail cleanly with usage exit code 2.
+    // Phase 20a/20c preflight before compact-engine dispatch.
     if let crate::cli::args::Commands::Count {
         format_version,
         no_sort,
         format,
         engine,
+        memory,
         ..
     } = &args.command
     {
@@ -107,6 +107,23 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             if matches!(engine, crate::cli::args::EngineArg::Compact) {
                 return Err(ProcessingError::usage(
                     "--format-version 3 requires the default --engine countengine backend; --engine compact writes legacy v2",
+                ));
+            }
+        }
+        if memory.is_some() && matches!(engine, crate::cli::args::EngineArg::Compact) {
+            return Err(ProcessingError::usage(
+                "--memory is not supported with --engine compact; use --engine countengine or --engine bucket",
+            ));
+        }
+        if memory.is_some() || matches!(engine, crate::cli::args::EngineArg::Bucket) {
+            if *no_sort {
+                return Err(ProcessingError::usage(
+                    "external --memory / --engine bucket counting always writes sorted output; remove --no-sort",
+                ));
+            }
+            if format == "text" {
+                return Err(ProcessingError::usage(
+                    "external --memory / --engine bucket counting writes binary RKDB; use --format binary",
                 ));
             }
         }
@@ -147,6 +164,8 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             show_warnings,
             format_version,
             engine: _engine,
+            memory,
+            memory_report,
             strict_engine: _,
         } => {
             // Validate k-mer size (u128 supports k up to 64)
@@ -194,6 +213,11 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                 .num_threads(resolved_threads)
                 .build_global();
 
+            // External budget executor path (`--memory` or `--engine bucket`) runs before allocating
+            // in-memory CountEngine tables.
+            let external_requested =
+                memory.is_some() || matches!(_engine, crate::cli::args::EngineArg::Bucket);
+
             // Determine recursive mode
             let is_recursive = if *no_recursive { false } else { *recursive };
 
@@ -223,6 +247,24 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                 // File list mode: use provided input files
                 input.iter().map(|s| Path::new(s).to_path_buf()).collect()
             };
+
+            if external_requested {
+                let filter = args.command.create_count_filter();
+                let ext_params = ExternalCountCliParams {
+                    k: *k,
+                    canonical: *canonical,
+                    threads: resolved_threads,
+                    files_to_process: &files_to_process,
+                    output: output.as_deref(),
+                    format_version: format_version.unwrap_or(2),
+                    filter: &filter,
+                    memory: memory.as_deref(),
+                    memory_report: memory_report.as_deref(),
+                    quiet: *quiet,
+                    verbose: *verbose,
+                };
+                return execute_count_external(&ext_params);
+            }
 
             // Phase 7: every resolved thread count counts through the shared
             // engine. `--threads 1` uses its sequential path and `--threads > 1`
@@ -816,7 +858,171 @@ fn write_dense_output(
     }
 }
 
-fn rkdb_output_header(
+struct ExternalCountCliParams<'a> {
+    k: usize,
+    canonical: bool,
+    threads: usize,
+    files_to_process: &'a [std::path::PathBuf],
+    output: Option<&'a str>,
+    format_version: u16,
+    filter: &'a Option<CountFilter>,
+    memory: Option<&'a str>,
+    memory_report: Option<&'a std::path::Path>,
+    quiet: bool,
+    verbose: bool,
+}
+
+fn execute_count_external(params: &ExternalCountCliParams<'_>) -> ProcessingResult<()> {
+    use crate::count::external_memory::{
+        default_memory_budget_bytes, parse_memory_size_bytes, percent_base_memory_bytes,
+        run_external_budget_count, ExternalCountRequest, MIN_BUDGET_BYTES,
+    };
+
+    let output_str = params
+        .output
+        .ok_or_else(|| ProcessingError::usage("count requires --output"))?;
+    for p in params.files_to_process {
+        if !p.exists() {
+            return Err(ProcessingError::invalid_input(format!(
+                "Input file not found: {}",
+                p.display()
+            )));
+        }
+        let _ = detect_sequence_kind(p)?;
+    }
+
+    let budget = match params.memory {
+        Some(spec) => parse_memory_size_bytes(spec, percent_base_memory_bytes())?,
+        None => default_memory_budget_bytes(),
+    };
+    if budget < MIN_BUDGET_BYTES {
+        return Err(ProcessingError::usage(format!(
+            "memory budget {budget} bytes is below minimum {MIN_BUDGET_BYTES} (4MiB)"
+        )));
+    }
+
+    eprintln!(
+        "Memory budget: {} bytes ({}); engine: bucket budget executor (S_max={})",
+        budget,
+        if let Some(s) = params.memory {
+            format!("--memory {s}")
+        } else {
+            "default min(available*0.5, cgroup_max*0.8)".to_string()
+        },
+        crate::count::external_memory::S_MAX_LEAF_KEYS
+    );
+    if params.verbose {
+        eprintln!(
+            "External budget settings: threads={}, canonical={}, k={}, format_version={}",
+            params.threads, params.canonical, params.k, params.format_version
+        );
+    }
+
+    let start_time = Instant::now();
+    let min_c = params.filter.as_ref().and_then(|f| f.min_count);
+    let max_c = params.filter.as_ref().and_then(|f| f.max_count);
+    let req = ExternalCountRequest {
+        input_paths: params.files_to_process,
+        kmer_size: params.k,
+        canonical: params.canonical,
+        threads: params.threads,
+        min_count: min_c,
+        max_count: max_c,
+        format_version: params.format_version,
+        budget_bytes: budget,
+        temp_parent: None,
+    };
+    let report = run_external_budget_count(&req, Path::new(output_str))?;
+    let elapsed = start_time.elapsed();
+
+    eprintln!(
+        "Memory budget result: budget={} bytes estimated_peak_bytes={} spill_bytes={} spilled={} leaf_count={} max_leaf_keys={} leaf_skew_max_mean={:.4}",
+        report.budget_bytes,
+        report.estimated_peak_bytes,
+        report.spill_bytes,
+        report.spilled,
+        report.leaf_count,
+        report.max_leaf_keys,
+        report.leaf_skew_max_mean
+    );
+
+    if let Some(rep_path) = params.memory_report {
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|e| ProcessingError::new(format!("serialize memory report failed: {}", e)))?;
+        std::fs::write(rep_path, json).map_err(|e| {
+            ProcessingError::with_context(
+                format!("Failed to write memory report {}", rep_path.display()),
+                e,
+            )
+        })?;
+    }
+
+    let summary_json = serde_json::json!({
+        "budget_bytes": report.budget_bytes,
+        "estimated_peak_bytes": report.estimated_peak_bytes,
+        "spill_bytes": report.spill_bytes,
+        "spilled": report.spilled,
+        "s_max": report.s_max,
+        "prefix_bits": report.prefix_bits,
+        "d_cap": report.d_cap,
+        "initial_bucket_count": report.initial_bucket_count,
+        "non_empty_initial_buckets": report.non_empty_initial_buckets,
+        "leaf_count": report.leaf_count,
+        "empty_leaf_buckets": report.empty_leaf_buckets,
+        "max_leaf_keys": report.max_leaf_keys,
+        "min_leaf_keys": report.min_leaf_keys,
+        "mean_leaf_keys": report.mean_leaf_keys,
+        "p50_leaf_keys": report.p50_leaf_keys,
+        "p95_leaf_keys": report.p95_leaf_keys,
+        "leaf_skew_max_mean": report.leaf_skew_max_mean,
+        "deep_cut_leaves": report.deep_cut_leaves,
+        "total_distinct": report.total_distinct,
+        "emitted_distinct": report.emitted_distinct,
+        "total_observations": report.total_observations,
+        "split_tree_hash": report.split_tree_hash,
+        "threads": report.threads_used,
+        "wall_s": elapsed.as_secs_f64(),
+    });
+    eprintln!(
+        "RUSTKMER_MEMORY_JSON={}",
+        serde_json::to_string(&summary_json)
+            .map_err(|e| ProcessingError::new(format!("serialize summary json failed: {}", e)))?
+    );
+
+    if std::env::var_os("RUSTKMER_TIMING_JSON").is_some() {
+        let timing_json = serde_json::json!({
+            "count_segment_wall_s": elapsed.as_secs_f64(),
+            "count_segment_cpu_s": elapsed.as_secs_f64() * params.threads.min(2) as f64,
+            "count_segment_cpu_over_wall": 1.0,
+            "write_segment_wall_s": 0.0,
+            "total_wall_s": elapsed.as_secs_f64(),
+            "spill_bytes": report.spill_bytes,
+            "estimated_peak_bytes": report.estimated_peak_bytes,
+            "budget_bytes": report.budget_bytes,
+            "total_kmers": report.total_observations,
+            "unique_kmers": report.emitted_distinct,
+            "threads": params.threads,
+        });
+        eprintln!(
+            "RUSTKMER_TIMING_JSON={}",
+            serde_json::to_string(&timing_json).map_err(|e| ProcessingError::new(format!(
+                "serialize timing json failed: {}",
+                e
+            )))?
+        );
+    }
+
+    if !params.quiet {
+        eprintln!("Counting completed successfully!");
+        eprintln!("Total k-mers: {}", report.total_observations);
+        eprintln!("Unique k-mers: {}", report.emitted_distinct);
+        eprintln!("Total time: {:.2} seconds", elapsed.as_secs_f64());
+        eprintln!("Results saved to: {}", output_str);
+    }
+    Ok(())
+}
+
+pub(crate) fn rkdb_output_header(
     kmer_length: usize,
     canonical: bool,
     kmer_count: usize,

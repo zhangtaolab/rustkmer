@@ -319,6 +319,8 @@ pub enum EngineArg {
     Countengine,
     /// Compact lock-free table backend for k <= 32 when --size meets the lsize >= 2k-32 floor (prefix-bucketed writes; otherwise falls back to sharded DashMap with a stderr warning unless --strict-engine is set)
     Compact,
+    /// Lex prefix-bucketed budget executor with exact u64 counts and recursive median split (S_max=32768)
+    Bucket,
 }
 
 #[derive(Subcommand)]
@@ -437,6 +439,14 @@ pub enum Commands {
         /// Counting backend engine (default: countengine)
         #[arg(long = "engine", value_enum, default_value = "countengine")]
         engine: EngineArg,
+
+        /// Strict memory budget for external bucket counting. Units: KiB/MiB/GiB and K/M/G use 1024 powers; KB/MB/GB use 1000 powers; bare number is bytes; integer N% (1..=100) is percent of min(available RAM, cgroup memory.max). Default budget when omitted on --engine bucket: min(available*0.5, cgroup_max*0.8).
+        #[arg(long = "memory", value_name = "SIZE")]
+        memory: Option<String>,
+
+        /// Write full external budget/leaf statistics JSON report to this path
+        #[arg(long = "memory-report", value_name = "PATH")]
+        memory_report: Option<std::path::PathBuf>,
 
         /// Refuse engine fallback: with --engine compact, error (exit code 4) if compact core capacity floor is unmet instead of falling back to DashMap
         #[arg(long = "strict-engine")]

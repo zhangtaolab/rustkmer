@@ -16,6 +16,37 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Phase 20c — Strict `--memory` external budget engine and recursive median split
+
+- **`count --memory <SIZE>` and `--engine bucket`** (`src/count/external_memory.rs`, SPEC §10): new
+  `EngineArg::Bucket` and `--memory` / `--memory-report` CLI options (default engine and output format
+  unchanged: `countengine` in-memory, v2 in `0.6.x`). `--memory` with `--engine compact` returns usage
+  exit code `2`; `--format-version 3 --no-sort` keeps its verbatim rc `2` message.
+- **`--memory` unit grammar**: `KiB/MiB/GiB/TiB` and `K/M/G/T` in powers of 1024, `KB/MB/GB/TB` in
+  powers of 1000, bare bytes, integer `1%..=100%` of available/cgroup budget base; invalid or zero
+  values exit with usage rc `2`. Default budget for `--engine bucket` without `--memory` is
+  `min(available*0.5, cgroup memory.max * 0.8)`, printed on stderr with spill status.
+- **Topology and determinism**: Pass-1 `lex` prefix-interval tables (`prefix_bits = min(14, 2*k)` in
+  v3 header, never a hash-temp-bucket reshuffle) spill sorted pre-aggregated runs into contiguous-range
+  group files indexed by exact byte-offset manifests (bounded FDs, `posix_fadvise(DONTNEED)` and
+  `malloc_trim` on Linux glibc, `statvfs` early disk-space check). Pass-2 uses LPT initial-interval
+  scheduling, k-way merge with `u64::checked_add` (in-memory leftover tables merge directly via
+  memory run cursors without intermediate files), and exact median recursion at fixed `S_max = 32,768`
+  (`pivot = ukeys[n/2]`, `< pivot` vs `>= pivot`, depth cap `24` with unique-key slice fallback).
+  Leaves assemble in ascending interval order through the same `V3Metadata` + `V3Writer` (or sorted
+  v2) path, yielding byte-identical output across `countengine` vs `bucket`, budgets (`64MiB` spilled
+  vs `4GiB`/`8GiB` unspilled), thread counts, `-L/-U` filters, and input file order permutations.
+- **Budget metrics and reporting**: `ExternalMemoryReport` (`--memory-report` JSON and stderr
+  `RUSTKMER_MEMORY_JSON=...`, plus `spill_bytes`/`estimated_peak_bytes` in `RUSTKMER_TIMING_JSON` when
+  enabled) reports real `budget_bytes`, `estimated_peak_bytes` (peak `RssAnon` on Linux), `spill_bytes`,
+  `s_max`, `d_cap`, leaf counts, `leaf_distinct` per leaf (`<= S_max` always), `max_leaf_keys`,
+  `mean_leaf_keys`, `p50`/`p95`/`leaf_skew_max_mean`, `deep_cut_leaves`, and `split_tree_hash`. The
+  invariant `spill_bytes > 0 iff estimated_peak_bytes > 0.8 * budget` is enforced by construction.
+  Per-worker coalesced staging segments with positional `pread` assembly and RAII unique temporary
+  directories ensure concurrent runs never collide and leave zero temp files behind.
+- **v2 and `u64` parity**: `--memory` also supports sorted `--format-version 2` output with exact
+  byte-identity to default sorted v2 (counts above `u32::MAX` fail with overflow rc `5`).
+
 ### Phase 20b — True mmap point lookup, unified `DatabaseReader` (v2/v3), and `u64` PyO3/CLI reads
 
 - **Single point-lookup primitive `probe_sorted_slice`** (`src/database/probe.rs`): one pure safe Rust

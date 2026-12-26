@@ -218,8 +218,11 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
   for all three `LoadMode`s and `PyCounter.get_count`/`get_all_counts` returning Python `int` (`u64`); CLI
   `prefix-query`, `fuzzy-query`, `fuzzy-query-batch`, `smudgeplot`, `lineage-audit` transparently reading
   uncompressed v3 (`lineage-audit` content/metadata layers on v3; provenance-first SHA-256 check remains 20d).
-- **20c**: Pass-1 external bucket spilling (`--memory` budget), recursive median splits under `S_max=32,768`,
-  LPT scheduling, `fallocate`/`pwrite`, cgroup budget proof and cross-`--memory` byte-identity at B scale.
+- **20c (delivered)**: `--memory` strict budget engine and `--engine bucket` (`src/count/external_memory.rs`)
+  per §10: Pass-1 lex prefix-interval tables spilling sorted pre-aggregated runs into contiguous-range
+  group files with exact offset manifests, LPT scheduling, exact `S_max = 32,768` median recursion
+  (`d_cap = 24` fallback), byte-identical v3 output across `countengine`/`bucket` engines, budgets and
+  threads, real `estimated_peak_bytes`/`spill_bytes` accounting, and Linux cgroup v2 `MemoryMax` tests.
 - **20d**: `lineage-audit` preferring embedded input SHA-256 and switching CI `run_gate.py` to transparent
   `gate_bin_v2` wrapper (v2 script track) while native v3 invariant tests run alongside. Also switches default
   writer format to v3 at the `1.0.0` release boundary per §1.
@@ -253,3 +256,103 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
    `version != 2` rather than truncating v3 `u64` counts to `u32`; callers needing v3 use `DatabaseReader` or
    `V3FileReader`. Compressed `codec=gzip` archives are never mmap point-read; all readers using
    `DatabaseReader`/`V3FileReader` return `rc=4` (`INPUT_INVALID`) with a `convert --decompress` hint.
+
+## 10. Phase 20c strict `--memory` external bucket counting (frozen)
+
+### 10.1 CLI surface and engine selection
+
+- `count` gains `--memory <size>` (`Option<String>`), `--engine bucket` (`EngineArg::Bucket` alongside
+  `countengine` and `compact`), and `--memory-report <path>` (optional JSON report file).
+- Default (`--engine countengine` and no `--memory`) is unchanged in-memory counting (`spill_bytes == 0`).
+- `--memory <size>` (with any non-compact engine) or `--engine bucket` routes to the unified external
+  budget executor (`src/count/external_memory.rs`), which itself runs in-RAM per-bucket tables when
+  they fit within the budget threshold and spills to disk only when the threshold is crossed.
+- `--memory` with `--engine compact` fails with usage exit code `2` (compact engine does not honor a
+  strict byte budget). `--format-version 3 --no-sort` stays usage exit code `2` verbatim.
+
+### 10.2 `--memory` grammar and default budget
+
+- Units: `KiB/MiB/GiB/TiB` and `K/M/G/T` use powers of 1024; `KB/MB/GB/TB` use powers of 1000;
+  bare numbers are bytes; integer percentages `1%..=100%` take that percentage of the percentage
+  base (`min(MemAvailable, cgroup memory.max)` when `memory.max` is a finite integer, else `MemAvailable`).
+- Invalid, empty, zero, negative, NaN/inf, or percentage `0`/`>100` values return usage exit code `2`.
+- Default budget when `--engine bucket` is used without `--memory` (or reported by `default_memory_budget_bytes`):
+  `min(MemAvailable * 0.5, cgroup memory.max * 0.8)` where a non-numeric (`max`) or unreadable `memory.max`
+  is ignored. Resolved budget bytes are printed to stderr at startup.
+
+### 10.3 Pass 1 lex-prefix bucketing, topology, and `S_max` median split
+
+- Pass 1 assigns each encoded k-mer `k` to logical prefix interval `bid = bucket_id_of(k, kmer_size, p)`
+  with `p = prefix_bits_for_k(kmer_size) = min(14, 2*kmer_size)` (`B_init = 1 << p` intervals; `p=14`
+  for all `k >= 7`). Spill runs are written to `G` contiguous-range group files with an exact in-memory
+  manifest `(group, byte_offset, byte_len, record_count)` per interval (no hash-temp-bucket reshuffle).
+- Pass 1 per-bucket accumulators merge spilled runs and any remaining in-RAM tables into sorted
+  pre-aggregated `(key, u64 count)` runs using exact `u64` `checked_add` sums.
+- Leaf splitting inside each initial interval `[interval_lo, interval_hi]`:
+  - Extract sorted unique keys `ukeys` of the interval (`n = ukeys.len()`).
+  - If `n <= S_max` (`S_max = 32,768` fixed format constant, not a CLI knob), the interval itself is one
+    leaf. Otherwise with `depth < d_cap` (`d_cap = 24`), take exact median `pivot = ukeys[n / 2]` and split
+    into `[interval_lo, pivot - 1]` (`key < pivot`) and `[pivot, interval_hi]` (`key >= pivot`), recursing
+    depth-first left-then-right. Every unique key's observations always stay on the same side.
+  - Minimum split depth bound is `d_max(n) = ceil(log2(n / S_max))` for `n > S_max`, else `0`.
+  - Guard at `depth == d_cap`: if a node still exceeds `S_max` (only astronomically possible above
+    `2^24 * S_max` distinct keys per initial bucket), slice its sorted `ukeys` into consecutive chunks
+    of size `<= S_max`, incrementing `deep_cut_leaves` per chunk; leaf `leaf_distinct` is still `<= S_max`.
+- Parallelism: initial intervals are processed with LPT (largest manifest byte size first, ties by
+  ascending `interval_lo`) across a budget-derived worker count. Results are stored by `interval_lo`
+  and concatenated in ascending interval order — so global output order, leaf boundaries, and leaf
+  statistics depend only on the unique key set and `S_max`, never on `--memory`, `--threads`, completion
+  order, or input file order.
+
+### 10.4 Leaf statistics, byte identity, and budget metrics
+
+- `leaf_distinct` is the pre-filter unique key count in a leaf (`1 <= leaf_distinct <= S_max` for every
+  emitted leaf). `emitted_keys` is the count of leaf keys passing `-L`/`-U` (`CountFilter::passes`).
+- `interval_lo` and `interval_hi` (both inclusive) partition each non-empty initial interval into
+  strictly disjoint, ascending leaf intervals (`prev.interval_hi < next.interval_lo` globally).
+- `total_distinct = sum(leaf_distinct)` (pre-filter), `emitted_distinct` and `total_observations` are
+  post-filter sums written to the output database; `total_distinct` matches `V3Header.total_distinct`
+  when no filter is set.
+- `.rkdb` v3 output is written via the same `V3Metadata` builder (`min_count`, `max_count`,
+  SHA-256 `input_digests` sorted by `(sha256, size)`) and `V3Writer` as the in-memory `countengine` v3
+  path, with identical `(key, count)` stream -> byte-identical files (and identical `split_tree_hash`
+  and `bucket_skew_max_mean` in Meta TLV) across `countengine` vs `--engine bucket`, budgets
+  (`--memory 64MiB` spilled vs `16GiB` unspilled), `--threads`, and input file permutations.
+  For `format_version = 2` with `--memory`/`bucket`, output uses the same 42B header and 20B LE records
+  as sorted v2 (counts `> u32::MAX` fail with overflow `rc = 5`).
+- Budget metrics in `ExternalMemoryReport` (`--memory-report <path>` JSON, library return, and
+  `RUSTKMER_MEMORY_JSON=...` stderr summary line):
+  - `budget_bytes`: parsed budget bytes.
+  - `estimated_peak_bytes`: maximum synchronous working-memory footprint `cand` observed at Pass-1
+    budget check points while counting tables are live or after first spill. `cand` is current
+    `RssAnon` read from `/proc/self/status` on Linux (with deterministic `heap_model_sum + base_rss`
+    fallback only if the status read fails; on already-spilled runs a 1 ms `RssAnon` background
+    sampler running from before Pass-1 through final output writing is also consulted so transient
+    peaks between check points are captured, and is joined via RAII before reporting)
+    and `heap_model_sum + base_rss`
+    on non-Linux, where
+    `heap_model_sum` sums exact `hashbrown`
+    allocation layout bytes `buckets*size + buckets + 16` per live non-empty map plus manifest
+    capacity and group write buffers. `estimated_peak_bytes` is therefore the true measured peak
+    `RssAnon` within check-stride granularity on Linux (0% self-estimate bias).
+  - `spill_bytes`: total actual bytes written to temporary Pass-1 counting-table overflow spill files
+    (`group_*.bin`) on disk (`0` iff Pass-1 counting tables were never spilled). Pass-2 leaf output
+    segments are temporary final-order staging consumed immediately into the atomic output and
+    are not counting-table overflow spill (default in-memory `countengine` never enters this engine).
+  - Spill trigger (before first spill, requiring live non-empty tables) is `cand > 0.8 * budget_bytes`.
+    After the first spill, subsequent spills trigger when live tables are non-empty and `cand` exceeds
+    `max(0.6 * budget_bytes, rss_floor_after_last_spill + budget_bytes / 8)` (adaptive hysteresis band
+    above the post-spill RSS floor measured after `malloc_trim(0)` on Linux glibc). This bounds spill
+    batch sizes and avoids micro-spill loops on budgets where process baseline RSS exceeds a fraction
+    of budget while preserving the exact equivalence above.
+    Consequently the invariant `spill_bytes > 0 iff estimated_peak_bytes > 0.8 * budget` holds
+    exactly, and `estimated_peak_bytes` tracks measured `RssAnon` peak within ±10% on Linux.
+  - Minimum accepted CLI/executor budget is `4 MiB` (4,194,304 bytes); smaller non-zero parsed budgets
+    return usage exit code `2`. `empty_leaf_buckets` counts empty initial prefix intervals
+    (`B_init - non_empty_initial_buckets`); all leaves of non-empty initial intervals have `leaf_distinct >= 1`.
+
+- Temporary workspace: unique directory `rustkmer-budget-<pid>-<counter>` under `RUSTKMER_TMPDIR` or
+  `TMPDIR` (or system temp dir), guarded by an RAII guard that removes only its own directory on drop;
+  temporary group files call `posix_fadvise(POSIX_FADV_DONTNEED)` after flush/write where supported
+  (pure libc FFI, zero C compiled, `libc` already an allowlisted dependency). Initial disk-space check
+  uses `statvfs` to fail early before exhausting a nearly-full filesystem.
