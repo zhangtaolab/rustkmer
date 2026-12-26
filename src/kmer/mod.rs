@@ -11,6 +11,7 @@ pub mod encoding;
 /// ENGINE-03: the one shared skip-N window extractor.
 pub mod extract;
 pub mod operations;
+pub mod simd_encode;
 
 /// u128 encoding validation module
 pub mod validation;

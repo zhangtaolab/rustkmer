@@ -86,7 +86,10 @@ impl CompressedFileReader for DefaultCompressedFileReader {
                 Box::new(io::BufReader::new(decoder))
             }
             CompressionType::Bzip2 => {
-                let decoder = bzip2::read::BzDecoder::new(base);
+                // MultiBzDecoder decodes all concatenated bzip2 members (like MultiGzDecoder
+                // for gzip and XzReader(..., true) for xz); single-member BzDecoder silently
+                // stopped at the first member boundary.
+                let decoder = bzip2::read::MultiBzDecoder::new(base);
                 Box::new(io::BufReader::new(decoder))
             }
             CompressionType::Xz => {

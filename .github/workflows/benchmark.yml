@@ -148,3 +148,19 @@ jobs:
       # skipped, or recaptured away.
       - name: Thread-scaling verdict (PROF-02, standing gate)
         run: python3 scripts/bench/thread_scaling.py --current thread_scaling.json
+
+  report-sync:
+    name: benchmark report JSON sync gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Aligner/count_pass/render unit tests
+        run: python3 -m unittest scripts.bench.tests.test_multi_tool scripts.bench.tests.test_render_report_v19 scripts.bench.tests.test_p19_per_core_gate -v
+      - name: Render benchmark report and require zero diff
+        run: |
+          python3 scripts/bench/render_report.py
+          git diff --exit-code docs/benchmark-report.md

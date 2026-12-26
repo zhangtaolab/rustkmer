@@ -1,0 +1,9 @@
+{
+  "benchmark": "p19_per_core_throughput_baseline",
+  "frozen_tolerance": 0.05,
+  "metric": {
+    "per_core_throughput_m_windows_per_cpu_s": 6.213171,
+    "scope": "end_to_end_user_plus_sys_cpu_s_median_over_runs",
+    "n_runs": 6
+  }
+}

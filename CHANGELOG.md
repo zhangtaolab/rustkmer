@@ -14,6 +14,44 @@ All notable changes to `rustkmer` are documented in this file.
   version sources** (root Cargo / crates.io, PyO3 Cargo / `CARGO_PKG_VERSION`, PyPI via
   `dynamic = ["version"]`, Bioconda recipe, and git tag `v0.6.0`) to strict equality.
 
+## [Unreleased]
+
+### Phase 19 — Parallel pipeline, SIMD encoding, SoA table, and multi-tool benchmark gates
+
+- **Dense table layout (`k <= 32`)**: two-choice cuckoo 16-slot bucket SoA table with SWAR 4-bit tags
+  (`10.5 B/slot` exact, steady `alpha` in `[0.90, 0.93)`, average probe <= 4 and P99 <= 16, exact
+  `u64` overflow side table for counts `> 65534` verified at `count = 100,000`).
+- **SIMD k-mer encoding**: runtime-dispatched NEON / AVX2 / SSE2 2-bit mapping, N masking and reverse
+  complement encoding with exhaustive 256-byte scalar equivalence tests (`src/kmer/simd_encode.rs`).
+- **Parallel S1 / S2 pipeline**: record-aligned `pread` chunking for uncompressed files, pooled batch
+  `Vec` recycling, and an internal adaptive S1 (partition shuffle) vs S2 (local pre-aggregation)
+  selector by estimated local repeat factor — no new user-facing engine knob. Pre-registered spike
+  confirmed S1 on Benchmark B (`obs/distinct = 1.83`) and S2 on high-repeat panels (`obs/distinct >= 10`).
+- **Low-memory sorted v2 writer**: parallel per-table compaction, bounded-memory parallel sorting
+  and k-way merge with positional `pwrite` plus progressive Linux async writeback hints, atomic commit
+  and zero global `32 B` pair Vec on the default dense binary path. `.rkdb` bytes remain identical to
+  the P15 golden (`sha256` verified on every rep).
+- **Benchmark B (k=31 `-C`, t20, n=6 ABBA vs Jellyfish 2.3.1 fixed `-s` grid)**: all P19 hard gates PASS
+  (`spill_bytes == 0`, `count_pass == true`):
+  - End-to-end wall median `7.5841 s` vs JF best `9.3100 s` (**0.8146x** JF; `<=1.0x` gate PASS);
+  - Process max RSS median `3.0053 GiB` vs JF `3.1021 GiB` (**0.9688x** JF; both `<=1.05x` and `<=1.0x` stretch PASS);
+  - Count segment wall median `2.9512 s` vs JF `Counting` `5.9947 s` (**0.4923x** JF; `<=0.8x` gate PASS);
+  - Count CPU/wall `18.23` cores (`>=14` PASS); serial write tail fraction `~4%` (`<=25%` PASS).
+  - L2 micro gate `33.153 M windows/s/core` (`>=20` PASS); per-core end-to-end baseline `6.213171 M windows/CPU-s`
+    with a 5% regression guardrail (`scripts/bench/p19_per_core_gate.py`).
+- **Multi-tool fair benchmark framework (`scripts/bench/multi_tool/`)**: pinned Dockerfile (JF 2.3.1 from
+  verified source tarball; KMC `3.2.4`, meryl `1.4.2`, DSK `2.3.3`, FastK `1.2`, ntCard `1.2.2` from Bioconda
+  via pinned micromamba; explicit lockfile committed), parameter aligner, `count_pass` validator using
+  full-dump direct counts/sums (never JF `histo` sums) plus >=2,000 sampled keys, and deterministic
+  `scripts/bench/render_report.py` with a CI `git diff --exit-code docs/benchmark-report.md` sync gate.
+  On Benchmark A inside the pinned container, all arms (JF, KMC, meryl, rustkmer) pass `count_pass=True`.
+
+### Fixed
+
+- **Multi-member bzip2 input**: replaced single-member `BzDecoder` with `MultiBzDecoder` in the shared
+  compressed reader (`src/io/fastq.rs`) so concatenated multi-member `.bz2` files no longer silently stop
+  after the first member; regression tests now build true multi-member bz2 and multi-stream xz fixtures.
+
 ## [0.6.0] — 2026-12-26
 
 ### Highlights

@@ -32,6 +32,8 @@ anyhow = "1.0"
 
 # Memory management
 memmap2 = "0.9.11"
+# Pure Rust FFI declarations to OS libc (no C compiled; links="c" allowlisted in check_zero_c.py).
+libc = "0.2"
 
 # Serialization
 serde = { version = "1.0.228", features = ["derive"] }

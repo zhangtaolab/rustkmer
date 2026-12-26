@@ -11,6 +11,8 @@
 pub mod batch;
 pub mod engine;
 pub mod partition;
+pub(crate) mod pipeline;
+pub mod sorted_write;
 
 pub use batch::{CountBatch, WorkerStat};
 pub use engine::{

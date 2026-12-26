@@ -102,6 +102,22 @@ impl AtomicFileWriter {
         ))
     }
 
+    /// Flush buffered bytes and return a duplicated OS file handle for positional writes
+    /// (`pwrite` / `seek_write`) into the staging file. Caller must drop all returned handles
+    /// (and any clones of them) before calling [`Self::commit`] so Windows rename sees no open
+    /// handles to the staging file.
+    pub fn duplicate_file_handle(&mut self) -> Result<File, ProcessingError> {
+        match self.inner.as_mut() {
+            Some(buf) => {
+                buf.flush().map_err(Self::io_err)?;
+                buf.get_ref().try_clone().map_err(Self::io_err)
+            }
+            None => Err(ProcessingError::new(
+                "AtomicFileWriter staging file handle unavailable",
+            )),
+        }
+    }
+
     /// Flush, fsync, close, and atomically move the staging file to the destination.
     pub fn commit(mut self) -> Result<(), ProcessingError> {
         let mut writer = self

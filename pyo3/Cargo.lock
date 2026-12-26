@@ -988,6 +988,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "indicatif",
  "itertools",
+ "libc",
  "log",
  "lzma-rust2",
  "memmap2",

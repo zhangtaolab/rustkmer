@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "description": "Pinned multi-tool k-mer benchmark configuration (Phase 19 plan item 5). JF is built from official source release tarball; conda-forge python 'jellyfish' name collision is avoided by building JF from source and using explicit bioconda:: namespaces for KMC/meryl/DSK/FASTK/ntCard.",
+  "base_image": "debian:bookworm-slim",
+  "micromamba": {
+    "version": "2.10.0-1",
+    "urls": {
+      "amd64": "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-linux-64",
+      "arm64": "https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-linux-aarch64"
+    },
+    "sha256": {
+      "amd64": "73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d",
+      "arm64": "5f052d6b83c48b49cadd4a1819600835e8d9d33052879a9b68c9880de90e4b07"
+    }
+  },
+  "jellyfish_source": {
+    "version": "2.3.1",
+    "url": "https://github.com/gmarcais/Jellyfish/releases/download/v2.3.1/jellyfish-2.3.1.tar.gz",
+    "sha256": "ee032b57257948ca0f0610883099267572c91a635eecbd88ae5d8974c2430fcd",
+    "configure_flags": [
+      "--prefix=/usr/local",
+      "--disable-htslib"
+    ],
+    "compression_note": "Verified from JF 2.3.1 configure.ac and stream_manager.hpp: JF 2.3.1 opens positional files via plain std::ifstream and has no internal zlib/bz2/lzma reader; official compressed-input paths are external decompressor generators (-g command file) or gzip -dc | jellyfish ... /dev/stdin. Both are supported and timed with decompressor included."
+  },
+  "bioconda_packages": {
+    "channels": [
+      "conda-forge",
+      "bioconda"
+    ],
+    "channel_priority": "strict",
+    "specs": [
+      "bioconda::kmc=3.2.4",
+      "bioconda::meryl=1.4.2",
+      "bioconda::dsk=2.3.3",
+      "bioconda::fastk=1.2",
+      "bioconda::ntcard=1.2.2"
+    ],
+    "expected_versions": {
+      "kmc": "3.2.4",
+      "meryl": "1.4.2",
+      "dsk": "2.3.3",
+      "fastk": "1.2",
+      "ntcard": "1.2.2"
+    },
+    "forbid_conda_packages": [
+      "jellyfish"
+    ]
+  },
+  "alignment": {
+    "canonical_default": true,
+    "kmc_min_count_flag": "-ci1",
+    "kmc_max_count_cap": 1000000,
+    "kmc_max_count_cap_flag": "-cs1000000",
+    "kmc_noncanonical_flag": "-b",
+    "kmc_cs_min_required": 100000,
+    "jf_size_grid": [
+      "80M",
+      "160M",
+      "320M"
+    ],
+    "jf_dump_args": [
+      "dump",
+      "-c",
+      "-t",
+      "-L",
+      "1"
+    ],
+    "jf_decompressors": {
+      ".gz": "gzip -dc",
+      ".bz2": "bzip2 -dc",
+      ".xz": "xz -dc"
+    },
+    "meryl_canonical_command": "count",
+    "meryl_noncanonical_command": "count-forward",
+    "count_pass_sample_keys": 2000,
+    "count_pass_top_keys": 64,
+    "count_pass_absent_probes": 64,
+    "count_pass_seed": 20261226
+  }
+}
