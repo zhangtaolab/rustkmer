@@ -10,6 +10,7 @@
 
 pub mod batch;
 pub mod engine;
+pub mod external_memory;
 pub mod partition;
 pub(crate) mod pipeline;
 pub mod sorted_write;

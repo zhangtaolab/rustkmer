@@ -55,6 +55,8 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
             engine: _engine,
             strict_engine,
             format_version,
+            memory: _,
+            memory_report: _,
         } => {
             if format_version.unwrap_or(2) == 3 {
                 return Err(ProcessingError::usage(
