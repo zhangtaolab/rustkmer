@@ -303,6 +303,29 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                 }
             }
 
+            let v3_digest_handle: Option<
+                std::thread::JoinHandle<
+                    ProcessingResult<Vec<crate::database::format_v3::V3InputDigest>>,
+                >,
+            > = if format.as_str() == "binary"
+                && format_version.unwrap_or(2) == 3
+                && output.as_deref().is_some_and(|o| o != "-")
+            {
+                let hash_paths = files_to_process.clone();
+                Some(
+                    std::thread::Builder::new()
+                        .name("rk-v3-input-digest".to_string())
+                        .spawn(move || {
+                            crate::database::format_v3::sha256_and_size_of_files(&hash_paths)
+                        })
+                        .map_err(|e| {
+                            ProcessingError::with_context("Failed to spawn v3 digest worker", e)
+                        })?,
+                )
+            } else {
+                None
+            };
+
             let start_time = Instant::now();
             let timing_enabled = std::env::var_os("RUSTKMER_TIMING_JSON").is_some();
             let count_cpu_start = if timing_enabled {
@@ -401,8 +424,16 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                                 canonical: *canonical,
                                 min_count: *min_count,
                                 max_count: *max_count,
+                                threads: resolved_threads,
                             };
-                            output_v3_format(count_result, output_path, *quiet, &filter, &v3_opts)?;
+                            output_v3_format(
+                                count_result,
+                                output_path,
+                                *quiet,
+                                &filter,
+                                &v3_opts,
+                                v3_digest_handle,
+                            )?;
                         } else {
                             output_binary_format(
                                 count_result,
@@ -468,6 +499,7 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                     "serial_write_conservative_over_total_wall": serial_cons_frac,
                     "total_wall_s": total_wall,
                     "spill_bytes": 0,
+                    "estimated_peak_bytes": peak_rss_bytes_estimate(),
                     "total_kmers": total_kmers,
                     "unique_kmers": unique_kmers,
                     "threads": resolved_threads,
@@ -628,6 +660,32 @@ struct V3WriteOptions<'a> {
     canonical: bool,
     min_count: Option<u64>,
     max_count: Option<u64>,
+    threads: usize,
+}
+
+fn peak_rss_bytes_estimate() -> u64 {
+    #[cfg(unix)]
+    {
+        // SAFETY: `ru` is a valid stack-allocated rusage struct; `getrusage` writes into it and
+        // does not retain the pointer. Return value is checked for zero.
+        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+        if rc != 0 || ru.ru_maxrss < 0 {
+            return 0;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            ru.ru_maxrss as u64
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            (ru.ru_maxrss as u64).saturating_mul(1024)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
 }
 
 /// Write Phase 20a canonical RKDB v3 output (lexicographically sorted, exact u64 counts,
@@ -638,12 +696,66 @@ fn output_v3_format(
     quiet: bool,
     filter: &Option<CountFilter>,
     opts: &V3WriteOptions<'_>,
+    digest_handle: Option<
+        std::thread::JoinHandle<ProcessingResult<Vec<crate::database::format_v3::V3InputDigest>>>,
+    >,
 ) -> ProcessingResult<()> {
     use std::io::Write as _;
 
     if !quiet {
         eprintln!("Writing results in canonical RKDB v3 format...");
     }
+
+    let th0 = Instant::now();
+    let precomputed_digests =
+        match digest_handle {
+            Some(h) => Some(h.join().map_err(|_| {
+                ProcessingError::new("v3 input digest background worker panicked")
+            })??),
+            None => None,
+        };
+    crate::count::sorted_write::record_meta_hash_s(th0.elapsed().as_secs_f64());
+
+    let count_result = if output_path.as_os_str() != "-" && opts.kmer_size <= 32 {
+        match count_result.into_dense_tables() {
+            Ok((tables, k_dense, canonical_dense)) => {
+                let mut writer = crate::io::atomic::AtomicFileWriter::with_capacity(
+                    output_path,
+                    crate::io::atomic::OverwritePolicy::AllowOverwrite,
+                    crate::io::atomic::LARGE_BUFFER_CAPACITY,
+                )?;
+                let mut meta =
+                    crate::database::format_v3::V3Metadata::new(k_dense as u16, canonical_dense)?;
+                meta.min_count = opts.min_count;
+                meta.max_count = opts.max_count;
+                meta.input_digests = match &precomputed_digests {
+                    Some(d) => d.clone(),
+                    None => crate::database::format_v3::sha256_and_size_of_files(opts.input_paths)?,
+                };
+                {
+                    let file = writer.duplicate_file_handle()?;
+                    crate::count::sorted_write::write_sorted_dense_v3(
+                        &file,
+                        tables,
+                        filter,
+                        opts.threads.max(1),
+                        meta,
+                    )?;
+                }
+                let tc = Instant::now();
+                writer.commit()?;
+                COMMIT_TIME_S.with(|c| c.set(tc.elapsed().as_secs_f64()));
+                if !quiet {
+                    eprintln!("Completed writing RKDB v3 database");
+                }
+                return Ok(());
+            }
+            Err(original) => original,
+        }
+    } else {
+        count_result
+    };
+
     let pairs_u32 = count_result.into_filtered_pairs(filter);
     let mut pairs: Vec<(u128, u64)> = Vec::with_capacity(pairs_u32.len());
     for (k, c) in pairs_u32 {
@@ -656,7 +768,10 @@ fn output_v3_format(
     let mut meta = crate::database::format_v3::V3Metadata::new(opts.kmer_size, opts.canonical)?;
     meta.min_count = opts.min_count;
     meta.max_count = opts.max_count;
-    meta.input_digests = crate::database::format_v3::sha256_and_size_of_files(opts.input_paths)?;
+    meta.input_digests = match &precomputed_digests {
+        Some(d) => d.clone(),
+        None => crate::database::format_v3::sha256_and_size_of_files(opts.input_paths)?,
+    };
 
     if output_path.as_os_str() == "-" {
         let bytes = crate::database::format_v3::v3_bytes_from_sorted_pairs(

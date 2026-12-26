@@ -289,8 +289,16 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
   with `p = prefix_bits_for_k(kmer_size) = min(14, 2*kmer_size)` (`B_init = 1 << p` intervals; `p=14`
   for all `k >= 7`). Spill runs are written to `G` contiguous-range group files with an exact in-memory
   manifest `(group, byte_offset, byte_len, record_count)` per interval (no hash-temp-bucket reshuffle).
-- Pass 1 per-bucket accumulators merge spilled runs and any remaining in-RAM tables into sorted
-  pre-aggregated `(key, u64 count)` runs using exact `u64` `checked_add` sums.
+- Pass 1 in-RAM representation uses **contiguous per-coarse-group `Vec<K>` key append buffers**
+  (`G_coarse <= 256` groups of consecutive `bid` ranges, processed across bounded parallel parsing
+  rounds) rather than `B_init` separate hash maps (avoids L2/TLB thrashing across 16,384 hash tables).
+  On budget-triggered spill, groups are drained in bounded waves (8 coarse groups per wave): each group
+  `Vec` is sorted in place, deduplicated with exact counts, encoded as fixed-width `(key, u64 count)`
+  runs appended to its coarse-group spill file, and sliced into contiguous per-`bid` `ManifestRun`
+  byte ranges. Unspilled residual buffers at Pass-1 end are converted to in-memory sorted unique runs
+  (no disk write and no `spill_bytes` increment). Pass-2 per-`bid` merging combines all spilled run
+  slices and in-memory runs with exact `u64` `checked_add` sums — identical final `(key, u64 count)`
+  multiset per `bid` independent of spill timing.
 - Leaf splitting inside each initial interval `[interval_lo, interval_hi]`:
   - Extract sorted unique keys `ukeys` of the interval (`n = ukeys.len()`).
   - If `n <= S_max` (`S_max = 32,768` fixed format constant, not a CLI knob), the interval itself is one
@@ -317,9 +325,14 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
   post-filter sums written to the output database; `total_distinct` matches `V3Header.total_distinct`
   when no filter is set.
 - `.rkdb` v3 output is written via the same `V3Metadata` builder (`min_count`, `max_count`,
-  SHA-256 `input_digests` sorted by `(sha256, size)`) and `V3Writer` as the in-memory `countengine` v3
-  path, with identical `(key, count)` stream -> byte-identical files (and identical `split_tree_hash`
-  and `bucket_skew_max_mean` in Meta TLV) across `countengine` vs `--engine bucket`, budgets
+  SHA-256 `input_digests` sorted by `(sha256, size)`) and the exact `V3Writer` block/directory
+  serializer (external paths with `k <= 32` assemble contiguous `bid`-ordered staging ranges in
+  parallel waves via `write_v3_parallel_from_sorted_ranges` + positional `write_all_at`, rebasing
+  per-bucket `data_offset` and `block_rel_offsets`; `countengine` `k <= 32` dense tables use
+  `write_sorted_dense_v3` with parallel range merge into `V3Writer` blocks + global index `pwrite`,
+  both proven byte-identical to sequential `V3Writer`), with identical `(key, count)` stream ->
+  byte-identical files (and identical `split_tree_hash` and `bucket_skew_max_mean` in Meta TLV)
+  across `countengine` vs `--engine bucket`, budgets
   (`--memory 64MiB` spilled vs `16GiB` unspilled), `--threads`, and input file permutations.
   For `format_version = 2` with `--memory`/`bucket`, output uses the same 42B header and 20B LE records
   as sorted v2 (counts `> u32::MAX` fail with overflow `rc = 5`).
@@ -333,19 +346,18 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
     sampler running from before Pass-1 through final output writing is also consulted so transient
     peaks between check points are captured, and is joined via RAII before reporting)
     and `heap_model_sum + base_rss`
-    on non-Linux, where
-    `heap_model_sum` sums exact `hashbrown`
-    allocation layout bytes `buckets*size + buckets + 16` per live non-empty map plus manifest
-    capacity and group write buffers. `estimated_peak_bytes` is therefore the true measured peak
+    on non-Linux, where the model fallback sums live `Vec` capacity bytes plus base RSS.
+    `estimated_peak_bytes` is therefore the true measured peak
     `RssAnon` within check-stride granularity on Linux (0% self-estimate bias).
   - `spill_bytes`: total actual bytes written to temporary Pass-1 counting-table overflow spill files
     (`group_*.bin`) on disk (`0` iff Pass-1 counting tables were never spilled). Pass-2 leaf output
     segments are temporary final-order staging consumed immediately into the atomic output and
     are not counting-table overflow spill (default in-memory `countengine` never enters this engine).
   - Spill trigger (before first spill, requiring live non-empty tables) is `cand > 0.8 * budget_bytes`.
-    After the first spill, subsequent spills trigger when live tables are non-empty and `cand` exceeds
-    `max(0.6 * budget_bytes, rss_floor_after_last_spill + budget_bytes / 8)` (adaptive hysteresis band
-    above the post-spill RSS floor measured after `malloc_trim(0)` on Linux glibc). This bounds spill
+    After the first spill, subsequent spills trigger when live buffers are non-empty and `cand` exceeds
+    `0.65 * budget_bytes` (fixed sawtooth hysteresis band that keeps peak `anon` safely below `budget`
+    instead of hugging the cgroup ceiling, with `malloc_trim(0)` after each spill wave on Linux glibc).
+    This bounds spill
     batch sizes and avoids micro-spill loops on budgets where process baseline RSS exceeds a fraction
     of budget while preserving the exact equivalence above.
     Consequently the invariant `spill_bytes > 0 iff estimated_peak_bytes > 0.8 * budget` holds
@@ -446,3 +458,44 @@ and computes identity as follows:
 - `tests/rkdb_v3_golden_tests.rs` asserts that the committed binary, hex dump, and SHA-256 all equal the
   freshly encoded bytes, and that all 600 keys/counts probe back exactly. Any encoder change that alters
   these bytes fails unless accompanied by a `format_version` bump and explicit golden regeneration.
+
+## 12. In-memory v3 streaming writer and large compressed-input parallel parser (Phase 20 exit hard-gate hardening)
+
+1. **In-memory `countengine` v3 writer (`k <= 32` dense tables)**: `output_v3_format` consumes
+   `CountResult::into_dense_tables` directly into `write_sorted_dense_v3` (compact `(u64 keys, u16 counts)`
+   runs, bounded-temp parallel sort, bucket-boundary-aligned parallel ranges encoded via the unchanged
+   `V3Writer` block serializer and `pwrite`d into the atomic staging file), eliminating global
+   `Vec<(u128, ...)>` materialization. Input SHA-256 digests (`input_digests`) are hashed on an overlapped
+   background worker thread during the count phase for binary v3 file outputs (identical SHA-256 values
+   and `V3Metadata` as before, so byte identity across engines and budgets is preserved). The
+   `RUSTKMER_TIMING_JSON` payload for in-memory counting also reports `estimated_peak_bytes` (process
+   peak RSS via `getrusage`).
+2. **Large compressed / non-chunkable `CountEngine` inputs**: uncompressed plain FASTQ/FASTA above
+   `MIN_PARALLEL_FILE_BYTES` continues to use the existing parallel `pread` chunk pipeline unchanged.
+   Inputs falling back to `SequenceStream` (`gzip`/`bz2`/`xz`, multiline FASTQ) on `EngineMode::Parallel`
+   with estimated uncompressed size `>= 16 MiB` (gzip single-member size estimated from trailer `ISIZE`
+   only when `file_size <= ISIZE <= 64 * file_size` — trailing garbage after the last gzip member cannot
+   place arbitrary bytes into a bogus multi-GiB ISIZE — else `4 * file_size`; per-partition pre-size
+   capped at `64M` keys) now:
+   - Pre-size worker partition tables via `CountBatch::Reserve` (same `PRE_SIZE_KEYS_PER_BYTE` heuristic
+     as plain parallel chunks) to avoid repeated mid-stream hash-table resize storms.
+   - Frame records on the main thread using the **unchanged `SequenceStream::next_into`** (identical
+     multiline FASTQ/FASTA, CRLF, header validation, `N` handling and multi-member gzip semantics) into
+     batches of `<= 2048` complete records (`(bytes, spans)` span-indexed batches) sent over a bounded
+     `sync_channel` of depth `queue_cap = 2 * num_parse_threads` (`num_parse_threads = threads.clamp(2, 16)`).
+   - Extract k-mers on `num_parse_threads` scoped parser threads running `for_each_window` per record
+     with thread-local per-partition routing buffers flushed via `send_tracked` (same `InFlightLimiter`
+     backpressure and worker `increment_dense_batch` / `LocalKmerCounts` overflow checks). Recycled batch
+     buffers return over a bounded channel using **non-blocking `try_send`** only (drops buffers when full
+     so dependency graph is acyclic and deadlock-free even when producer stops draining at EOF).
+   - Error propagation closes `tx` (the producer `Sender`) **before** joining parser threads, ensuring
+     parser threads blocked in `rx.recv()` observe channel disconnect on read errors (e.g. trailing
+     garbage after a gzip member) rather than deadlocking. Verified by `tests/gz_parallel_parser_tests.rs`
+     under both large uncompressed (>16 MiB) and small trailing-garbage fixtures.
+   - Small inputs (`< 16 MiB` estimated uncompressed) retain the exact original sequential loop unchanged.
+3. **Format-overhead boundary at tiny k**: with frozen `prefix_bits = min(14, 2*k)` (`14` for `k=8`) and
+   48-byte bucket directory entries, `k = 8` (32,896 possible canonical 8-mers spread across nearly all
+   16,384 `bid` buckets, ~2 keys per bucket) incurs ~24 B/key of directory entries alone (~30 B/key file
+   total), whereas JF's flat hash dump format has no per-bucket directory (~6 B/key at its minimal `-s`
+   size). Other tested k values on Benchmark B (`k in {16, 21, 31, 51, 64}`) all achieve v3 `B/key` well
+   below JF's minimum `count_pass=True` `B/key`.

@@ -243,19 +243,20 @@ fn cross_memory_engine_threads_and_input_order_byte_identity_v3() {
             extra: vec!["--memory", "4GiB"],
             permute: false,
         },
+        // 40 MiB tiers force spill for this dataset's compact Vec-key buffer footprint.
         Case {
-            name: "mem_64mib_t1",
-            extra: vec!["--memory", "64MiB"],
+            name: "mem_40mib_t1",
+            extra: vec!["--memory", "40MiB"],
             permute: false,
         },
         Case {
-            name: "mem_64mib_t7",
-            extra: vec!["--memory", "64MiB", "-t", "7"],
+            name: "mem_40mib_t7",
+            extra: vec!["--memory", "40MiB", "-t", "7"],
             permute: false,
         },
         Case {
-            name: "mem_96mib_t3_perm",
-            extra: vec!["--memory", "96MiB", "-t", "3"],
+            name: "mem_40mib_t3_perm",
+            extra: vec!["--memory", "40MiB", "-t", "3"],
             permute: true,
         },
         Case {
@@ -366,11 +367,15 @@ fn cross_memory_engine_threads_and_input_order_byte_identity_v3() {
                 assert_eq!(spill, 0, "{} should not spill with ample budget", c.name);
             }
             if c.name.contains("32MiB")
-                || c.name == "mem_64mib_t1"
-                || c.name == "mem_64mib_t7"
-                || c.name == "mem_96mib_t3_perm"
+                || c.name == "mem_40mib_t1"
+                || c.name == "mem_40mib_t7"
+                || c.name == "mem_40mib_t3_perm"
             {
-                assert!(spill > 0, "{} must force spill", c.name);
+                assert!(
+                    spill > 0,
+                    "{} must force spill (spill={spill}, est={est}, budget={budget})",
+                    c.name
+                );
             }
         }
 
@@ -744,7 +749,7 @@ fn cgroup_v2_memory_max_strict_budget_real_test() {
         assert_eq!(oracle.get(&k), Some(&c));
     }
 
-    for (budget_mib, label) in [(192u64, "g192"), (128u64, "g128")] {
+    for (budget_mib, label) in [(72u64, "g72"), (64u64, "g64")] {
         let budget = budget_mib * 1024 * 1024;
         let cg_path = parent.join(format!("rustkmer-p20c-{label}-{}", std::process::id()));
         if cg_path.exists() {

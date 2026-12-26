@@ -1918,6 +1918,7 @@ pub struct V3Writer<W: Write + Seek> {
     last_key: Option<u128>,
     total_distinct: u64,
     total_observations: u64,
+    block_scratch: Vec<u8>,
 }
 
 impl<W: Write + Seek> V3Writer<W> {
@@ -1969,6 +1970,7 @@ impl<W: Write + Seek> V3Writer<W> {
             last_key: None,
             total_distinct: 0,
             total_observations: 0,
+            block_scratch: Vec::with_capacity(8 * 1024),
         })
     }
 
@@ -2003,7 +2005,9 @@ impl<W: Write + Seek> V3Writer<W> {
         let block_bytes_u32 =
             u32::try_from(block_bytes).map_err(|_| invalid("block_bytes exceeds u32"))?;
 
-        let mut buf = Vec::with_capacity(block_bytes);
+        let mut buf = std::mem::take(&mut self.block_scratch);
+        buf.clear();
+        buf.reserve(block_bytes);
         buf.push(cw);
         buf.push(0);
         let rec_n_u16 = u16::try_from(rec_n).map_err(|_| invalid("block record count > u16"))?;
@@ -2046,6 +2050,7 @@ impl<W: Write + Seek> V3Writer<W> {
             .ok_or_else(|| invalid("bucket record_count overflow"))?;
 
         self.write_data_bytes(&buf)?;
+        self.block_scratch = buf;
         self.block_keys.clear();
         self.block_counts.clear();
         Ok(())
@@ -2176,28 +2181,9 @@ impl<W: Write + Seek> V3Writer<W> {
         }
         self.write_data_bytes(&rel_buf)?;
 
-        // Deterministic FNV-1a 64-bit split-tree / bucket-layout hash.
-        let mut hash = FNV_OFFSET_BASIS;
-        let mut max_rc: u64 = 0;
-        for e in &self.entries {
-            let mut tuple = [0u8; 32];
-            put_u32(&mut tuple, 0, e.bucket_id);
-            put_u128(&mut tuple, 4, e.first_key);
-            put_u64(&mut tuple, 20, e.record_count);
-            put_u32(&mut tuple, 28, e.block_count);
-            for &byte in &tuple {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(FNV_PRIME);
-            }
-            if e.record_count > max_rc {
-                max_rc = e.record_count;
-            }
-        }
-        let skew = if self.entries.is_empty() || self.total_distinct == 0 {
-            0.0
-        } else {
-            max_rc as f64 / (self.total_distinct as f64 / self.entries.len() as f64)
-        };
+        let (hash, skew) = compute_layout_hash_and_skew(&self.entries, self.total_distinct);
+        let bucket_count_u32 =
+            u32::try_from(self.entries.len()).map_err(|_| invalid("bucket count exceeds u32"))?;
 
         self.meta.bucket_count = bucket_count_u32;
         self.meta.split_tree_hash = hash;
@@ -2231,6 +2217,568 @@ impl<W: Write + Seek> V3Writer<W> {
 
         Ok((self.w, self.header, self.meta))
     }
+}
+
+/// Shared deterministic layout hash and skew ratio (`V3Writer` and parallel range writer).
+fn compute_layout_hash_and_skew(entries: &[V3BucketEntry], total_distinct: u64) -> (u64, f64) {
+    let mut hash = FNV_OFFSET_BASIS;
+    let mut max_rc: u64 = 0;
+    for e in entries {
+        let mut tuple = [0u8; 32];
+        put_u32(&mut tuple, 0, e.bucket_id);
+        put_u128(&mut tuple, 4, e.first_key);
+        put_u64(&mut tuple, 20, e.record_count);
+        put_u32(&mut tuple, 28, e.block_count);
+        for &byte in &tuple {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        if e.record_count > max_rc {
+            max_rc = e.record_count;
+        }
+    }
+    let skew = if entries.is_empty() || total_distinct == 0 {
+        0.0
+    } else {
+        max_rc as f64 / (total_distinct as f64 / entries.len() as f64)
+    };
+    (hash, skew)
+}
+
+fn pos_write_all(file: &File, data: &[u8], offset: u64) -> ProcessingResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(data, offset)
+            .map_err(|e| ProcessingError::with_context("v3 positional write failed", e))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut written = 0usize;
+        while written < data.len() {
+            let n = file
+                .seek_write(&data[written..], offset + written as u64)
+                .map_err(|e| ProcessingError::with_context("v3 positional write failed", e))?;
+            if n == 0 {
+                return Err(invalid("v3 positional write returned 0 bytes"));
+            }
+            written += n;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, data, offset);
+        Err(invalid(
+            "v3 positional parallel write unsupported on this target",
+        ))
+    }
+}
+
+fn normalize_meta_for_write(
+    kmer_size: u16,
+    canonical: bool,
+    mut meta: V3Metadata,
+) -> ProcessingResult<(V3Metadata, usize, u64, Vec<u8>)> {
+    meta.kmer_size = kmer_size;
+    meta.canonical = canonical;
+    meta.input_digests
+        .sort_by(|a, b| a.sha256.cmp(&b.sha256).then(a.size.cmp(&b.size)));
+    if meta.strand.is_empty() {
+        meta.strand = if canonical { "both" } else { "forward" }.to_string();
+    }
+    meta.bucket_count = 0;
+    meta.split_tree_hash = 0;
+    meta.bucket_skew_max_mean = 0.0;
+    meta.empty_bucket_count = 0;
+    meta.archive_uncompressed_size = None;
+    meta.archive_uncompressed_sha256 = None;
+    let meta_bytes = meta.encode_data_tlv()?;
+    let meta_len = meta_bytes.len();
+    let header = V3Header::new(kmer_size, canonical)?;
+    let mut prefix = Vec::with_capacity(FIXED_HEADER_SIZE + meta_len + 8);
+    prefix.extend_from_slice(&header.encode_fixed());
+    prefix.extend_from_slice(&meta_bytes);
+    let data_offset = align8((FIXED_HEADER_SIZE + meta_len) as u64);
+    let pad_len = to_usize(data_offset - (FIXED_HEADER_SIZE + meta_len) as u64)?;
+    prefix.resize(FIXED_HEADER_SIZE + meta_len + pad_len, 0);
+    Ok((meta, meta_len, data_offset, prefix))
+}
+
+impl V3Writer<std::io::Cursor<Vec<u8>>> {
+    #[allow(clippy::type_complexity)]
+    fn finish_range_data_parts(
+        mut self,
+    ) -> ProcessingResult<(Vec<u8>, Vec<V3BucketEntry>, Vec<u32>, u64, u64, u64)> {
+        self.flush_block()?;
+        self.close_bucket()?;
+        Ok((
+            self.w.into_inner(),
+            self.entries,
+            self.block_rel_offsets,
+            self.data_offset,
+            self.total_distinct,
+            self.total_observations,
+        ))
+    }
+}
+
+pub trait V3CountVal: Copy + Send + Sync {
+    fn to_count_u64(self) -> u64;
+}
+impl V3CountVal for u16 {
+    #[inline]
+    fn to_count_u64(self) -> u64 {
+        u64::from(self)
+    }
+}
+impl V3CountVal for u32 {
+    #[inline]
+    fn to_count_u64(self) -> u64 {
+        u64::from(self)
+    }
+}
+impl V3CountVal for u64 {
+    #[inline]
+    fn to_count_u64(self) -> u64 {
+        self
+    }
+}
+
+/// Write globally sorted unique `k <= 32` `(u64 key, count)` runs (each run already sorted
+/// ascending) as canonical RKDB v3 to `file` using bucket-aligned parallel range encoding and
+/// positional writes. Output bytes are identical to sequential [`V3Writer`].
+pub fn write_sorted_u64_runs_v3_to_file<V: V3CountVal>(
+    file: &File,
+    kmer_size: u16,
+    canonical: bool,
+    meta: V3Metadata,
+    runs: &[(Vec<u64>, Vec<V>)],
+    threads: usize,
+) -> ProcessingResult<V3Header> {
+    use rayon::prelude::*;
+    let total_keys: u64 = runs.iter().map(|r| r.0.len() as u64).sum();
+
+    if total_keys == 0 {
+        let vw = V3Writer::new(std::io::Cursor::new(Vec::new()), kmer_size, canonical, meta)?;
+        let (cur, hdr, _) = vw.finish()?;
+        pos_write_all(file, cur.get_ref(), 0)?;
+        file.sync_data()
+            .map_err(|e| ProcessingError::with_context("v3 sync_data failed", e))?;
+        return Ok(hdr);
+    }
+
+    let (base_meta, _, local_data_offset, prefix_bytes) =
+        normalize_meta_for_write(kmer_size, canonical, meta)?;
+    pos_write_all(file, &prefix_bytes, 0)?;
+
+    let p = prefix_bits_for_k(kmer_size)?;
+    let shift = (2u32 * u32::from(kmer_size)) - u32::from(p);
+    let num_buckets = 1u64 << u32::from(p);
+    let bucket_unit = 1u64 << shift;
+
+    let target_ranges = (threads.clamp(1, 64) * 8)
+        .clamp(1, 256)
+        .min(num_buckets as usize);
+    let mut cand = Vec::new();
+    for (keys, _) in runs {
+        if keys.is_empty() {
+            continue;
+        }
+        for q in 1..target_ranges {
+            let idx = (q * (keys.len() - 1)) / target_ranges;
+            cand.push(keys[idx] / bucket_unit * bucket_unit);
+        }
+    }
+    cand.sort_unstable();
+    cand.dedup();
+    let mut splits: Vec<u64> = Vec::with_capacity(target_ranges.saturating_sub(1));
+    if !cand.is_empty() {
+        for r in 1..target_ranges {
+            let s = cand[(r * (cand.len() - 1)) / target_ranges];
+            if splits.last().is_none_or(|&prev| s > prev) {
+                splits.push(s);
+            }
+        }
+    }
+
+    let mut bounds: Vec<(u64, Option<u64>)> = Vec::with_capacity(splits.len() + 1);
+    for r in 0..=splits.len() {
+        let lo = if r == 0 { 0 } else { splits[r - 1] };
+        bounds.push((lo, splits.get(r).copied()));
+    }
+
+    struct RangeOut {
+        all_bytes: Vec<u8>,
+        slice_start: usize,
+        entries: Vec<V3BucketEntry>,
+        rel_offsets: Vec<u32>,
+        distinct: u64,
+        obs: u64,
+        byte_offset: u64,
+    }
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .map_err(|e| ProcessingError::with_context("Failed to build v3 merge pool", e))?;
+
+    let mut all_entries: Vec<V3BucketEntry> = Vec::new();
+    let mut all_rel_offsets: Vec<u32> = Vec::new();
+    let mut data_offset_cursor = local_data_offset;
+    let mut total_distinct = 0u64;
+    let mut total_observations = 0u64;
+    let wave_size = threads.clamp(1, 64).max(1);
+
+    for wave in bounds.chunks(wave_size) {
+        let raw_outs: Vec<ProcessingResult<RangeOut>> = pool.install(|| {
+            wave.par_iter()
+                .map(|&(lo, hi)| -> ProcessingResult<RangeOut> {
+                    let mut slices: Vec<(&[u64], &[V], usize)> = Vec::with_capacity(runs.len());
+                    for (keys, vals) in runs {
+                        let a = keys.partition_point(|&k| k < lo);
+                        let b = match hi {
+                            Some(hv) => keys.partition_point(|&k| k < hv),
+                            None => keys.len(),
+                        };
+                        if a < b {
+                            slices.push((&keys[a..b], &vals[a..b], 0));
+                        }
+                    }
+                    let cursor = std::io::Cursor::new(Vec::new());
+                    let mut vw = V3Writer::new(
+                        cursor,
+                        kmer_size,
+                        canonical,
+                        V3Metadata::new(kmer_size, canonical)?,
+                    )?;
+                    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize)>> =
+                        std::collections::BinaryHeap::with_capacity(slices.len());
+                    for (i, (k, _, _)) in slices.iter().enumerate() {
+                        if let Some(&kv) = k.first() {
+                            heap.push(std::cmp::Reverse((kv, i)));
+                        }
+                    }
+                    while let Some(std::cmp::Reverse((key, i))) = heap.pop() {
+                        let mut cnt = slices[i].1[slices[i].2].to_count_u64();
+                        slices[i].2 += 1;
+                        if let Some(&nk) = slices[i].0.get(slices[i].2) {
+                            heap.push(std::cmp::Reverse((nk, i)));
+                        }
+                        while heap.peek().is_some_and(|h| h.0 .0 == key) {
+                            if let Some(std::cmp::Reverse((_, j))) = heap.pop() {
+                                cnt = cnt
+                                    .checked_add(slices[j].1[slices[j].2].to_count_u64())
+                                    .ok_or_else(|| {
+                                        ProcessingError::overflow("v3 merge count overflow")
+                                    })?;
+                                slices[j].2 += 1;
+                                if let Some(&nk) = slices[j].0.get(slices[j].2) {
+                                    heap.push(std::cmp::Reverse((nk, j)));
+                                }
+                            }
+                        }
+                        vw.push(u128::from(key), cnt)?;
+                    }
+                    let (all_bytes, mut entries, rel_offsets, l_off, local_distinct, local_obs) =
+                        vw.finish_range_data_parts()?;
+                    for e in &mut entries {
+                        e.data_offset -= l_off;
+                    }
+                    Ok(RangeOut {
+                        all_bytes,
+                        slice_start: l_off as usize,
+                        entries,
+                        rel_offsets,
+                        distinct: local_distinct,
+                        obs: local_obs,
+                        byte_offset: 0,
+                    })
+                })
+                .collect()
+        });
+        let mut outs = raw_outs.into_iter().collect::<ProcessingResult<Vec<_>>>()?;
+        for out in &mut outs {
+            out.byte_offset = data_offset_cursor;
+            data_offset_cursor += out.all_bytes.len().saturating_sub(out.slice_start) as u64;
+            total_distinct += out.distinct;
+            total_observations += out.obs;
+        }
+        pool.install(|| {
+            outs.par_iter()
+                .try_for_each(|o| pos_write_all(file, &o.all_bytes[o.slice_start..], o.byte_offset))
+        })?;
+        for out in outs {
+            for mut e in out.entries {
+                e.data_offset += out.byte_offset;
+                all_entries.push(e);
+            }
+            all_rel_offsets.extend(out.rel_offsets);
+        }
+    }
+
+    let bucket_count_u32 =
+        u32::try_from(all_entries.len()).map_err(|_| invalid("bucket count exceeds u32"))?;
+    let total_blocks = all_rel_offsets.len() as u64;
+    let expected_blocks: u64 = all_entries.iter().map(|e| u64::from(e.block_count)).sum();
+    if total_blocks != expected_blocks {
+        return Err(invalid("parallel v3 block offset count mismatch"));
+    }
+    let index_offset = data_offset_cursor;
+    let index_total_u64 = (V3_DIR_HEADER_SIZE as u64)
+        .checked_add(u64::from(bucket_count_u32) * (V3_DIR_ENTRY_SIZE as u64))
+        .and_then(|v| v.checked_add(total_blocks * 4))
+        .ok_or_else(|| invalid("index total byte size overflow"))?;
+    let index_total_u32 = u32::try_from(index_total_u64)
+        .map_err(|_| ProcessingError::overflow("v3 index > 4 GiB"))?;
+
+    let mut index_bytes = Vec::with_capacity(index_total_u64 as usize);
+    let mut dir_hdr = [0u8; V3_DIR_HEADER_SIZE];
+    dir_hdr[0..4].copy_from_slice(b"RKIX");
+    put_u16(&mut dir_hdr, 4, DIR_VERSION);
+    put_u16(&mut dir_hdr, 6, V3_DIR_ENTRY_SIZE as u16);
+    put_u32(&mut dir_hdr, 8, bucket_count_u32);
+    put_u32(&mut dir_hdr, 12, index_total_u32);
+    index_bytes.extend_from_slice(&dir_hdr);
+    for e in &all_entries {
+        index_bytes.extend_from_slice(&e.to_bytes());
+    }
+    for &r in &all_rel_offsets {
+        index_bytes.extend_from_slice(&r.to_le_bytes());
+    }
+    pos_write_all(file, &index_bytes, index_offset)?;
+
+    let (hash, skew) = compute_layout_hash_and_skew(&all_entries, total_distinct);
+    let mut meta_final = base_meta;
+    meta_final.bucket_count = bucket_count_u32;
+    meta_final.split_tree_hash = hash;
+    meta_final.bucket_skew_max_mean = skew;
+    meta_final.empty_bucket_count =
+        (1u64 << u32::from(p)).saturating_sub(u64::from(bucket_count_u32));
+    let final_meta = meta_final.encode_data_tlv()?;
+
+    let mut header = V3Header::new(kmer_size, canonical)?;
+    header.data_offset = local_data_offset;
+    header.index_offset = index_offset;
+    header.file_size = index_offset + index_total_u64;
+    header.total_distinct = total_distinct;
+    header.total_observations = total_observations;
+    header.bucket_count = bucket_count_u32;
+    header.split_tree_hash = hash;
+    header.bucket_skew_max_mean = skew;
+
+    pos_write_all(file, &header.encode_fixed(), 0)?;
+    pos_write_all(file, &final_meta, FIXED_HEADER_SIZE as u64)?;
+    file.sync_data()
+        .map_err(|e| ProcessingError::with_context("v3 sync_data failed", e))?;
+    Ok(header)
+}
+
+/// Assemble canonical v3 from `num_ranges` contiguous ascending global ranges of `(u64, u64)` pairs,
+/// where `range_pairs(r)` returns the sorted unique pairs for range `r` (disjoint and in order
+/// across `r = 0..num_ranges`). Range boundaries must fall on `bucket_id` boundaries or on 512-key
+/// block boundaries relative to the enclosing bucket's start so blocks match sequential `V3Writer`.
+/// Adjacent partial bucket entries are merged with exact relative-offset rebasing.
+pub fn write_v3_parallel_from_sorted_ranges<F>(
+    file: &File,
+    kmer_size: u16,
+    canonical: bool,
+    meta: V3Metadata,
+    num_ranges: usize,
+    range_pairs: F,
+    threads: usize,
+) -> ProcessingResult<V3Header>
+where
+    F: Fn(usize) -> ProcessingResult<Vec<(u64, u64)>> + Sync,
+{
+    use rayon::prelude::*;
+    if num_ranges == 0 {
+        let vw = V3Writer::new(std::io::Cursor::new(Vec::new()), kmer_size, canonical, meta)?;
+        let (cur, hdr, _) = vw.finish()?;
+        pos_write_all(file, cur.get_ref(), 0)?;
+        file.sync_data()
+            .map_err(|e| ProcessingError::with_context("v3 sync_data failed", e))?;
+        return Ok(hdr);
+    }
+
+    let p = prefix_bits_for_k(kmer_size)?;
+    let (base_meta, _, local_data_offset, prefix_bytes) =
+        normalize_meta_for_write(kmer_size, canonical, meta)?;
+    pos_write_all(file, &prefix_bytes, 0)?;
+
+    struct RangeOut {
+        all_bytes: Vec<u8>,
+        slice_start: usize,
+        entries: Vec<V3BucketEntry>,
+        rel_offsets: Vec<u32>,
+        distinct: u64,
+        obs: u64,
+        byte_offset: u64,
+    }
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .map_err(|e| ProcessingError::with_context("Failed to build v3 range pool", e))?;
+
+    let mut all_entries: Vec<V3BucketEntry> = Vec::new();
+    let mut all_rel_offsets: Vec<u32> = Vec::new();
+    let mut data_offset_cursor = local_data_offset;
+    let mut total_distinct = 0u64;
+    let mut total_observations = 0u64;
+    let wave_size = threads.clamp(1, 8);
+    let indices: Vec<usize> = (0..num_ranges).collect();
+
+    for wave in indices.chunks(wave_size) {
+        let raw_outs: Vec<ProcessingResult<RangeOut>> = pool.install(|| {
+            wave.par_iter()
+                .map(|&ri| -> ProcessingResult<RangeOut> {
+                    let pairs = range_pairs(ri)?;
+                    let cursor = std::io::Cursor::new(Vec::new());
+                    let mut vw = V3Writer::new(
+                        cursor,
+                        kmer_size,
+                        canonical,
+                        V3Metadata::new(kmer_size, canonical)?,
+                    )?;
+                    for (k, c) in pairs {
+                        vw.push(u128::from(k), c)?;
+                    }
+                    let (all_bytes, mut entries, rel_offsets, l_off, local_distinct, local_obs) =
+                        vw.finish_range_data_parts()?;
+                    for e in &mut entries {
+                        e.data_offset -= l_off;
+                    }
+                    Ok(RangeOut {
+                        all_bytes,
+                        slice_start: l_off as usize,
+                        entries,
+                        rel_offsets,
+                        distinct: local_distinct,
+                        obs: local_obs,
+                        byte_offset: 0,
+                    })
+                })
+                .collect()
+        });
+        let mut outs = raw_outs.into_iter().collect::<ProcessingResult<Vec<_>>>()?;
+        for out in &mut outs {
+            out.byte_offset = data_offset_cursor;
+            data_offset_cursor += out.all_bytes.len().saturating_sub(out.slice_start) as u64;
+            total_distinct += out.distinct;
+            total_observations += out.obs;
+        }
+        pool.install(|| {
+            outs.par_iter()
+                .try_for_each(|o| pos_write_all(file, &o.all_bytes[o.slice_start..], o.byte_offset))
+        })?;
+        for out in outs {
+            let mut rel_pos = 0usize;
+            for e in out.entries {
+                let abs_partial_start = out.byte_offset + e.data_offset;
+                let nblocks = e.block_count as usize;
+                let end_rel = rel_pos + nblocks;
+                if end_rel > out.rel_offsets.len() {
+                    return Err(invalid("range block_rel_offsets length mismatch"));
+                }
+                let partial_slice = &out.rel_offsets[rel_pos..end_rel];
+                if let Some(last) = all_entries
+                    .last_mut()
+                    .filter(|last| last.bucket_id == e.bucket_id)
+                {
+                    let shift = abs_partial_start
+                        .checked_sub(last.data_offset)
+                        .ok_or_else(|| invalid("partial bucket offset before merged start"))?;
+                    last.record_count = last
+                        .record_count
+                        .checked_add(e.record_count)
+                        .ok_or_else(|| invalid("bucket record_count overflow"))?;
+                    last.block_count = last
+                        .block_count
+                        .checked_add(e.block_count)
+                        .ok_or_else(|| invalid("bucket block_count overflow"))?;
+                    last.byte_len = last
+                        .byte_len
+                        .checked_add(e.byte_len)
+                        .ok_or_else(|| invalid("bucket byte_len overflow"))?;
+                    for &r in partial_slice {
+                        let global_rel = u64::from(r)
+                            .checked_add(shift)
+                            .ok_or_else(|| invalid("block relative offset overflow"))?;
+                        all_rel_offsets.push(u32::try_from(global_rel).map_err(|_| {
+                            ProcessingError::overflow("block relative offset exceeds u32")
+                        })?);
+                    }
+                } else {
+                    all_rel_offsets.extend_from_slice(partial_slice);
+                    let mut ne = e;
+                    ne.data_offset = abs_partial_start;
+                    all_entries.push(ne);
+                }
+                rel_pos = end_rel;
+            }
+            if rel_pos != out.rel_offsets.len() {
+                return Err(invalid("unused range block_rel_offsets entries"));
+            }
+        }
+    }
+
+    let bucket_count_u32 =
+        u32::try_from(all_entries.len()).map_err(|_| invalid("bucket count exceeds u32"))?;
+    let total_blocks = all_rel_offsets.len() as u64;
+    let expected_blocks: u64 = all_entries.iter().map(|e| u64::from(e.block_count)).sum();
+    if total_blocks != expected_blocks {
+        return Err(invalid("parallel v3 range block offset count mismatch"));
+    }
+    let index_offset = data_offset_cursor;
+    let index_total_u64 = (V3_DIR_HEADER_SIZE as u64)
+        .checked_add(u64::from(bucket_count_u32) * (V3_DIR_ENTRY_SIZE as u64))
+        .and_then(|v| v.checked_add(total_blocks * 4))
+        .ok_or_else(|| invalid("index total byte size overflow"))?;
+    let index_total_u32 = u32::try_from(index_total_u64)
+        .map_err(|_| ProcessingError::overflow("v3 index > 4 GiB"))?;
+
+    let mut index_bytes = Vec::with_capacity(index_total_u64 as usize);
+    let mut dir_hdr = [0u8; V3_DIR_HEADER_SIZE];
+    dir_hdr[0..4].copy_from_slice(b"RKIX");
+    put_u16(&mut dir_hdr, 4, DIR_VERSION);
+    put_u16(&mut dir_hdr, 6, V3_DIR_ENTRY_SIZE as u16);
+    put_u32(&mut dir_hdr, 8, bucket_count_u32);
+    put_u32(&mut dir_hdr, 12, index_total_u32);
+    index_bytes.extend_from_slice(&dir_hdr);
+    for e in &all_entries {
+        index_bytes.extend_from_slice(&e.to_bytes());
+    }
+    for &r in &all_rel_offsets {
+        index_bytes.extend_from_slice(&r.to_le_bytes());
+    }
+    pos_write_all(file, &index_bytes, index_offset)?;
+
+    let (hash, skew) = compute_layout_hash_and_skew(&all_entries, total_distinct);
+    let mut meta_final = base_meta;
+    meta_final.bucket_count = bucket_count_u32;
+    meta_final.split_tree_hash = hash;
+    meta_final.bucket_skew_max_mean = skew;
+    meta_final.empty_bucket_count =
+        (1u64 << u32::from(p)).saturating_sub(u64::from(bucket_count_u32));
+    let final_meta = meta_final.encode_data_tlv()?;
+
+    let mut header = V3Header::new(kmer_size, canonical)?;
+    header.data_offset = local_data_offset;
+    header.index_offset = index_offset;
+    header.file_size = index_offset + index_total_u64;
+    header.total_distinct = total_distinct;
+    header.total_observations = total_observations;
+    header.bucket_count = bucket_count_u32;
+    header.split_tree_hash = hash;
+    header.bucket_skew_max_mean = skew;
+
+    pos_write_all(file, &header.encode_fixed(), 0)?;
+    pos_write_all(file, &final_meta, FIXED_HEADER_SIZE as u64)?;
+    file.sync_data()
+        .map_err(|e| ProcessingError::with_context("v3 sync_data failed", e))?;
+    Ok(header)
 }
 
 fn dedup_and_sort_pairs(pairs: &[(u128, u64)]) -> ProcessingResult<Vec<(u128, u64)>> {
@@ -2344,33 +2892,37 @@ fn sha256_hex(d: &[u8; 32]) -> String {
 pub fn sha256_and_size_of_files(
     paths: &[std::path::PathBuf],
 ) -> ProcessingResult<Vec<V3InputDigest>> {
-    let mut out = Vec::with_capacity(paths.len());
-    for p in paths {
-        let mut f = File::open(p).map_err(|e| {
-            ProcessingError::with_context(
-                format!("Failed to open input for SHA-256 {}", p.display()),
-                e,
-            )
-        })?;
-        let mut hasher = Sha256::new();
-        let mut total: u64 = 0;
-        let mut buf = vec![0u8; 1024 * 1024];
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
+    use rayon::prelude::*;
+    let mut out: Vec<V3InputDigest> = paths
+        .par_iter()
+        .map(|p| {
+            let f = File::open(p).map_err(|e| {
+                ProcessingError::with_context(
+                    format!("Failed to open input for SHA-256 {}", p.display()),
+                    e,
+                )
+            })?;
+            let mut reader = std::io::BufReader::with_capacity(4 * 1024 * 1024, f);
+            let mut hasher = Sha256::new();
+            let mut total: u64 = 0;
+            let mut buf = vec![0u8; 4 * 1024 * 1024];
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                total = total
+                    .checked_add(n as u64)
+                    .ok_or_else(|| invalid("input file byte size overflow"))?;
             }
-            hasher.update(&buf[..n]);
-            total = total
-                .checked_add(n as u64)
-                .ok_or_else(|| invalid("input file byte size overflow"))?;
-        }
-        let digest: [u8; 32] = hasher.finalize().into();
-        out.push(V3InputDigest {
-            size: total,
-            sha256: digest,
-        });
-    }
+            let digest: [u8; 32] = hasher.finalize().into();
+            Ok(V3InputDigest {
+                size: total,
+                sha256: digest,
+            })
+        })
+        .collect::<ProcessingResult<Vec<_>>>()?;
     out.sort_by(|a, b| a.sha256.cmp(&b.sha256).then(a.size.cmp(&b.size)));
     Ok(out)
 }
@@ -2617,6 +3169,226 @@ pub fn decompress_gzip_archive_to_bytes(archive_path: &Path) -> ProcessingResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_sorted_u64_runs_match_sequential_v3_writer_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        for (k, canonical, scale) in [
+            (1u16, false, 1u64),
+            (5u16, true, 1u64),
+            (8u16, true, 1u64),
+            (16u16, true, 1u64),
+            (31u16, true, 1u64),
+            (31u16, true, 65_537u64),
+            (31u16, true, 300_000u64),
+        ] {
+            let max_key: u64 = if k == 32 {
+                u64::MAX
+            } else {
+                (1u64 << (2 * k)) - 1
+            };
+            let mut all_keys: Vec<u64> = Vec::new();
+            let mut state = 0x9E37_79B9_7F4A_7C15u64;
+            let n_keys = (3_000usize).min(max_key as usize);
+            while all_keys.len() < n_keys {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let kv = state & max_key;
+                all_keys.push(kv);
+            }
+            all_keys.sort_unstable();
+            all_keys.dedup();
+
+            // Split keys into 5 runs (some overlapping keys across runs to exercise merge-sum).
+            let mut runs: Vec<(Vec<u64>, Vec<u32>)> = vec![(Vec::new(), Vec::new()); 5];
+            for (i, &kv) in all_keys.iter().enumerate() {
+                for (r, run) in runs.iter_mut().enumerate() {
+                    if (i + r) % 7 == r % 7 {
+                        let c =
+                            (((kv.wrapping_add(i as u64 * 131)) % 500) + 1) * scale.min(4_000_000);
+                        run.0.push(kv);
+                        run.1.push(c.min(u32::MAX as u64) as u32);
+                    }
+                }
+            }
+            // Explicit high-width counts in dedicated runs.
+            runs[0].0.push(0);
+            runs[0].1.push(5_000_000);
+            runs[1].0.push(max_key);
+            runs[1].1.push(300);
+            for r in &mut runs {
+                let mut zipped: Vec<(u64, u32)> =
+                    r.0.iter().copied().zip(r.1.iter().copied()).collect();
+                zipped.sort_by_key(|p| p.0);
+                let mut zk = Vec::with_capacity(zipped.len());
+                let mut zv = Vec::with_capacity(zipped.len());
+                for (kk, vv) in zipped {
+                    zk.push(kk);
+                    zv.push(vv);
+                }
+                *r = (zk, zv);
+            }
+
+            let mut merged: std::collections::BTreeMap<u128, u64> =
+                std::collections::BTreeMap::new();
+            for (ks, vs) in &runs {
+                for (&kk, &vv) in ks.iter().zip(vs.iter()) {
+                    *merged.entry(u128::from(kk)).or_insert(0) += u64::from(vv);
+                }
+            }
+            let merged_len = merged.len();
+            let seq_pairs: Vec<(u128, u64)> = merged.iter().map(|(&kk, &vv)| (kk, vv)).collect();
+            let mut meta_a = V3Metadata::new(k, canonical).unwrap();
+            meta_a.min_count = Some(2);
+            meta_a.max_count = Some(10_000_000);
+            meta_a.input_digests = vec![V3InputDigest {
+                size: 12345,
+                sha256: [7u8; 32],
+            }];
+            let meta_b = meta_a.clone();
+
+            let expected =
+                v3_bytes_from_sorted_pairs(k, canonical, meta_a, seq_pairs.clone()).unwrap();
+            let path = dir
+                .path()
+                .join(format!("par_k{k}_{canonical}_{scale}.rkdb"));
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            let hdr = write_sorted_u64_runs_v3_to_file(&f, k, canonical, meta_b.clone(), &runs, 4)
+                .unwrap();
+            drop(f);
+            let actual = std::fs::read(&path).unwrap();
+            assert_eq!(
+                actual.len() as u64,
+                hdr.file_size,
+                "header file_size matches actual bytes for k={k}"
+            );
+            assert_eq!(
+                actual, expected,
+                "parallel v3 bytes must equal sequential V3Writer for k={k} canonical={canonical} scale={scale}"
+            );
+
+            // Verify file is readable via V3FileReader and entries match oracle.
+            let r = V3FileReader::open(&path).unwrap();
+            assert_eq!(r.header().total_distinct, merged_len as u64);
+            assert_eq!(r.collect_sorted_pairs().unwrap(), seq_pairs);
+        }
+    }
+
+    #[test]
+    fn parallel_range_factory_matches_sequential_v3_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("range_factory.rkdb");
+        // Dense consecutive keys in a narrow key space so multiple ranges split inside buckets.
+        // k=5 gives shift=0 (bucket = key); use k=16 (bucket_unit = 2^(32-14) = 262,144) with keys
+        // concentrated inside a single bucket AND spanning adjacent buckets, cutting at exact
+        // 512-key block boundaries of sequential V3Writer.
+        let mut flat: Vec<(u64, u64)> = (0..40_000u64)
+            .map(|i| (262_000u64 + i, ((i * 13) % 3_000_000) + 1))
+            .collect();
+        flat.sort_by_key(|p| p.0);
+        let mut block_starts: Vec<usize> = vec![0];
+        let mut cur_bid: Option<u32> = None;
+        let mut in_bucket = 0usize;
+        for (i, &(k, _)) in flat.iter().enumerate() {
+            let bid = bucket_id_of(u128::from(k), 16, 14);
+            if cur_bid != Some(bid) {
+                if i > 0 {
+                    block_starts.push(i);
+                }
+                cur_bid = Some(bid);
+                in_bucket = 0;
+            }
+            if i > 0 && in_bucket == 512 {
+                block_starts.push(i);
+                in_bucket = 0;
+            }
+            in_bucket += 1;
+        }
+        block_starts.push(flat.len());
+        // Pick 17 cut points from exact block starts -> some split inside a bucket.
+        let mut cuts: Vec<usize> = vec![0];
+        for j in 1..17usize {
+            cuts.push(block_starts[j * (block_starts.len() / 18).max(1)]);
+        }
+        cuts.push(flat.len());
+        cuts.sort_unstable();
+        cuts.dedup();
+        let ranges: Vec<Vec<(u64, u64)>> =
+            cuts.windows(2).map(|w| flat[w[0]..w[1]].to_vec()).collect();
+        assert!(ranges.len() > 4);
+        let mut expected: Vec<(u128, u64)> = ranges
+            .iter()
+            .flatten()
+            .map(|&(k, c)| (u128::from(k), c))
+            .collect();
+        expected.sort_by_key(|p| p.0);
+        let exp_bytes =
+            v3_bytes_from_sorted_pairs(16, true, V3Metadata::new(16, true).unwrap(), expected)
+                .unwrap();
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        let ranges_ref = &ranges;
+        let hdr = write_v3_parallel_from_sorted_ranges(
+            &f,
+            16,
+            true,
+            V3Metadata::new(16, true).unwrap(),
+            ranges.len(),
+            move |ri| Ok(ranges_ref[ri].clone()),
+            6,
+        )
+        .unwrap();
+        drop(f);
+        let actual = std::fs::read(&path).unwrap();
+        assert_eq!(actual.len() as u64, hdr.file_size);
+        assert_eq!(actual, exp_bytes);
+        let r = V3FileReader::open(&path).unwrap();
+        assert_eq!(r.header().total_distinct, 40_000);
+    }
+
+    #[test]
+    fn parallel_sorted_u64_runs_empty_matches_sequential_v3() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.rkdb");
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        let empty_runs: Vec<(Vec<u64>, Vec<u32>)> = Vec::new();
+        let hdr = write_sorted_u64_runs_v3_to_file(
+            &f,
+            8,
+            true,
+            V3Metadata::new(8, true).unwrap(),
+            &empty_runs,
+            4,
+        )
+        .unwrap();
+        drop(f);
+        let expected =
+            v3_bytes_from_sorted_pairs(8, true, V3Metadata::new(8, true).unwrap(), Vec::new())
+                .unwrap();
+        let actual = std::fs::read(&path).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(hdr.total_distinct, 0);
+        let r = V3FileReader::open(&path).unwrap();
+        assert_eq!(r.header().total_distinct, 0);
+    }
 
     #[test]
     fn zero_count_record_rejected_on_read() {
