@@ -185,7 +185,7 @@ pub fn evaluate_content_sample<F>(
     mut lookup_db_count: F,
 ) -> ContentCheckOutcome
 where
-    F: FnMut(u128) -> Option<u32>,
+    F: FnMut(u128) -> Option<u64>,
 {
     let mut eligible_keys = 0usize;
     let mut filtered_low_count = 0usize;
@@ -202,7 +202,7 @@ where
         if found.is_some() {
             hit_keys += 1;
         }
-        if found.map(u64::from) == Some(expected_db_count) {
+        if found == Some(expected_db_count) {
             count_exact_keys += 1;
         }
     }
@@ -314,7 +314,7 @@ mod tests {
         let mut db = HashMap::new();
         let mut entries = Vec::new();
         for i in 0..40u128 {
-            db.insert(i + 1, 5u32);
+            db.insert(i + 1, 5u64);
             entries.push((i + 1, 5, 5));
         }
         entries.push((999, 1, 1)); // freq 1 < T=2 -> filtered_low_count
@@ -328,7 +328,7 @@ mod tests {
         // Wrong source content: only 10 of 40 keys hit -> must fail.
         let mut wrong_db = HashMap::new();
         for i in 0..10u128 {
-            wrong_db.insert(i + 1, 5u32);
+            wrong_db.insert(i + 1, 5u64);
         }
         let bad = evaluate_content_sample(&entries, 2, |k| wrong_db.get(&k).copied());
         assert!(!bad.passed);

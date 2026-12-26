@@ -64,13 +64,13 @@ struct DatabaseReport {
     kmer_length: u32,
     distinct_kmers: u64,
     observations: u64,
-    max_coverage: u32,
+    max_coverage: u64,
 }
 
 struct DatabaseData {
     report: DatabaseReport,
-    frequencies: BTreeMap<u32, u64>,
-    min_count: u32,
+    frequencies: BTreeMap<u64, u64>,
+    min_count: u64,
     canonical: bool,
     sorted: bool,
 }
@@ -118,7 +118,7 @@ impl Checks {
 struct ContentIdentityReport {
     performed: bool,
     database_canonical: bool,
-    database_min_count: u32,
+    database_min_count: u64,
     count_threshold_t: u64,
     sampled_keys_total: usize,
     eligible_keys: usize,
@@ -322,10 +322,10 @@ fn evaluate_content_layer(
     histogram_min_nonzero: Option<u64>,
     diagnostics: &mut Vec<String>,
 ) -> Result<(bool, bool, ContentIdentityReport)> {
-    let threshold_t = 2u64.max(u64::from(database.min_count));
+    let threshold_t = 2u64.max(database.min_count);
     let metadata_ok = fastq.kmer_length == database.report.kmer_length
         && (database.report.distinct_kmers == 0
-            || histogram_min_nonzero == Some(u64::from(database.min_count)));
+            || histogram_min_nonzero == Some(database.min_count));
     if fastq.kmer_length == database.report.kmer_length && !metadata_ok {
         add_diagnostic(
             diagnostics,
@@ -358,8 +358,9 @@ fn evaluate_content_layer(
         let reader = DatabaseReader::open(&args.database, preload).map_err(|e| {
             anyhow!("Failed to open RKDB via DatabaseReader for content audit: {e}")
         })?;
-        let outcome =
-            evaluate_content_sample(&triples, threshold_t, |target| reader.query_encoded(target));
+        let outcome = evaluate_content_sample(&triples, threshold_t, |target| {
+            reader.query_encoded(target).ok().flatten()
+        });
 
         if !outcome.passed {
             add_diagnostic(
@@ -433,6 +434,63 @@ fn read_fastq_audit(path: &Path) -> Result<FastqAudit> {
 }
 
 fn read_database(path: &Path) -> Result<DatabaseData> {
+    if matches!(
+        crate::database::detect_database_file_kind(path),
+        Ok(crate::database::DatabaseFileKind::BinaryV3)
+    ) {
+        // Propagate ProcessingError via `?` (into anyhow with downcast intact) so compressed archives
+        // and corrupt v3 headers surface rc=4 and the `convert --decompress` hint verbatim.
+        let vr = crate::database::format_v3::V3FileReader::open(path)?;
+        let h = vr.header();
+        let kmer_length = u32::from(h.kmer_size);
+        let canonical = h.is_canonical();
+        let sorted = h.is_sorted();
+        let expected_distinct = h.total_distinct;
+        let expected_obs = h.total_observations;
+        let mut frequencies = BTreeMap::<u64, u64>::new();
+        let mut min_count = u64::MAX;
+        let mut max_coverage = 0_u64;
+        let mut distinct_kmers = 0_u64;
+        let mut observations = 0_u64;
+        vr.for_each_entry(|_key, count| {
+            if count == 0 {
+                return Err(crate::error::ProcessingError::invalid_input(
+                    "Invalid RKDB v3 entry: k-mer count must be positive",
+                ));
+            }
+            distinct_kmers = distinct_kmers.checked_add(1).ok_or_else(|| {
+                crate::error::ProcessingError::overflow("RKDB v3 distinct k-mer count overflow")
+            })?;
+            observations = observations.checked_add(count).ok_or_else(|| {
+                crate::error::ProcessingError::overflow("RKDB v3 observation count overflow")
+            })?;
+            max_coverage = max_coverage.max(count);
+            min_count = min_count.min(count);
+            let f = frequencies.entry(count).or_insert(0);
+            *f = f.checked_add(1).ok_or_else(|| {
+                crate::error::ProcessingError::overflow("RKDB v3 frequency count overflow")
+            })?;
+            Ok(())
+        })?;
+        if distinct_kmers != expected_distinct || observations != expected_obs {
+            bail!(
+                "Invalid RKDB v3 header totals: header distinct={expected_distinct}, observations={expected_obs}, computed distinct={distinct_kmers}, observations={observations}"
+            );
+        }
+        return Ok(DatabaseData {
+            report: DatabaseReport {
+                kmer_length,
+                distinct_kmers,
+                observations,
+                max_coverage,
+            },
+            frequencies,
+            min_count: if distinct_kmers == 0 { 0 } else { min_count },
+            canonical,
+            sorted,
+        });
+    }
+
     let file = File::open(path)
         .with_context(|| format!("Failed to open RKDB database {}", path.display()))?;
     let mut reader = BufReader::new(file);
@@ -445,11 +503,11 @@ fn read_database(path: &Path) -> Result<DatabaseData> {
         .seek(SeekFrom::Start(header.data_offset))
         .with_context(|| format!("Failed to seek to RKDB data in {}", path.display()))?;
 
-    let mut frequencies = BTreeMap::<u32, u64>::new();
+    let mut frequencies = BTreeMap::<u64, u64>::new();
     let mut distinct_kmers = 0_u64;
     let mut observations = 0_u64;
-    let mut max_coverage = 0_u32;
-    let mut min_count = u32::MAX;
+    let mut max_coverage = 0_u64;
+    let mut min_count = u64::MAX;
     for index in 0..header.total_kmers {
         let entry = KmerEntry::read_from(&mut reader).with_context(|| {
             format!("Failed to read RKDB entry {index} from {}", path.display())
@@ -463,9 +521,9 @@ fn read_database(path: &Path) -> Result<DatabaseData> {
         observations = observations
             .checked_add(u64::from(entry.count))
             .ok_or_else(|| anyhow!("RKDB observation count overflow at entry {index}"))?;
-        max_coverage = max_coverage.max(entry.count);
-        min_count = min_count.min(entry.count);
-        let frequency = frequencies.entry(entry.count).or_insert(0);
+        max_coverage = max_coverage.max(u64::from(entry.count));
+        min_count = min_count.min(u64::from(entry.count));
+        let frequency = frequencies.entry(u64::from(entry.count)).or_insert(0);
         *frequency = frequency
             .checked_add(1)
             .ok_or_else(|| anyhow!("RKDB frequency overflow at coverage {}", entry.count))?;
@@ -570,7 +628,7 @@ fn read_histogram(
         }
         previous_coverage = Some(coverage);
 
-        if report.rows <= u64::from(database.report.max_coverage) {
+        if report.rows <= database.report.max_coverage {
             let expected_coverage = report.rows;
             if coverage != expected_coverage {
                 frequency_vector_matches = false;
@@ -583,7 +641,7 @@ fn read_histogram(
             } else {
                 let expected_frequency = database
                     .frequencies
-                    .get(&(expected_coverage as u32))
+                    .get(&expected_coverage)
                     .copied()
                     .unwrap_or(0);
                 if frequency != expected_frequency {
@@ -605,7 +663,7 @@ fn read_histogram(
         }
     }
 
-    let expected_rows = u64::from(database.report.max_coverage);
+    let expected_rows = database.report.max_coverage;
     if report.rows < expected_rows {
         frequency_vector_matches = false;
         add_diagnostic(

@@ -16,6 +16,35 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Phase 20b — True mmap point lookup, unified `DatabaseReader` (v2/v3), and `u64` PyO3/CLI reads
+
+- **Single point-lookup primitive `probe_sorted_slice`** (`src/database/probe.rs`): one pure safe Rust
+  fixed-stride binary search over byte slices (`KeyByteOrder::{LittleEndian, BigEndian}`). Both v2 20-byte LE
+  records and v3 block record slices call it; `mmap`, `pread` (`read_at`/`seek_read`), and preloaded `Vec<u8>`
+  slices only supply `bytes`.
+- **v3 O(1) block-offset direct lookup with zero linear block-header scans**: bucket `first_key` binary search +
+  block binary search comparing block `first_key` (read via O(1) `u32` block-offset subtable lookups, not block
+  header scans), then one `probe_sorted_slice` on the target block slice. `IndexStats` access counters on
+  `V3FileReader` and `DatabaseReader` verify `block_header_reads <= probe_calls` and `block_offset_lookups`
+  bounded by `O(log blocks_per_bucket)` even on a 40-block single-bucket fixture.
+- **Unified `DatabaseReader` for v2 and v3**: `ReaderLoadMode::{Preload, MemoryMapped, Lazy, Pread}` and
+  `DatabaseReader::open(path, preload)`; `u64`-exact `ReaderEntry`, `query_kmer`, `query_encoded`,
+  `dump_pairs`; streaming `for_each_entry`, `for_each_entry_range`, and `query_prefix_stream` (binary-search
+  prefix interval + block streaming, no full materialization, short-circuit visitor support); `query_pattern`
+  and `fuzzy_query` sharing the unified reader (fuzzy lookup batches by `query.batch_size`). Compressed v3
+  archives fail cleanly with `rc=4` and `convert --decompress` hint; legacy `RKDatabase` stays v2-only with an
+  explicit guard in `from_file_path_mapped`.
+- **PyO3 v3 support across bindings**: `PyDatabase` (all `LoadMode`s: exact/batch/prefix/hybrid/pattern/fuzzy
+  queries, `exists`, `dump`/`get_all_kmers` with `limit`/`offset`, stats/exports), `PyPrefixQuery`, and
+  `PyFuzzyQuery` (from path or `PyDatabase`) load uncompressed v3 transparently with Python `int` `u64` counts
+  (verified for `5_000_000_000` and `k=33` keys exceeding `u64::MAX`). `PyCounter.get_count` and
+  `get_all_counts` now return Python `int` in the full `u64` range (internal v2 counter overflow guards unchanged).
+- **More read commands transparently read v3**: `prefix-query` (prefix + hybrid/wildcard patterns), `fuzzy-query`
+  and `fuzzy-query-batch` (matching v2 result sets and preserving exit codes 4 / 7 / `--allow-partial` 0),
+  `smudgeplot` (streaming `u64` pair search matching v2 output tables), and `lineage-audit` (v3 metadata and
+  content identity layers, including cross-sample swap rejection at `rc=4`). `lineage-audit` provenance-first
+  SHA-256 matching and `run_gate.py` `gate_bin_v2` wrapper remain Phase 20d scope.
+
 ### Phase 20a — `.rkdb` v3 codec, convert/info, `--format-version`, and `u64` merge/query
 
 - **Frozen v3 format specification** (`docs/rkdb-v3-spec.md`): 64-byte fixed header, `RKMT` deterministic

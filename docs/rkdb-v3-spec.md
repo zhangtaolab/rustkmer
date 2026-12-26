@@ -200,18 +200,56 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
 - Pure-Rust `gzip` (`flate2` with `zlib-rs`) is used instead of introducing new compression dependencies;
   `lz4`/`zstd-sys` are not needed and `zstd-sys` remains banned.
 
-## 8. Phase split boundaries (20a vs 20b–20d)
+## 8. Phase split boundaries (20a–20b delivered vs 20c–20d remaining)
 
-- **20a (this slice)**: v3 codec + frozen SPEC + `V3FileReader` (validated mmap header/directory, O(1) direct
+- **20a (delivered)**: v3 codec + frozen SPEC + `V3FileReader` (validated mmap header/directory, O(1) direct
   block-offset entry access, `probe` point lookup, streaming iteration), `convert` (v2↔v3, sort-canonicalize,
   `--compress`/`--decompress`), `info` (text and `--format json`), `--format-version` on `count` and `merge`,
   `v3 --no-sort` → `rc=2`, unified `u64` merge sums on `--format-version 3` (`5e9` exact) and v3-aware
   `merge` input compatibility, transparent v3 reads in `query` (full `u64` counts), `dump`, `stats`,
   `histogram`, `info`, and PyO3 `PyQueryResult.count: u64`.
-- **20b**: `DatabaseReader` unified v2/v3 `Preload`/`Mmap`/`Lazy` via `probe_sorted_slice`, mmap zero-copy
-  directory cursors, `PyDatabase` v3 loading, remaining in-memory tools (`fuzzy`/`prefix`/`smudgeplot`)
-  routing through unified `DatabaseReader`.
+- **20b (delivered)**: single `probe_sorted_slice` fixed-stride slice binary search primitive for all sorted
+  point queries; O(log buckets) + O(log blocks) binary search via O(1) block-offset subtable lookups + block
+  `first_key` comparisons (zero linear block-header scans); unified core `DatabaseReader` over v2/v3 across
+  `Preload` / `MemoryMapped` / `Lazy` (and `Pread` positional-read mode proving mmap/pread supply slices only);
+  `u64`-exact `ReaderEntry`/`query_kmer`/`query_encoded`/`dump_pairs`; index-streamed `for_each_entry_range` and
+  `query_prefix_stream` (prefix range binary search + block-by-block streaming, no full-DB or full-range
+  materialization, callback short-circuit supported); PyO3 `PyDatabase`, `PyPrefixQuery`, `PyFuzzyQuery` on v3
+  for all three `LoadMode`s and `PyCounter.get_count`/`get_all_counts` returning Python `int` (`u64`); CLI
+  `prefix-query`, `fuzzy-query`, `fuzzy-query-batch`, `smudgeplot`, `lineage-audit` transparently reading
+  uncompressed v3 (`lineage-audit` content/metadata layers on v3; provenance-first SHA-256 check remains 20d).
 - **20c**: Pass-1 external bucket spilling (`--memory` budget), recursive median splits under `S_max=32,768`,
   LPT scheduling, `fallocate`/`pwrite`, cgroup budget proof and cross-`--memory` byte-identity at B scale.
 - **20d**: `lineage-audit` preferring embedded input SHA-256 and switching CI `run_gate.py` to transparent
-  `gate_bin_v2` wrapper (v2 script track) while native v3 invariant tests run alongside.
+  `gate_bin_v2` wrapper (v2 script track) while native v3 invariant tests run alongside. Also switches default
+  writer format to v3 at the `1.0.0` release boundary per §1.
+
+## 9. Point-lookup and reader contract (Phase 20b)
+
+1. **Single point-lookup primitive**: `rustkmer::database::probe::probe_sorted_slice(bytes, stride, key_bytes,
+   order, target) -> Option<usize>` performs binary search over `bytes.len() / stride` fixed-stride records
+   with safe `.get()` slices (never unaligned references; arbitrary/truncated slices never panic). Both v2
+   20-byte LE records (`stride=20, key_bytes=16, LittleEndian`) and v3 block record slices (`stride=key_bytes+
+   count_width, BigEndian`) use this function.
+2. **mmap / pread / preload supply slices only**: `MemoryMapped`/`Lazy` pass slices of the read-only mmap;
+   `Preload` copies the data region into a heap `Vec<u8>` slice and runs the identical lookup functions on it;
+   `Pread` (`FileExt::read_at` on Unix, `FileExt::seek_read` on Windows) supplies record-aligned window slices
+   (v2) or O(1) block-offset-located block slices (v3) into the same `probe_sorted_slice`.
+3. **Zero linear block-header scans**: point lookup locates bucket via binary search on `first_key` and block
+   via binary search over block `first_key` (read at `block_abs + 8` via O(1) `u32` offset subtable entries).
+   Only the single target block's `count_width` byte is read (`block_header_reads <= probe_calls` verified by
+   index-access counter unit tests). `IndexStats` (`probe_calls`, `bucket_comparisons`, `block_offset_lookups`,
+   `block_header_reads`, `sequential_block_scans`, `probe_sorted_slice_calls`) is exposed read-only via
+   `V3FileReader::index_stats` and `DatabaseReader::index_stats` (with `reset_index_stats`).
+4. **Storage-strand vs canonical DNA lookup**: `query_encoded` looks up the already-encoded storage-strand key
+   without re-canonicalizing (matching fuzzy kernel lookup which pre-canonicalizes variants on canonical DBs);
+   `query_kmer` / `probe_str` uppercase, validate length `k` and ACGT (returning `invalid_input` / `rc=4`
+   otherwise), and canonicalize only when the database header is canonical.
+5. **Prefix range streaming**: `query_prefix_stream` computes `[range_start, range_end]` from the prefix's
+   2-bit code and suffix mask, locates global index bounds `[start_idx, end_idx)` via two binary searches on
+   sorted keys, and streams only that interval block-by-block through the visitor callback (propagating
+   visitor errors immediately — verified by short-circuit tests — without building a result `Vec`).
+6. **Legacy materialized `RKDatabase` remains v2-only**: `RKDatabase::from_file_path_mapped` explicitly rejects
+   `version != 2` rather than truncating v3 `u64` counts to `u32`; callers needing v3 use `DatabaseReader` or
+   `V3FileReader`. Compressed `codec=gzip` archives are never mmap point-read; all readers using
+   `DatabaseReader`/`V3FileReader` return `rc=4` (`INPUT_INVALID`) with a `convert --decompress` hint.

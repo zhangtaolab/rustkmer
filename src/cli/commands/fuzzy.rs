@@ -11,8 +11,12 @@
 //!   Default exit on partial failure = `7` (`--allow-partial` -> `0`, `--fail-fast` -> `4`).
 
 use crate::database::format::RKDatabase;
+use crate::database::reader::DatabaseReader;
+use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind};
 use crate::error::{ProcessingError, ProcessingResult};
-use crate::fuzzy::{query::PositionMutationConfig, FuzzyError, FuzzyQuery, FuzzyQueryEngine};
+use crate::fuzzy::query::{execute_fuzzy_with_lookup, PositionMutationConfig};
+use crate::fuzzy::{FuzzyError, FuzzyQuery, FuzzyQueryEngine, FuzzyQueryResultData, FuzzyResult};
+use crate::kmer::encoding::encode_kmer_u128;
 use clap::Args;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -178,6 +182,57 @@ fn fuzzy_err(e: FuzzyError) -> ProcessingError {
     }
 }
 
+enum FuzzyDbSource {
+    Legacy(FuzzyQueryEngine),
+    V3(Box<DatabaseReader>),
+}
+
+fn open_fuzzy_source(
+    path: &std::path::Path,
+    batch_size: usize,
+) -> ProcessingResult<(FuzzyDbSource, usize)> {
+    if path.exists()
+        && matches!(
+            detect_database_file_kind(path),
+            Ok(DatabaseFileKind::BinaryV3)
+        )
+    {
+        // Propagate ProcessingError directly: compressed v3 archives return rc=4 with convert --decompress.
+        let reader = DatabaseReader::open(path, false)?;
+        let k = reader.kmer_size();
+        return Ok((FuzzyDbSource::V3(Box::new(reader)), k));
+    }
+    let database = RKDatabase::from_file_path(path)
+        .map_err(|e| ProcessingError::invalid_input(format!("Failed to load database: {}", e)))?;
+    let k = database.kmer_size();
+    let engine = FuzzyQueryEngine::new(database).with_batch_size(batch_size);
+    Ok((FuzzyDbSource::Legacy(engine), k))
+}
+
+impl FuzzyDbSource {
+    fn run(&self, query: &FuzzyQuery, batch_size: usize) -> FuzzyResult<FuzzyQueryResultData> {
+        match self {
+            Self::Legacy(engine) => engine.execute_query(query),
+            Self::V3(reader) => execute_fuzzy_with_lookup(
+                query,
+                reader.header().canonical,
+                Some(reader.header().total_kmers),
+                batch_size,
+                |chunk| {
+                    chunk
+                        .iter()
+                        .map(|s| {
+                            encode_kmer_u128(s)
+                                .ok()
+                                .and_then(|enc| reader.query_encoded(enc).ok().flatten())
+                        })
+                        .collect()
+                },
+            ),
+        }
+    }
+}
+
 /// Execute fuzzy query command
 pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> ProcessingResult<()> {
     let overall_start = Instant::now();
@@ -185,9 +240,7 @@ pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> ProcessingResult<()> {
     if !args.quiet && args.verbose {
         eprintln!("Loading database: {}", args.database.display());
     }
-    let database = RKDatabase::from_file_path(&args.database)
-        .map_err(|e| ProcessingError::invalid_input(format!("Failed to load database: {}", e)))?;
-    let kmer_size = database.kmer_size();
+    let (source, kmer_size) = open_fuzzy_source(&args.database, args.batch_size)?;
 
     let position_mutations = if let Some(ref pos_str) = args.position_mutations {
         Some(PositionMutationConfig::parse(pos_str).map_err(fuzzy_err)?)
@@ -211,7 +264,6 @@ pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> ProcessingResult<()> {
         position_mutations,
     );
 
-    let engine = FuzzyQueryEngine::new(database).with_batch_size(args.batch_size);
     if args.verbose {
         eprintln!("Executing fuzzy query: {}", query.query_string);
         eprintln!("K-mer size: {}", query.kmer_size);
@@ -219,7 +271,7 @@ pub fn execute_fuzzy_query(args: &FuzzyQueryArgs) -> ProcessingResult<()> {
         eprintln!("Max variants: {}", query.max_variants.unwrap_or(0));
     }
 
-    let result = engine.execute_query(&query).map_err(fuzzy_err)?;
+    let result = source.run(&query, args.batch_size).map_err(fuzzy_err)?;
     output_fuzzy_result(&result, args)?;
 
     if args.profile {
@@ -235,8 +287,7 @@ pub fn execute_fuzzy_query_batch(args: &FuzzyQueryBatchArgs) -> ProcessingResult
         return Err(ProcessingError::usage("Batch size must be > 0"));
     }
 
-    let database = RKDatabase::from_file_path(&args.database)
-        .map_err(|e| ProcessingError::invalid_input(format!("Failed to load database: {}", e)))?;
+    let (source, kmer_size) = open_fuzzy_source(&args.database, args.batch_size)?;
     let queries = load_queries_from_file(&args.query_file)?;
     if !args.quiet {
         eprintln!(
@@ -245,9 +296,6 @@ pub fn execute_fuzzy_query_batch(args: &FuzzyQueryBatchArgs) -> ProcessingResult
             args.query_file.display()
         );
     }
-    let kmer_size = database.kmer_size();
-    let engine = FuzzyQueryEngine::new(database).with_batch_size(args.batch_size);
-
     let mut success_pairs: Vec<(String, crate::fuzzy::FuzzyQueryResultData)> = Vec::new();
     let mut batch_json_items: Vec<serde_json::Value> = Vec::new();
     let mut failure_items: Vec<serde_json::Value> = Vec::new();
@@ -270,7 +318,7 @@ pub fn execute_fuzzy_query_batch(args: &FuzzyQueryBatchArgs) -> ProcessingResult
             args.batch_size,
         );
 
-        match engine.execute_query(&query) {
+        match source.run(&query, args.batch_size) {
             Ok(result) => {
                 batch_json_items.push(serde_json::json!({
                     "query": query_str,

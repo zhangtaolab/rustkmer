@@ -48,7 +48,7 @@ pub fn hetmer_histogram_from_entries(
     entries: &[(u128, u32)],
     config: &PairSearchConfig,
 ) -> SmudgeplotResult<SmuTable> {
-    search_entries(k, entries.iter().copied(), config)
+    search_entries(k, entries.iter().map(|&(k, c)| (k, u64::from(c))), config)
 }
 
 /// RKDB adapter. The database header's `canonical` and `sorted` flags are not trusted.
@@ -61,14 +61,23 @@ pub fn hetmer_histogram_from_rkdb(
         database
             .entries
             .iter()
-            .map(|entry| (entry.kmer, entry.count)),
+            .map(|entry| (entry.kmer, u64::from(entry.count))),
         config,
     )
 }
 
+/// Exact `u64`-count adapter (used for RKDB v3 streaming pair extraction).
+pub fn hetmer_histogram_from_u64_entries(
+    k: usize,
+    entries: impl IntoIterator<Item = (u128, u64)>,
+    config: &PairSearchConfig,
+) -> SmudgeplotResult<SmuTable> {
+    search_entries(k, entries, config)
+}
+
 fn search_entries(
     k: usize,
-    input: impl IntoIterator<Item = (u128, u32)>,
+    input: impl IntoIterator<Item = (u128, u64)>,
     config: &PairSearchConfig,
 ) -> SmudgeplotResult<SmuTable> {
     validate_config(k, config)?;
@@ -76,7 +85,7 @@ fn search_entries(
     let mut canonical = BTreeMap::<u128, u64>::new();
     for (index, (key, count)) in input.into_iter().enumerate() {
         if count == 0 {
-            return Err(SmudgeplotError::InvalidCount { index, count });
+            return Err(SmudgeplotError::InvalidCount { index, count: 0 });
         }
         if k < 64 && key >= (1u128 << (2 * k)) {
             return Err(SmudgeplotError::InvalidKmerEncoding { kmer: key, k });
@@ -84,12 +93,11 @@ fn search_entries(
         let canonical_key =
             canonical_kmer_u128(key, k).map_err(|_| SmudgeplotError::InvalidKmerSize(k))?;
         let merged = canonical.entry(canonical_key).or_insert(0);
-        *merged =
-            merged
-                .checked_add(u64::from(count))
-                .ok_or(SmudgeplotError::ArithmeticOverflow(
-                    "canonical class counts",
-                ))?;
+        *merged = merged
+            .checked_add(count)
+            .ok_or(SmudgeplotError::ArithmeticOverflow(
+                "canonical class counts",
+            ))?;
     }
 
     let mut oriented = Vec::new();

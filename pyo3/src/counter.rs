@@ -585,7 +585,7 @@ impl PyCounter {
     /// count = counter.get_count("ATGCGATGCATGCGATGCAT")
     /// print(f"K-mer appears {count} times")
     /// ```
-    fn get_count(&self, kmer: &Bound<'_, pyo3::types::PyString>) -> PyResult<u32> {
+    fn get_count(&self, kmer: &Bound<'_, pyo3::types::PyString>) -> PyResult<u64> {
         let kmer_str = kmer.to_str()?;
         let kmer_bytes = kmer_str.as_bytes();
 
@@ -611,8 +611,12 @@ impl PyCounter {
             encoded
         };
 
-        // Get count
-        Ok(self.counter.get_count(encoded_to_query).unwrap_or(0))
+        // Get count (return Python int covering full u64 range)
+        Ok(self
+            .counter
+            .get_count(encoded_to_query)
+            .map(u64::from)
+            .unwrap_or(0))
     }
 
     /// Reset the counter, clearing all counted k-mers
@@ -641,7 +645,7 @@ impl PyCounter {
     /// for kmer, count in counts.items():
     ///     print(f"{kmer}: {count}")
     /// ```
-    fn get_all_counts(&self) -> PyResult<std::collections::HashMap<String, u32>> {
+    fn get_all_counts(&self) -> PyResult<std::collections::HashMap<String, u64>> {
         use rustkmer::kmer::encoding::decode_kmer_u128;
 
         let mut result = std::collections::HashMap::new();
@@ -650,7 +654,7 @@ impl PyCounter {
 
         for (encoded, count) in kmer_counts {
             let kmer_str = decode_kmer_u128(encoded, k);
-            result.insert(kmer_str, count);
+            result.insert(kmer_str, u64::from(count));
         }
 
         Ok(result)

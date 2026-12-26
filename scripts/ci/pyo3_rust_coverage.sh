@@ -67,10 +67,12 @@ if [[ ! -x "$LLVM_COV" ]]; then LLVM_COV="$(command -v llvm-cov)"; fi
 
 echo "[cov] llvm-profdata=$LLVM_PROFDATA llvm-cov=$LLVM_COV venv=$VENV_DIR"
 
-# Ensure release CLI binary exists (used by PyCounter golden identity CLI arms).
-if [[ ! -x "$ROOT/target/release/rustkmer" ]]; then
-    (cd "$ROOT" && cargo build --release --locked --bin rustkmer)
-fi
+# Always ensure release CLI binary is up to date with current sources (used by PyCounter golden
+# identity CLI arms and PyO3 v3 fixture tests). GitHub Actions cache restores target/release/rustkmer
+# from older commits, so a mere `-x` check can leave a stale binary lacking new CLI flags/subcommands.
+# Cargo's own fingerprint check skips compilation in milliseconds when nothing changed. Run before
+# exporting RUSTFLAGS so the CLI is a normal non-instrumented binary.
+(cd "$ROOT" && cargo build --release --locked --bin rustkmer)
 
 WHEEL_DIR="$ROOT/pyo3/target/cov_wheels"
 rm -rf "$WHEEL_DIR"
