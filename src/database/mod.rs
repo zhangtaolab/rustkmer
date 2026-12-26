@@ -14,6 +14,7 @@ pub mod pattern;
 pub mod prefix_cache_merge;
 pub mod prefix_query;
 pub mod prefix_query_optimized;
+pub mod probe;
 pub mod query;
 pub mod query_service;
 pub mod reader;
@@ -27,8 +28,10 @@ pub use format::{DatabaseFormat, DatabaseHeader};
 pub use index::DatabaseIndex;
 pub use merge_config::{MergeConfig, MergeStats, MergeStrategy};
 pub use prefix_cache_merge::ExternalSortMerger;
+pub use probe::{probe_sorted_slice, IndexStats as ProbeIndexStats, KeyByteOrder};
 pub use query::{DatabaseQuery, UnifiedQueryReader};
 pub use query_service::{InvalidKeyPolicy, QueryFormat, QueryService};
+pub use reader::{DatabaseReader, ReaderEntry, ReaderLoadMode, ReaderPrefixResult};
 pub use streaming_merge::{
     DatabaseStreamIterator, ExternalMerger, StreamingMergeIterator, TempFileManager,
 };

@@ -1144,17 +1144,361 @@ fn build_v2_info_view(h: &V3Header) -> DatabaseHeader {
     }
 }
 
+pub use crate::database::probe::IndexStats as V3IndexStats;
+use crate::database::probe::{probe_sorted_slice, IndexStatsAtomic, KeyByteOrder};
+
+/// Borrowed v3 layout + byte slice (`mmap` slice OR preloaded in-memory slice) sharing one
+/// implementation of `entry_at`, point `probe`, and streaming range iteration.
+/// Point lookup path: O(log buckets) bucket locate + O(log blocks) binary search over block
+/// `first_key`s using O(1) block-offset subtable reads (never scanning block headers) +
+/// one `probe_sorted_slice` binary search inside the located block's contiguous record slice.
+pub(crate) struct V3SliceView<'a> {
+    pub data: &'a [u8],
+    pub data_base_offset: u64,
+    pub header: &'a V3Header,
+    pub buckets: &'a [V3BucketEntry],
+    pub block_rel_offsets: &'a [u32],
+    pub bucket_block_start: &'a [usize],
+    pub bucket_prefix_distinct: &'a [u64],
+    pub stats: Option<&'a IndexStatsAtomic>,
+}
+
+fn decode_le_count(bytes: &[u8]) -> ProcessingResult<u64> {
+    match bytes.len() {
+        1 => Ok(u64::from(bytes[0])),
+        2 => {
+            let arr: [u8; 2] = bytes
+                .try_into()
+                .map_err(|_| invalid("u16 count slice length"))?;
+            Ok(u64::from(u16::from_le_bytes(arr)))
+        }
+        4 => rd_u64_padded_u32(bytes),
+        8 => {
+            let arr: [u8; 8] = bytes
+                .try_into()
+                .map_err(|_| invalid("u64 count slice length"))?;
+            Ok(u64::from_le_bytes(arr))
+        }
+        _ => Err(invalid("invalid count byte width")),
+    }
+}
+
+fn rd_u64_padded_u32(bytes: &[u8]) -> ProcessingResult<u64> {
+    let arr: [u8; 4] = bytes
+        .try_into()
+        .map_err(|_| invalid("u32 count slice length"))?;
+    Ok(u64::from(u32::from_le_bytes(arr)))
+}
+
+#[inline]
+fn decode_v3_record_at(
+    slice: &[u8],
+    pos: usize,
+    kb: usize,
+    cw: usize,
+) -> ProcessingResult<(u128, u64)> {
+    let kb_end = pos
+        .checked_add(kb)
+        .ok_or_else(|| invalid("record key offset overflow"))?;
+    let kb_slice = slice
+        .get(pos..kb_end)
+        .ok_or_else(|| invalid("record key slice out of bounds"))?;
+    let mut full = [0u8; 16];
+    full[16 - kb..].copy_from_slice(kb_slice);
+    let key = u128::from_be_bytes(full);
+    let count_end = kb_end
+        .checked_add(cw)
+        .ok_or_else(|| invalid("record count offset overflow"))?;
+    let cb = slice
+        .get(kb_end..count_end)
+        .ok_or_else(|| invalid("record count slice out of bounds"))?;
+    let count = decode_le_count(cb)?;
+    if count == 0 {
+        return Err(invalid("v3 stored record count must be >= 1 (found 0)"));
+    }
+    Ok((key, count))
+}
+
+impl<'a> V3SliceView<'a> {
+    fn local_start(&self, abs_off: u64, len: usize) -> ProcessingResult<usize> {
+        let rel_u64 = abs_off
+            .checked_sub(self.data_base_offset)
+            .ok_or_else(|| invalid("v3 absolute offset precedes data slice base"))?;
+        let local = to_usize(rel_u64)?;
+        let end = local
+            .checked_add(len)
+            .ok_or_else(|| invalid("v3 slice end offset overflow"))?;
+        if end > self.data.len() {
+            return Err(invalid("v3 offset outside supplied byte slice bounds"));
+        }
+        Ok(local)
+    }
+
+    fn rel_at(&self, b_idx: usize, block_idx: usize, count_stat: bool) -> ProcessingResult<u32> {
+        let start = *self
+            .bucket_block_start
+            .get(b_idx)
+            .ok_or_else(|| invalid("missing bucket block start"))?;
+        let idx = start
+            .checked_add(block_idx)
+            .ok_or_else(|| invalid("block offset index overflow"))?;
+        let rel = *self
+            .block_rel_offsets
+            .get(idx)
+            .ok_or_else(|| invalid("block relative offset out of range"))?;
+        if count_stat {
+            if let Some(s) = self.stats {
+                s.inc_block_offset_lookups();
+            }
+        }
+        Ok(rel)
+    }
+
+    fn block_first_key(
+        &self,
+        b: &V3BucketEntry,
+        b_idx: usize,
+        block_idx: usize,
+    ) -> ProcessingResult<u128> {
+        let rel = u64::from(self.rel_at(b_idx, block_idx, true)?);
+        let abs_rec0 = b
+            .data_offset
+            .checked_add(rel)
+            .and_then(|v| v.checked_add(V3_BLOCK_HEADER_SIZE as u64))
+            .ok_or_else(|| invalid("block first record offset overflow"))?;
+        let kb = usize::from(self.header.key_bytes);
+        let ls = self.local_start(abs_rec0, kb)?;
+        let mut full = [0u8; 16];
+        full[16 - kb..].copy_from_slice(&self.data[ls..ls + kb]);
+        Ok(u128::from_be_bytes(full))
+    }
+
+    /// Returns `(rec_start_local, rec_end_local, stride)` for the target block via O(1) offsets.
+    fn block_record_span(
+        &self,
+        b_idx: usize,
+        block_idx: usize,
+        count_header_stat: bool,
+    ) -> ProcessingResult<(usize, usize, usize)> {
+        let b = self
+            .buckets
+            .get(b_idx)
+            .ok_or_else(|| invalid("bucket index out of range"))?;
+        let bc = to_usize(u64::from(b.block_count))?;
+        if block_idx >= bc {
+            return Err(invalid("block index out of range in bucket"));
+        }
+        let rel_j = u64::from(self.rel_at(b_idx, block_idx, false)?);
+        let rel_end = if block_idx + 1 < bc {
+            u64::from(self.rel_at(b_idx, block_idx + 1, false)?)
+        } else {
+            b.byte_len
+        };
+        let abs_block_hdr = b
+            .data_offset
+            .checked_add(rel_j)
+            .ok_or_else(|| invalid("block header absolute offset overflow"))?;
+        let hdr_l = self.local_start(abs_block_hdr, 1)?;
+        if count_header_stat {
+            if let Some(s) = self.stats {
+                s.inc_block_header_reads();
+            }
+        }
+        let cw = usize::from(self.data[hdr_l]);
+        if cw != 1 && cw != 2 && cw != 4 && cw != 8 {
+            return Err(invalid("corrupt count_width in v3 block"));
+        }
+        let kb = usize::from(self.header.key_bytes);
+        let stride = kb + cw;
+        let abs_rec_start = abs_block_hdr
+            .checked_add(V3_BLOCK_HEADER_SIZE as u64)
+            .ok_or_else(|| invalid("block records start overflow"))?;
+        let abs_rec_end = b
+            .data_offset
+            .checked_add(rel_end)
+            .ok_or_else(|| invalid("block records end overflow"))?;
+        let ls = self.local_start(abs_rec_start, 0)?;
+        let le = self.local_start(abs_rec_end, 0)?;
+        if le < ls || (le - ls) % stride != 0 {
+            return Err(invalid(
+                "v3 block record span is not a whole number of strides",
+            ));
+        }
+        Ok((ls, le, stride))
+    }
+
+    /// Single point lookup: binary-search bucket -> binary-search block via O(1) offset table
+    /// -> `probe_sorted_slice` on the located block's contiguous fixed-stride record slice.
+    pub fn probe(&self, key: u128) -> ProcessingResult<Option<u64>> {
+        if let Some(s) = self.stats {
+            s.inc_probe_calls();
+        }
+        if self.buckets.is_empty() || !key_in_k_range(key, self.header.kmer_size) {
+            return Ok(None);
+        }
+
+        // O(log bucket_count) binary search over bucket first_key (no linear bucket scan).
+        let mut lo_bk = 0usize;
+        let mut hi_bk = self.buckets.len();
+        while lo_bk < hi_bk {
+            let mid = lo_bk + (hi_bk - lo_bk) / 2;
+            if let Some(s) = self.stats {
+                s.inc_bucket_comparisons();
+            }
+            if self.buckets[mid].first_key <= key {
+                lo_bk = mid + 1;
+            } else {
+                hi_bk = mid;
+            }
+        }
+        if lo_bk == 0 {
+            return Ok(None);
+        }
+        let b_idx = lo_bk - 1;
+        let b = &self.buckets[b_idx];
+        if b.record_count == 0 {
+            return Ok(None);
+        }
+        let bc = to_usize(u64::from(b.block_count))?;
+
+        // O(log blocks_in_bucket) binary search over block first_key using O(1) offset subtable.
+        // Never scans block headers: block header bytes are not read during block location.
+        let mut lo_bl = 0usize;
+        let mut hi_bl = bc;
+        while lo_bl < hi_bl {
+            let mid = lo_bl + (hi_bl - lo_bl) / 2;
+            let fk = self.block_first_key(b, b_idx, mid)?;
+            if fk <= key {
+                lo_bl = mid + 1;
+            } else {
+                hi_bl = mid;
+            }
+        }
+        if lo_bl == 0 {
+            return Ok(None);
+        }
+        let target_block = lo_bl - 1;
+
+        // Exactly one fixed-stride slice supplied to the single point-lookup primitive.
+        let (ls, le, stride) = self.block_record_span(b_idx, target_block, true)?;
+        let rec_slice = self
+            .data
+            .get(ls..le)
+            .ok_or_else(|| invalid("target block record slice out of bounds"))?;
+        let kb = usize::from(self.header.key_bytes);
+        let cw = stride - kb;
+        if let Some(s) = self.stats {
+            s.inc_probe_sorted_slice_calls();
+        }
+        if let Some(byte_off) =
+            probe_sorted_slice(rec_slice, stride, kb, KeyByteOrder::BigEndian, key)
+        {
+            let (_, cnt) = decode_v3_record_at(rec_slice, byte_off, kb, cw)?;
+            return Ok(Some(cnt));
+        }
+        Ok(None)
+    }
+
+    /// O(1) index lookup by global sorted record index via bucket prefix table + block-offset subtable.
+    pub fn entry_at(&self, global_index: u64) -> ProcessingResult<(u128, u64)> {
+        if global_index >= self.header.total_distinct {
+            return Err(invalid(format!(
+                "global record index {} out of range (total_distinct={})",
+                global_index, self.header.total_distinct
+            )));
+        }
+        if self.buckets.is_empty() || self.bucket_prefix_distinct.is_empty() {
+            return Err(invalid("database has no buckets"));
+        }
+        let pos = self
+            .bucket_prefix_distinct
+            .partition_point(|&start| start <= global_index);
+        let b_idx = pos.saturating_sub(1).min(self.buckets.len() - 1);
+        let idx_in_bucket = global_index - self.bucket_prefix_distinct[b_idx];
+        let dbk = u64::from(self.header.default_block_keys);
+        let block_idx = to_usize(idx_in_bucket / dbk)?;
+        let in_block = to_usize(idx_in_bucket % dbk)?;
+        let (ls, le, stride) = self.block_record_span(b_idx, block_idx, false)?;
+        let kb = usize::from(self.header.key_bytes);
+        let cw = stride - kb;
+        let rec_slice = self
+            .data
+            .get(ls..le)
+            .ok_or_else(|| invalid("entry block slice out of bounds"))?;
+        decode_v3_record_at(rec_slice, in_block * stride, kb, cw)
+    }
+
+    /// Stream records in global index `[start, end)` block-by-block without materializing or
+    /// doing per-record bucket binary searches.
+    pub fn for_each_range<F: FnMut(u128, u64) -> ProcessingResult<()>>(
+        &self,
+        start: u64,
+        end: u64,
+        visit: &mut F,
+    ) -> ProcessingResult<()> {
+        let end = end.min(self.header.total_distinct);
+        if start >= end || self.buckets.is_empty() {
+            return Ok(());
+        }
+        let pos = self.bucket_prefix_distinct.partition_point(|&s| s <= start);
+        let mut bi = pos.saturating_sub(1).min(self.buckets.len() - 1);
+        let dbk = u64::from(self.header.default_block_keys);
+        let kb = usize::from(self.header.key_bytes);
+        while bi < self.buckets.len() {
+            let b_start_g = self.bucket_prefix_distinct[bi];
+            if b_start_g >= end {
+                break;
+            }
+            let b_rec = self.buckets[bi].record_count;
+            let b_end_g = b_start_g
+                .checked_add(b_rec)
+                .ok_or_else(|| invalid("bucket global end overflow"))?;
+            let local_lo = start.max(b_start_g) - b_start_g;
+            let local_hi = end.min(b_end_g) - b_start_g;
+            if local_lo < local_hi {
+                let first_blk = to_usize(local_lo / dbk)?;
+                let last_blk = to_usize((local_hi - 1) / dbk)?;
+                for blk in first_blk..=last_blk {
+                    let (ls, le, stride) = self.block_record_span(bi, blk, false)?;
+                    let rec_slice = self
+                        .data
+                        .get(ls..le)
+                        .ok_or_else(|| invalid("block slice out of bounds"))?;
+                    let cw = stride - kb;
+                    let blk_first_local = u64::try_from(blk)
+                        .map_err(|_| invalid("block index u64 conversion"))?
+                        .checked_mul(dbk)
+                        .ok_or_else(|| invalid("block record base overflow"))?;
+                    for r in 0..(le - ls) / stride {
+                        let local_idx = blk_first_local
+                            .checked_add(u64::try_from(r).map_err(|_| invalid("r u64"))?)
+                            .ok_or_else(|| invalid("local index overflow"))?;
+                        if local_idx < local_lo || local_idx >= local_hi {
+                            continue;
+                        }
+                        let (key, cnt) = decode_v3_record_at(rec_slice, r * stride, kb, cw)?;
+                        visit(key, cnt)?;
+                    }
+                }
+            }
+            bi += 1;
+        }
+        Ok(())
+    }
+}
+
 /// Validated read-only mmap handle for uncompressed (`codec=none`) v3 databases.
 pub struct V3FileReader {
-    mmap: Mmap,
-    _file: File,
-    header: V3Header,
-    metadata: V3Metadata,
-    buckets: Vec<V3BucketEntry>,
-    block_rel_offsets: Vec<u32>,
-    bucket_block_start: Vec<usize>,
-    bucket_prefix_distinct: Vec<u64>,
-    info_view: DatabaseHeader,
+    pub(crate) mmap: Mmap,
+    pub(crate) _file: File,
+    pub(crate) header: V3Header,
+    pub(crate) metadata: V3Metadata,
+    pub(crate) buckets: Vec<V3BucketEntry>,
+    pub(crate) block_rel_offsets: Vec<u32>,
+    pub(crate) bucket_block_start: Vec<usize>,
+    pub(crate) bucket_prefix_distinct: Vec<u64>,
+    pub(crate) info_view: DatabaseHeader,
+    pub(crate) stats: IndexStatsAtomic,
 }
 
 impl std::fmt::Debug for V3FileReader {
@@ -1204,7 +1548,41 @@ impl V3FileReader {
             bucket_block_start: parsed.bucket_block_start,
             bucket_prefix_distinct: parsed.bucket_prefix_distinct,
             info_view,
+            stats: IndexStatsAtomic::default(),
         })
+    }
+
+    pub fn index_stats(&self) -> V3IndexStats {
+        self.stats.snapshot()
+    }
+
+    pub fn reset_index_stats(&self) {
+        self.stats.reset();
+    }
+
+    pub(crate) fn slice_view<'a>(
+        &'a self,
+        data: &'a [u8],
+        data_base_offset: u64,
+        stats: Option<&'a IndexStatsAtomic>,
+    ) -> V3SliceView<'a> {
+        V3SliceView {
+            data,
+            data_base_offset,
+            header: &self.header,
+            buckets: &self.buckets,
+            block_rel_offsets: &self.block_rel_offsets,
+            bucket_block_start: &self.bucket_block_start,
+            bucket_prefix_distinct: &self.bucket_prefix_distinct,
+            stats,
+        }
+    }
+
+    pub(crate) fn mmap_slice_view<'a>(
+        &'a self,
+        stats: Option<&'a IndexStatsAtomic>,
+    ) -> V3SliceView<'a> {
+        self.slice_view(&self.mmap, 0, stats)
     }
 
     pub fn header(&self) -> &V3Header {
@@ -1261,101 +1639,16 @@ impl V3FileReader {
         Ok((block_abs, cw, rec_cnt))
     }
 
-    fn decode_in_bucket(&self, b_idx: usize, idx_in_bucket: u64) -> ProcessingResult<(u128, u64)> {
-        let b = *self
-            .buckets
-            .get(b_idx)
-            .ok_or_else(|| invalid("bucket index out of range"))?;
-        if idx_in_bucket >= b.record_count {
-            return Err(invalid("in-bucket record index out of range"));
-        }
-        let dbk = u64::from(self.header.default_block_keys);
-        let block_idx = to_usize(idx_in_bucket / dbk)?;
-        let in_block = to_usize(idx_in_bucket % dbk)?;
-        let (block_abs, cw, rec_cnt) = self.block_header_at(b_idx, block_idx)?;
-        if usize::from(rec_cnt) <= in_block {
-            return Err(invalid("record position exceeds block record_count"));
-        }
-        let kb = usize::from(self.header.key_bytes);
-        let stride = kb + usize::from(cw);
-        let rec_off = block_abs
-            .checked_add(V3_BLOCK_HEADER_SIZE)
-            .and_then(|v| v.checked_add(in_block * stride))
-            .ok_or_else(|| invalid("record offset overflow"))?;
-        let key_bytes = need(&self.mmap, rec_off, kb)?;
-        let mut full = [0u8; 16];
-        full[16 - kb..].copy_from_slice(key_bytes);
-        let key = u128::from_be_bytes(full);
-        let count_off = rec_off
-            .checked_add(kb)
-            .ok_or_else(|| invalid("count offset overflow"))?;
-        let cbytes = need(&self.mmap, count_off, usize::from(cw))?;
-        let count = match cw {
-            1 => u64::from(cbytes[0]),
-            2 => u64::from(u16::from_le_bytes([cbytes[0], cbytes[1]])),
-            4 => u64::from(rd_u32(cbytes, 0)?),
-            8 => rd_u64(cbytes, 0)?,
-            _ => return Err(invalid("corrupt count_width in block")),
-        };
-        if count == 0 {
-            return Err(invalid("v3 stored record count must be >= 1 (found 0)"));
-        }
-        Ok((key, count))
-    }
-
     /// O(log bucket_count) global-index lookup to bucket + O(1) block-offset record access.
     pub fn entry_at(&self, global_index: u64) -> ProcessingResult<(u128, u64)> {
-        if global_index >= self.header.total_distinct {
-            return Err(invalid(format!(
-                "global record index {} out of range (total_distinct={})",
-                global_index, self.header.total_distinct
-            )));
-        }
-        if self.bucket_prefix_distinct.is_empty() {
-            return Err(invalid("database has no buckets"));
-        }
-        let pos = self
-            .bucket_prefix_distinct
-            .partition_point(|&start| start <= global_index);
-        let b_idx = pos.saturating_sub(1).min(self.buckets.len() - 1);
-        let idx_in_bucket = global_index - self.bucket_prefix_distinct[b_idx];
-        self.decode_in_bucket(b_idx, idx_in_bucket)
+        self.mmap_slice_view(None).entry_at(global_index)
     }
 
-    /// Point query by 2-bit encoded key: O(log bucket_count) + O(log record_count_in_bucket)
-    /// using direct block-offset jumps (never linear block scans).
+    /// Point query by 2-bit encoded key: O(log bucket_count) bucket binary search +
+    /// O(log blocks_in_bucket) block binary search via O(1) block-offset subtable +
+    /// one `probe_sorted_slice` inside the target block. Never linearly scans block headers.
     pub fn probe(&self, key: u128) -> ProcessingResult<Option<u64>> {
-        if self.buckets.is_empty() || !key_in_k_range(key, self.header.kmer_size) {
-            return Ok(None);
-        }
-        let pp = self.buckets.partition_point(|b| b.first_key <= key);
-        if pp == 0 {
-            return Ok(None);
-        }
-        let b_idx = pp - 1;
-        let b = &self.buckets[b_idx];
-        if b.record_count == 0 {
-            return Ok(None);
-        }
-        // Binary search over record positions inside the bucket via O(1) block-offset reads.
-        let mut lo: u64 = 0;
-        let mut hi: u64 = b.record_count;
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let (mk, _) = self.decode_in_bucket(b_idx, mid)?;
-            if mk < key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        if lo < b.record_count {
-            let (mk, mc) = self.decode_in_bucket(b_idx, lo)?;
-            if mk == key {
-                return Ok(Some(mc));
-            }
-        }
-        Ok(None)
+        self.mmap_slice_view(Some(&self.stats)).probe(key)
     }
 
     /// Point query by DNA string, honoring database canonical mode (uppercases input; returns
@@ -1386,38 +1679,8 @@ impl V3FileReader {
         &self,
         mut visit: F,
     ) -> ProcessingResult<()> {
-        for b_idx in 0..self.buckets.len() {
-            let b = self.buckets[b_idx];
-            let bc = to_usize(u64::from(b.block_count))?;
-            for block_idx in 0..bc {
-                let (block_abs, cw, rec_cnt) = self.block_header_at(b_idx, block_idx)?;
-                let kb = usize::from(self.header.key_bytes);
-                let stride = kb + usize::from(cw);
-                for r in 0..usize::from(rec_cnt) {
-                    let rec_off = block_abs
-                        .checked_add(V3_BLOCK_HEADER_SIZE + r * stride)
-                        .ok_or_else(|| invalid("record offset overflow"))?;
-                    let kb_slice = need(&self.mmap, rec_off, kb)?;
-                    let mut full = [0u8; 16];
-                    full[16 - kb..].copy_from_slice(kb_slice);
-                    let key = u128::from_be_bytes(full);
-                    let count_off = rec_off + kb;
-                    let cb = need(&self.mmap, count_off, usize::from(cw))?;
-                    let cnt = match cw {
-                        1 => u64::from(cb[0]),
-                        2 => u64::from(u16::from_le_bytes([cb[0], cb[1]])),
-                        4 => u64::from(rd_u32(cb, 0)?),
-                        8 => rd_u64(cb, 0)?,
-                        _ => return Err(invalid("invalid count_width")),
-                    };
-                    if cnt == 0 {
-                        return Err(invalid("v3 stored record count must be >= 1 (found 0)"));
-                    }
-                    visit(key, cnt)?;
-                }
-            }
-        }
-        Ok(())
+        self.mmap_slice_view(None)
+            .for_each_range(0, self.header.total_distinct, &mut visit)
     }
 
     pub fn collect_sorted_pairs(&self) -> ProcessingResult<Vec<(u128, u64)>> {

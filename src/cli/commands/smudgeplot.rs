@@ -5,11 +5,14 @@ use anyhow::{anyhow, bail, Context, Result};
 
 use crate::cli::args::{SmuInputFormat, SmudgeplotArgs};
 use crate::database::format::RKDatabase;
+use crate::database::format_v3::V3FileReader;
+use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind};
 use crate::error::ProcessingError;
 use crate::report::{self, smudgeplot as smudgeplot_report};
 use crate::smudgeplot::{
-    analyze_smudges_with_refine, hetmer_histogram_from_rkdb, local_aggregation, LambdaGridConfig,
-    LocalAggregationConfig, PairSearchConfig, SmuRow, SmuTable,
+    analyze_smudges_with_refine, hetmer_histogram_from_rkdb, hetmer_histogram_from_u64_entries,
+    local_aggregation, LambdaGridConfig, LocalAggregationConfig, PairSearchConfig, SmuRow,
+    SmuTable,
 };
 
 pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
@@ -26,26 +29,50 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
         mask_errors: !args.no_mask_errors,
     };
     let (table, metadata) = if let Some(database_path) = &args.database {
-        let database = RKDatabase::from_file_path(database_path)
-            .map_err(|error| anyhow::anyhow!(error.to_string()))
-            .with_context(|| format!("cannot read RKDB {}", database_path.display()))?;
         let pair_search = PairSearchConfig {
             min_count: args.lower_count.expect("validated for database"),
             sum_max: args.max_pair_coverage,
             oriented_pair_counting: !args.canonical_pairs,
             legacy_exclude_minor_500: args.legacy_exclude_minor_500,
         };
-        let table = hetmer_histogram_from_rkdb(&database, &pair_search)
-            .context("RKDB pair extraction failed")?;
-        let metadata = smudgeplot_report::RunMetadata {
-            input_kind: "rkdb",
-            raw_input_rows: database.entries.len(),
-            database_kmer_size: Some(database.header.kmer_size),
-            database_entries: Some(database.entries.len()),
-            pair_search: Some(pair_search),
-            local_config,
-        };
-        (table, metadata)
+        if matches!(
+            detect_database_file_kind(database_path),
+            Ok(DatabaseFileKind::BinaryV3)
+        ) {
+            // Phase 20b: stream v3 pairs with exact u64 counts without materializing v2 u32 RKDatabase.
+            // `?` converts ProcessingError into anyhow preserving downcast (rc=4 + hint on archives).
+            let vr = V3FileReader::open(database_path)?;
+            let k = vr.header().kmer_size;
+            let total_distinct = vr.header().total_distinct;
+            let pairs = vr.collect_sorted_pairs()?;
+            let table = hetmer_histogram_from_u64_entries(usize::from(k), pairs, &pair_search)
+                .context("RKDB v3 pair extraction failed")?;
+            let rows_usize = usize::try_from(total_distinct).unwrap_or(usize::MAX);
+            let metadata = smudgeplot_report::RunMetadata {
+                input_kind: "rkdb",
+                raw_input_rows: rows_usize,
+                database_kmer_size: Some(u8::try_from(k).unwrap_or(u8::MAX)),
+                database_entries: Some(rows_usize),
+                pair_search: Some(pair_search),
+                local_config,
+            };
+            (table, metadata)
+        } else {
+            let database = RKDatabase::from_file_path(database_path)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
+                .with_context(|| format!("cannot read RKDB {}", database_path.display()))?;
+            let table = hetmer_histogram_from_rkdb(&database, &pair_search)
+                .context("RKDB pair extraction failed")?;
+            let metadata = smudgeplot_report::RunMetadata {
+                input_kind: "rkdb",
+                raw_input_rows: database.entries.len(),
+                database_kmer_size: Some(database.header.kmer_size),
+                database_entries: Some(database.entries.len()),
+                pair_search: Some(pair_search),
+                local_config,
+            };
+            (table, metadata)
+        }
     } else {
         let smu_path = args.smu.as_ref().expect("validated SMU input");
         let content = std::fs::read_to_string(smu_path)

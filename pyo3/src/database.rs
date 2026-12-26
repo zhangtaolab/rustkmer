@@ -396,7 +396,7 @@ impl PyDatabase {
             .unwrap_or(0);
         Ok(PyQueryResult {
             kmer: kmer.to_ascii_uppercase(),
-            count: u64::from(count),
+            count,
             found: count > 0,
         })
     }
@@ -477,7 +477,7 @@ impl PyDatabase {
             let entry = self.reader.entry_at(idx).map_err(py_invalid)?;
             let item = PyQueryResult {
                 kmer: decode_kmer_u128(entry.kmer, k),
-                count: u64::from(entry.count),
+                count: entry.count,
                 found: entry.count > 0,
             };
             py_list.append(Py::new(py, item)?)?;

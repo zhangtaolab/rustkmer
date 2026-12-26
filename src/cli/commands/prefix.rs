@@ -8,7 +8,9 @@ use std::path::Path;
 
 use crate::cli::args::Args;
 use crate::database::format::RKDatabase;
-use crate::database::prefix_query_optimized::MemoryBlockInfo;
+use crate::database::prefix_query_optimized::{MemoryBlockInfo, OptimizedPrefixResult};
+use crate::database::reader::DatabaseReader;
+use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind};
 use crate::error::{KmerError, ProcessingError, ProcessingResult};
 
 /// Arguments for prefix query command
@@ -97,52 +99,126 @@ fn execute_prefix_query_impl(args: &PrefixQueryArgs) -> ProcessingResult<()> {
         eprintln!("Loading database: {}", args.database);
     }
 
-    let database = RKDatabase::from_file_path(Path::new(&args.database))
-        .map_err(|e| KmerError::ProcessingError(format!("Failed to load database: {}", e)))?;
-
-    let kmer_size = database.kmer_size();
-
-    // Execute query based on pattern type
+    let db_path = Path::new(&args.database);
+    let is_v3 = db_path.exists()
+        && matches!(
+            detect_database_file_kind(db_path),
+            Ok(DatabaseFileKind::BinaryV3)
+        );
     let start_time = std::time::Instant::now();
-    let result = if args.hybrid
-        || search_pattern.contains('{')
-        || search_pattern.chars().any(|c| c == 'N' || c == 'n')
-    {
-        if !args.quiet {
-            eprintln!("Executing pattern search for: {}", search_pattern);
-        }
 
-        use crate::database::prefix_query_optimized::extract_hybrid_by_pattern;
-
-        extract_hybrid_by_pattern(&database, &search_pattern.to_uppercase())?
-    } else {
-        // Simple prefix search mode
-        let prefix_len = search_pattern.len();
-
-        if prefix_len > kmer_size {
-            return Err(ProcessingError::invalid_input(format!(
-                "Prefix length ({}) must not exceed k-mer size ({})",
-                prefix_len, kmer_size
-            )));
-        }
-
-        if !search_pattern
-            .chars()
-            .all(|c| matches!(c.to_ascii_uppercase(), 'A' | 'T' | 'C' | 'G'))
+    let result: OptimizedPrefixResult = if is_v3 {
+        // Phase 20b: query v3 through unified mmap DatabaseReader (streaming range scan, u64 counts,
+        // zero RKDatabase materialization; gzip archives rejected rc=4 with convert --decompress hint).
+        let reader = DatabaseReader::open(db_path, false)?;
+        let kmer_size = reader.kmer_size();
+        if args.hybrid
+            || search_pattern.contains('{')
+            || search_pattern.chars().any(|c| c == 'N' || c == 'n')
         {
-            return Err(KmerError::ProcessingError(format!(
-                "Pattern contains invalid characters: {}. Only A, T, C, G are allowed.",
-                search_pattern
-            ))
-            .into());
+            if !args.quiet {
+                eprintln!(
+                    "Executing pattern search on RKDB v3 for: {}",
+                    search_pattern
+                );
+            }
+            let matches = reader.query_pattern(&search_pattern.to_uppercase())?;
+            let end_index = matches.len();
+            let total_matches = matches.len();
+            OptimizedPrefixResult {
+                matches,
+                memory_block: MemoryBlockInfo {
+                    start_index: 0,
+                    end_index,
+                    block_size: end_index,
+                    is_sorted: reader.header().sorted,
+                },
+                total_matches,
+                query_time_ms: start_time.elapsed().as_millis() as u64,
+            }
+        } else {
+            let prefix_len = search_pattern.len();
+            if prefix_len > kmer_size {
+                return Err(ProcessingError::invalid_input(format!(
+                    "Prefix length ({}) must not exceed k-mer size ({})",
+                    prefix_len, kmer_size
+                )));
+            }
+            if !search_pattern
+                .chars()
+                .all(|c| matches!(c.to_ascii_uppercase(), 'A' | 'T' | 'C' | 'G'))
+            {
+                return Err(KmerError::ProcessingError(format!(
+                    "Pattern contains invalid characters: {}. Only A, T, C, G are allowed.",
+                    search_pattern
+                ))
+                .into());
+            }
+            if !args.quiet {
+                eprintln!(
+                    "Executing streaming prefix query on RKDB v3 for: {}",
+                    search_pattern
+                );
+            }
+            let r = reader.query_prefix(&search_pattern.to_uppercase())?;
+            let total_matches = r.matches.len();
+            OptimizedPrefixResult {
+                matches: r.matches,
+                memory_block: MemoryBlockInfo {
+                    start_index: r.start_index,
+                    end_index: r.end_index,
+                    block_size: r.block_size,
+                    is_sorted: r.is_sorted,
+                },
+                total_matches,
+                query_time_ms: start_time.elapsed().as_millis() as u64,
+            }
         }
+    } else {
+        let database = RKDatabase::from_file_path(db_path)
+            .map_err(|e| KmerError::ProcessingError(format!("Failed to load database: {}", e)))?;
+        let kmer_size = database.kmer_size();
 
-        if !args.quiet {
-            eprintln!("Executing optimized prefix query for: {}", search_pattern);
+        if args.hybrid
+            || search_pattern.contains('{')
+            || search_pattern.chars().any(|c| c == 'N' || c == 'n')
+        {
+            if !args.quiet {
+                eprintln!("Executing pattern search for: {}", search_pattern);
+            }
+
+            use crate::database::prefix_query_optimized::extract_hybrid_by_pattern;
+
+            extract_hybrid_by_pattern(&database, &search_pattern.to_uppercase())?
+        } else {
+            // Simple prefix search mode
+            let prefix_len = search_pattern.len();
+
+            if prefix_len > kmer_size {
+                return Err(ProcessingError::invalid_input(format!(
+                    "Prefix length ({}) must not exceed k-mer size ({})",
+                    prefix_len, kmer_size
+                )));
+            }
+
+            if !search_pattern
+                .chars()
+                .all(|c| matches!(c.to_ascii_uppercase(), 'A' | 'T' | 'C' | 'G'))
+            {
+                return Err(KmerError::ProcessingError(format!(
+                    "Pattern contains invalid characters: {}. Only A, T, C, G are allowed.",
+                    search_pattern
+                ))
+                .into());
+            }
+
+            if !args.quiet {
+                eprintln!("Executing optimized prefix query for: {}", search_pattern);
+            }
+
+            use crate::database::prefix_query_optimized::extract_prefix_optimized;
+            extract_prefix_optimized(&database, &search_pattern.to_uppercase())?
         }
-
-        use crate::database::prefix_query_optimized::extract_prefix_optimized;
-        extract_prefix_optimized(&database, &search_pattern.to_uppercase())?
     };
     let query_time = start_time.elapsed();
 

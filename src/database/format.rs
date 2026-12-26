@@ -563,9 +563,21 @@ impl RKDatabase {
     /// Load database from file path via the real read-only mmap `DatabaseReader`.
     pub fn from_file_path_mapped(path: &std::path::Path) -> crate::error::ProcessingResult<Self> {
         let reader = crate::database::reader::DatabaseReader::open(path, false)?;
+        if reader.header().version != 2 {
+            return Err(crate::error::ProcessingError::invalid_input(
+                "RKDatabase holds u32 counts and loads RKDB v2 only; use DatabaseReader or V3FileReader for RKDB v3 u64 counts",
+            ));
+        }
         let mut entries = Vec::with_capacity(reader.header().total_kmers as usize);
         for idx in 0..reader.header().total_kmers {
-            entries.push(reader.entry_at(idx)?);
+            let e = reader.entry_at(idx)?;
+            let c = u32::try_from(e.count).map_err(|_| {
+                crate::error::ProcessingError::overflow("v2 mapped entry count exceeds u32::MAX")
+            })?;
+            entries.push(KmerEntry {
+                kmer: e.kmer,
+                count: c,
+            });
         }
         Ok(Self {
             header: reader.header().clone(),
