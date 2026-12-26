@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use crate::cli::args::Args;
 use crate::count::{CountEngine, CountResult, EngineConfig, SequenceKind};
 use crate::database::format::{DatabaseHeader, DATABASE_MAGIC, DATABASE_VERSION};
-use crate::error::{KmerError, ProcessingResult};
+use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::hash::filtering::CountFilter;
 use crate::io::discovery::{DiscoveryConfig, FileDiscovery};
 use crate::io::fasta::validate_fasta_file;
@@ -83,6 +83,35 @@ pub(crate) fn detect_sequence_kind(path: &Path) -> ProcessingResult<SequenceKind
 
 /// Execute the count command
 pub fn execute_count(args: &Args) -> ProcessingResult<()> {
+    // Phase 20a: `--format-version 3` preflight must run before compact-engine dispatch
+    // so incompatible flag combinations fail cleanly with usage exit code 2.
+    if let crate::cli::args::Commands::Count {
+        format_version,
+        no_sort,
+        format,
+        engine,
+        ..
+    } = &args.command
+    {
+        if format_version.unwrap_or(2) == 3 {
+            if *no_sort {
+                return Err(ProcessingError::usage(
+                    "v3 databases are always lexicographically sorted; use --format-version 2 for legacy unsorted output",
+                ));
+            }
+            if format == "text" {
+                return Err(ProcessingError::usage(
+                    "--format-version 3 writes binary RKDB v3 databases; use --format binary",
+                ));
+            }
+            if matches!(engine, crate::cli::args::EngineArg::Compact) {
+                return Err(ProcessingError::usage(
+                    "--format-version 3 requires the default --engine countengine backend; --engine compact writes legacy v2",
+                ));
+            }
+        }
+    }
+
     // Dual-backend dispatch: `--engine compact` routes to the additive compact
     // backend; the default (`countengine`) falls through to the unchanged
     // CountEngine implementation below.
@@ -113,9 +142,10 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             sort: _sort,
             no_sort,
             threads,
-            min_count: _,
-            max_count: _,
+            min_count,
+            max_count,
             show_warnings,
+            format_version,
             engine: _engine,
             strict_engine: _,
         } => {
@@ -322,14 +352,25 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                         )?;
                     }
                     _ => {
-                        output_binary_format(
-                            count_result,
-                            output_path,
-                            *quiet,
-                            should_sort,
-                            &filter,
-                            resolved_threads,
-                        )?;
+                        if format_version.unwrap_or(2) == 3 {
+                            let v3_opts = V3WriteOptions {
+                                input_paths: &files_to_process,
+                                kmer_size: *k as u16,
+                                canonical: *canonical,
+                                min_count: *min_count,
+                                max_count: *max_count,
+                            };
+                            output_v3_format(count_result, output_path, *quiet, &filter, &v3_opts)?;
+                        } else {
+                            output_binary_format(
+                                count_result,
+                                output_path,
+                                *quiet,
+                                should_sort,
+                                &filter,
+                                resolved_threads,
+                            )?;
+                        }
                     }
                 }
             }
@@ -539,8 +580,68 @@ thread_local! {
     static COMMIT_TIME_S: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
 
+struct V3WriteOptions<'a> {
+    input_paths: &'a [std::path::PathBuf],
+    kmer_size: u16,
+    canonical: bool,
+    min_count: Option<u64>,
+    max_count: Option<u64>,
+}
+
+/// Write Phase 20a canonical RKDB v3 output (lexicographically sorted, exact u64 counts,
+/// deterministic TLV metadata and provenance). v3 is always sorted.
+fn output_v3_format(
+    count_result: CountResult,
+    output_path: &Path,
+    quiet: bool,
+    filter: &Option<CountFilter>,
+    opts: &V3WriteOptions<'_>,
+) -> ProcessingResult<()> {
+    use std::io::Write as _;
+
+    if !quiet {
+        eprintln!("Writing results in canonical RKDB v3 format...");
+    }
+    let pairs_u32 = count_result.into_filtered_pairs(filter);
+    let mut pairs: Vec<(u128, u64)> = Vec::with_capacity(pairs_u32.len());
+    for (k, c) in pairs_u32 {
+        if c > 0 {
+            pairs.push((k, u64::from(c)));
+        }
+    }
+    pairs.par_sort_unstable_by_key(|p| p.0);
+
+    let mut meta = crate::database::format_v3::V3Metadata::new(opts.kmer_size, opts.canonical)?;
+    meta.min_count = opts.min_count;
+    meta.max_count = opts.max_count;
+    meta.input_digests = crate::database::format_v3::sha256_and_size_of_files(opts.input_paths)?;
+
+    if output_path.as_os_str() == "-" {
+        let bytes = crate::database::format_v3::v3_bytes_from_sorted_pairs(
+            opts.kmer_size,
+            opts.canonical,
+            meta,
+            pairs,
+        )?;
+        let mut out = std::io::stdout().lock();
+        out.write_all(&bytes)?;
+        out.flush()?;
+    } else {
+        crate::database::format_v3::write_v3_sorted_to_file(
+            output_path,
+            opts.kmer_size,
+            opts.canonical,
+            meta,
+            pairs,
+        )?;
+    }
+    if !quiet {
+        eprintln!("Completed writing RKDB v3 database");
+    }
+    Ok(())
+}
+
 /// Output results in RKDB format.
-///
 /// Consumes the count result: pairs are collected once (each partition table
 /// released as it drains), sorted in place when requested, then streamed one
 /// record at a time through the FROZEN `format.rs` header/entry writers.

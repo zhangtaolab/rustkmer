@@ -4,10 +4,12 @@
 //! support for indexed binary format and high-performance query operations.
 
 pub mod format;
+pub mod format_v3;
 pub mod index;
 pub mod memory;
 pub mod merge_config;
 pub mod merge_error;
+pub mod pairs_io;
 pub mod pattern;
 pub mod prefix_cache_merge;
 pub mod prefix_query;

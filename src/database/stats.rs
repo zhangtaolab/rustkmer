@@ -41,10 +41,10 @@ pub struct DatabaseStatistics {
     pub unique_kmers: u64,
 
     /// Minimum k-mer count found
-    pub min_count: u32,
+    pub min_count: u64,
 
     /// Maximum k-mer count found
-    pub max_count: u32,
+    pub max_count: u64,
 
     /// Average count across all unique k-mers
     pub mean_count: f64,
@@ -55,7 +55,7 @@ pub struct DatabaseStatistics {
     /// Frequency distribution (count -> number of k-mers with that count)
     /// Only included if requested via --detailed flag
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub frequency_distribution: Option<Vec<(u32, u64)>>,
+    pub frequency_distribution: Option<Vec<(u64, u64)>>,
 
     /// Processing metadata
     #[serde(serialize_with = "serialize_duration")]
@@ -165,12 +165,12 @@ pub struct StreamingStatsProcessor {
     /// Basic running statistics
     total_kmers: u64,
     unique_kmers: u64,
-    min_count: u32,
-    max_count: u32,
+    min_count: u64,
+    max_count: u64,
     sum_counts: u128, // Use u128 to prevent overflow
 
     /// Frequency histogram with size limit
-    frequency_histogram: HashMap<u32, u64>,
+    frequency_histogram: HashMap<u64, u64>,
 
     /// Configuration
     config: StatsConfiguration,
@@ -183,7 +183,7 @@ impl StreamingStatsProcessor {
             tdigest: tdigest::TDigest::default(),
             total_kmers: 0,
             unique_kmers: 0,
-            min_count: u32::MAX,
+            min_count: u64::MAX,
             max_count: 0,
             sum_counts: 0,
             frequency_histogram: HashMap::new(),
@@ -192,8 +192,8 @@ impl StreamingStatsProcessor {
     }
 
     /// Add a k-mer count to the statistics
-    pub fn add_count(&mut self, count: u32) -> Result<()> {
-        self.total_kmers += count as u64;
+    pub fn add_count(&mut self, count: u64) -> Result<()> {
+        self.total_kmers += count;
         self.unique_kmers += 1;
         self.min_count = self.min_count.min(count);
         self.max_count = self.max_count.max(count);
@@ -226,13 +226,25 @@ impl StreamingStatsProcessor {
     }
 
     /// Generate complete frequency distribution with zero-filling
-    pub fn frequency_distribution(&self) -> Option<Vec<(u32, u64)>> {
+    pub fn frequency_distribution(&self) -> Option<Vec<(u64, u64)>> {
         if !self.config.detailed {
             return None;
         }
 
         if self.unique_kmers == 0 {
             return None;
+        }
+
+        // Guard against multi-billion-entry dense loops when count range exceeds max_bins:
+        // fall back to sorted observed bins only (dense behavior unchanged for normal ranges).
+        if self.max_count.saturating_sub(self.min_count) > self.config.max_bins as u64 {
+            let mut sparse: Vec<(u64, u64)> = self
+                .frequency_histogram
+                .iter()
+                .map(|(&k, &v)| (k, v))
+                .collect();
+            sparse.sort_unstable_by_key(|p| p.0);
+            return Some(sparse);
         }
 
         let mut distribution = Vec::new();

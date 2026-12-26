@@ -430,6 +430,10 @@ pub enum Commands {
         #[arg(help = "Filter out k-mers with count above this threshold")]
         max_count: Option<u64>,
 
+        /// Output RKDB binary format version: 2 (legacy default in 0.6.x) or 3 (canonical sorted v3 with exact u64 counts). v3 always writes sorted binary output.
+        #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
+        format_version: Option<u16>,
+
         /// Counting backend engine (default: countengine)
         #[arg(long = "engine", value_enum, default_value = "countengine")]
         engine: EngineArg,
@@ -600,6 +604,12 @@ pub enum Commands {
 
     /// Merge multiple RKDB databases
     Merge(crate::cli::commands::merge::MergeArgs),
+
+    /// Convert between RKDB v2 and v3, or compress/decompress v3 archives
+    Convert(crate::cli::commands::convert::ConvertArgs),
+
+    /// Show RKDB v2/v3 metadata and v3 provenance information
+    Info(crate::cli::commands::info::InfoArgs),
 
     /// Calculate statistics for a k-mer database
     Stats {

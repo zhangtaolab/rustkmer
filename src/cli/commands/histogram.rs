@@ -18,7 +18,7 @@ struct HistogramSummary {
     kmer_size: u8,
     distinct_entries: u64,
     weighted_kmer_total: u128,
-    max_coverage: u32,
+    max_coverage: u64,
 }
 
 /// Execute the histogram command.
@@ -51,7 +51,45 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_database(path: &Path) -> anyhow::Result<(BTreeMap<u32, u64>, HistogramSummary)> {
+fn read_database(path: &Path) -> anyhow::Result<(BTreeMap<u64, u64>, HistogramSummary)> {
+    if matches!(
+        crate::database::detect_database_file_kind(path).map_err(|e| anyhow!(e.to_string()))?,
+        crate::database::DatabaseFileKind::BinaryV3
+    ) {
+        let r = crate::database::format_v3::V3FileReader::open(path).map_err(|e| anyhow!(e))?;
+        let h = r.header();
+        let kmer_size = h.kmer_size as u8;
+        let distinct_total = h.total_distinct;
+        let mut frequencies = BTreeMap::<u64, u64>::new();
+        r.for_each_entry(|_key, count| {
+            let f = frequencies.entry(count).or_insert(0);
+            *f = f.checked_add(1).ok_or_else(|| {
+                crate::error::ProcessingError::overflow("histogram frequency overflow")
+            })?;
+            Ok(())
+        })
+        .map_err(|e| anyhow!(e))?;
+        let mut weighted_kmer_total = 0_u128;
+        for (&coverage, &frequency) in &frequencies {
+            let weighted = u128::from(coverage)
+                .checked_mul(u128::from(frequency))
+                .ok_or_else(|| anyhow!("Weighted k-mer total overflow at coverage {coverage}"))?;
+            weighted_kmer_total = weighted_kmer_total
+                .checked_add(weighted)
+                .ok_or_else(|| anyhow!("Weighted k-mer total overflow"))?;
+        }
+        let max_coverage = frequencies.keys().next_back().copied().unwrap_or(0);
+        return Ok((
+            frequencies,
+            HistogramSummary {
+                kmer_size,
+                distinct_entries: distinct_total,
+                weighted_kmer_total,
+                max_coverage,
+            },
+        ));
+    }
+
     let file = File::open(path)
         .with_context(|| format!("Failed to open RKDB database {}", path.display()))?;
     let mut reader = BufReader::new(file);
@@ -64,14 +102,14 @@ fn read_database(path: &Path) -> anyhow::Result<(BTreeMap<u32, u64>, HistogramSu
         .seek(SeekFrom::Start(header.data_offset))
         .context("Failed to seek to the RKDB data section")?;
 
-    let mut frequencies = BTreeMap::<u32, u64>::new();
+    let mut frequencies = BTreeMap::<u64, u64>::new();
     for index in 0..header.total_kmers {
         let entry = KmerEntry::read_from(&mut reader)
             .with_context(|| format!("Failed to read RKDB entry {index}"))?;
         if entry.count == 0 {
             bail!("Invalid RKDB entry {index}: k-mer count must be positive");
         }
-        let frequency = frequencies.entry(entry.count).or_insert(0);
+        let frequency = frequencies.entry(u64::from(entry.count)).or_insert(0);
         *frequency = frequency
             .checked_add(1)
             .ok_or_else(|| anyhow!("Frequency overflow at coverage {}", entry.count))?;
@@ -163,7 +201,7 @@ fn read_sequences(
     inputs: &[PathBuf],
     k: usize,
     canonical: bool,
-) -> anyhow::Result<(BTreeMap<u32, u64>, HistogramSummary)> {
+) -> anyhow::Result<(BTreeMap<u64, u64>, HistogramSummary)> {
     if !crate::cli::common_args::is_valid_k(k) {
         return Err(anyhow!(crate::cli::common_args::k_range_error_message(k)));
     }
@@ -189,12 +227,12 @@ fn read_sequences(
         }
     }
 
-    let mut frequencies = BTreeMap::<u32, u64>::new();
+    let mut frequencies = BTreeMap::<u64, u64>::new();
     for &count in counts.values() {
         if count == 0 {
             continue;
         }
-        let frequency = frequencies.entry(count).or_insert(0);
+        let frequency = frequencies.entry(u64::from(count)).or_insert(0);
         *frequency = frequency
             .checked_add(1)
             .ok_or_else(|| anyhow!("Frequency overflow at coverage {count}"))?;
@@ -221,8 +259,8 @@ fn read_sequences(
 
 fn write_histogram(
     output: &Path,
-    frequencies: &BTreeMap<u32, u64>,
-    max_coverage: u32,
+    frequencies: &BTreeMap<u64, u64>,
+    max_coverage: u64,
 ) -> anyhow::Result<()> {
     match fs::symlink_metadata(output) {
         Ok(_) => {

@@ -16,6 +16,29 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Phase 20a — `.rkdb` v3 codec, convert/info, `--format-version`, and `u64` merge/query
+
+- **Frozen v3 format specification** (`docs/rkdb-v3-spec.md`): 64-byte fixed header, `RKMT` deterministic
+  provenance/structural TLV section, 512-key leaf blocks with per-block `count_width` in `{1,2,4,8}`,
+  exact `u64` counts with separate `total_distinct` and `total_observations`, 48-byte bucket directory
+  entries (`first_key` full `u128` LE for `k <= 64`) plus packed `u32` relative block-offset subtable
+  for O(1) block lookup.
+- **Pure safe byte-slice codec and validated mmap reader** (`src/database/format_v3.rs`): streaming
+  `V3Writer`, `V3FileReader` with full header/TLV/directory/block-header validation on open (no half
+  output on corrupt structures), O(log) point lookup, `u64` counts (`>= 1` enforced), and no `bincode`
+  or C/C++ (`check_zero_c.py` PASS).
+- **New subcommands**: `convert` (v2/v3/text conversions, byte-identical uncompressed v3→v3 fixed point
+  preserving metadata, pure-Rust `flate2` gzip `--compress`/`--decompress` with exact uncompressed size
+  and SHA-256 verification and byte-identical restore, `--no-clobber` exit code 3) and `info` (text and
+  `--format json` metadata, deterministic provenance SHA-256 digests, and non-file runtime context).
+- **`--format-version <2|3>`** on `count` and `merge` (default remains `2` in `0.6.x` and is byte-identical
+  to previous default v2; `--format-version 3` implies sorted binary v3 and rejects `--no-sort`,
+  `--format text`, or `--engine compact` with usage exit code `2`). Exact `u64` merge sums on v3 output
+  (`5_000_000_000` verified); v2 target with merged counts above `u32::MAX` fails with overflow exit code `5`.
+- **Transparent v3 reads and `u64` query/stats**: `query`, `dump`, `stats`, `histogram`, and `info` read
+  uncompressed v3 directly (compressed archives fail cleanly with rc `4` and a `convert --decompress`
+  hint in point/dump/stats readers); `PyQueryResult.count` widened to `u64`.
+
 ### Phase 19 — Parallel pipeline, SIMD encoding, SoA table, and multi-tool benchmark gates
 
 - **Dense table layout (`k <= 32`)**: two-choice cuckoo 16-slot bucket SoA table with SWAR 4-bit tags
