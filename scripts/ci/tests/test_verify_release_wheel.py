@@ -24,6 +24,16 @@ def make_fake_wheel(root: Path, name: str, ver: str = "0.6.0", ext: str = ".so")
 
 
 class VerifyWheelTests(unittest.TestCase):
+    def test_resolve_python_exe_appends_exe_on_windows(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            exe = Path(td) / "python.exe"
+            exe.write_bytes(b"")
+            with patch.object(sys, "platform", "win32"):
+                got = vw.resolve_python_exe(str(exe.with_suffix("")))
+            self.assertTrue(got.lower().endswith("python.exe"))
+
     def test_linux_like_wheel_static_ok_and_version_mismatch_fails(self):
         with tempfile.TemporaryDirectory() as td:
             whl = make_fake_wheel(Path(td), "rustkmer-0.6.0-cp311-cp311-linux_x86_64.whl")

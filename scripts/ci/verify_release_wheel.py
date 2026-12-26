@@ -20,6 +20,14 @@ import zipfile
 from pathlib import Path
 
 
+def resolve_python_exe(python_exe: str) -> str:
+    p = str(python_exe)
+    if sys.platform.startswith("win"):
+        if not p.lower().endswith(".exe") and Path(p + ".exe").is_file():
+            return p + ".exe"
+    return p
+
+
 def verify_wheel(
     wheel: Path,
     version: str,
@@ -62,6 +70,7 @@ def verify_wheel(
 
     info = {"wheel": wheel.name, "archs": archs, "import_smoke": False}
     if python_exe:
+        python_exe = resolve_python_exe(python_exe)
         r = runner(
             [sys.executable, "-m", "pip", "--python", str(python_exe), "install", "--force-reinstall", "--no-deps", str(wheel)],
             capture_output=True,

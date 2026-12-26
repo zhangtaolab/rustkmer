@@ -290,7 +290,7 @@ jobs:
         run: |
           set -euo pipefail
           WHEEL="$(ls pyo3/dist/rustkmer-*.whl | head -1)"
-          python scripts/ci/verify_release_wheel.py --wheel "$WHEEL" --version "${{ steps.cfg.outputs.version }}" --python "$(command -v python)"
+          python scripts/ci/verify_release_wheel.py --wheel "$WHEEL" --version "${{ steps.cfg.outputs.version }}" --python "$(python -c 'import sys; print(sys.executable)')"
       - uses: actions/upload-artifact@v4
         with:
           name: pypi-wheel-${{ matrix.platform }}-${{ matrix.py }}
