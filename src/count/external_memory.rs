@@ -22,8 +22,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
-
-use hashbrown::HashMap;
+use std::time::Instant;
 
 use crate::database::format::DatabaseHeader;
 use crate::database::format_v3::{
@@ -43,6 +42,9 @@ pub const MAX_SPLIT_DEPTH: u32 = 24;
 
 /// Minimum accepted `--memory` budget for CLI / executor (parser itself accepts any positive bytes).
 pub const MIN_BUDGET_BYTES: u64 = 4 * 1024 * 1024;
+
+type GroupRunEncoded = (usize, Vec<u8>, Vec<(usize, u64, u64)>);
+type BatchBuffer = (Vec<u8>, Vec<(u32, u32)>);
 
 const MAX_FANIN: usize = 128;
 static STATIC_NEXT_TMP: AtomicU64 = AtomicU64::new(1);
@@ -288,7 +290,7 @@ fn read_rss_anon_bytes() -> Option<u64> {
     None
 }
 
-trait KeyRepr: Copy + Eq + std::hash::Hash + Send + 'static {
+trait KeyRepr: Copy + Eq + std::hash::Hash + Ord + Send + 'static {
     fn from_u128(v: u128) -> Self;
     fn to_u128(self) -> u128;
 }
@@ -314,8 +316,6 @@ impl KeyRepr for u128 {
         self
     }
 }
-
-type BucketMap<K> = HashMap<K, u64, ahash::RandomState>;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct LeafBucketStats {
@@ -350,6 +350,9 @@ pub struct ExternalMemoryReport {
     pub total_observations: u64,
     pub threads_used: usize,
     pub split_tree_hash: u64,
+    pub pass1_wall_s: f64,
+    pub pass2_wall_s: f64,
+    pub assemble_wall_s: f64,
     pub leaves: Vec<LeafBucketStats>,
 }
 
@@ -1128,101 +1131,87 @@ struct GroupWriter {
     written: u64,
 }
 
-struct Pass1Outcome<K: KeyRepr> {
-    tables: Vec<Mutex<Option<BucketMap<K>>>>,
+struct Pass1Outcome {
+    live_runs: Vec<Arc<Vec<(u128, u64)>>>,
     manifest: Vec<Vec<ManifestRun>>,
     group_files: Vec<Option<Arc<File>>>,
     spill_bytes: u64,
     estimated_peak_bytes: u64,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn flush_sorted_pair_chunk(
-    group: usize,
-    group_writers: &mut [Option<GroupWriter>],
-    temp_dir: &Path,
-    manifest_b: &mut Vec<ManifestRun>,
-    spill_bytes: &mut u64,
-    k_le32: bool,
-    pairs: &mut [(u128, u64)],
-    scratch_raw: &mut Vec<u8>,
-) -> ProcessingResult<()> {
-    pairs.sort_unstable_by_key(|p| p.0);
-    if group_writers[group].is_none() {
-        let path = temp_dir.join(format!("group_{group:03}.bin"));
-        let f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)
-            .map_err(|e| io_err("create group spill file failed", e))?;
-        group_writers[group] = Some(GroupWriter {
-            path,
-            bw: BufWriter::with_capacity(64 * 1024, f),
-            written: 0,
-        });
+fn sort_flat_to_unique_pairs<K: KeyRepr>(mut flat: Vec<K>) -> Vec<(u128, u64)> {
+    if flat.is_empty() {
+        return Vec::new();
     }
-    let gw = group_writers[group]
-        .as_mut()
-        .ok_or_else(|| invalid("group writer missing after init"))?;
-    let offset = gw.written;
-    scratch_raw.clear();
-    for &(k, c) in pairs.iter() {
-        encode_pair(k, c, k_le32, scratch_raw);
+    flat.sort_unstable();
+    let mut out: Vec<(u128, u64)> = Vec::with_capacity(flat.len() / 2 + 1);
+    let mut i = 0usize;
+    while i < flat.len() {
+        let k = flat[i];
+        let mut j = i + 1;
+        while j < flat.len() && flat[j] == k {
+            j += 1;
+        }
+        out.push((k.to_u128(), (j - i) as u64));
+        i = j;
     }
-    gw.bw
-        .write_all(scratch_raw)
-        .map_err(|e| io_err("write group spill chunk failed", e))?;
-    let len = scratch_raw.len() as u64;
-    gw.written += len;
-    *spill_bytes = spill_bytes
-        .checked_add(len)
-        .ok_or_else(|| ProcessingError::overflow("spill_bytes overflow"))?;
-    manifest_b.push(ManifestRun {
-        group: group as u16,
-        offset,
-        len,
-        records: pairs.len() as u64,
-    });
-    Ok(())
+    out
 }
 
-fn estimate_model_bytes<K: KeyRepr>(
-    tables: &[Option<BucketMap<K>>],
-    manifest: &[Vec<ManifestRun>],
-    group_writers: &[Option<GroupWriter>],
-    base_rss_anon: u64,
-) -> u64 {
-    let elem_bytes = std::mem::size_of::<(K, u64)>() as u64;
-    let mut live_table_bytes: u64 = 0;
-    for slot in tables.iter() {
-        if let Some(m) = slot.as_ref() {
-            if !m.is_empty() {
-                let cap = m.capacity();
-                let buckets = if cap <= 1 {
-                    2u64
-                } else if cap <= 3 {
-                    4
-                } else if cap <= 7 {
-                    8
-                } else {
-                    ((cap as u64) * 8 / 7).next_power_of_two()
-                };
-                live_table_bytes = live_table_bytes
-                    .saturating_add(buckets.saturating_mul(elem_bytes) + buckets + 16);
-            }
-        }
+/// Sort `flat` in place and encode sorted unique `(key, count)` records plus per-`bid` spans
+/// in one linear pass (no intermediate `Vec<(u128, u64)>` allocation).
+fn sort_flat_encode_group_run<K: KeyRepr>(
+    mut flat: Vec<K>,
+    group_bid_lo: usize,
+    group_bid_hi: usize,
+    k_u16: u16,
+    p: u8,
+    k_le32: bool,
+) -> (Vec<u8>, Vec<(usize, u64, u64)>) {
+    if flat.is_empty() {
+        return (Vec::new(), Vec::new());
     }
-    let manifest_bytes: u64 = manifest
-        .iter()
-        .map(|v| (v.capacity() * std::mem::size_of::<ManifestRun>()) as u64)
-        .sum();
-    let open_groups = group_writers.iter().filter(|w| w.is_some()).count() as u64;
-    let group_buf_bytes = open_groups * 64 * 1024;
-    live_table_bytes
-        .saturating_add(manifest_bytes)
-        .saturating_add(group_buf_bytes)
-        .saturating_add(base_rss_anon)
+    flat.sort_unstable();
+    let rs = rec_size(k_le32);
+    let mut raw = Vec::with_capacity(flat.len() * rs / 2);
+    let mut spans: Vec<(usize, u64, u64)> = Vec::new();
+    let mut cur_bid = usize::MAX;
+    let mut span_start = 0u64;
+    let mut rec_idx = 0u64;
+    let mut i = 0usize;
+    while i < flat.len() {
+        let k = flat[i];
+        let mut j = i + 1;
+        while j < flat.len() && flat[j] == k {
+            j += 1;
+        }
+        let key_u128 = k.to_u128();
+        let b = bucket_id_of(key_u128, k_u16, p) as usize;
+        if b != cur_bid {
+            if cur_bid != usize::MAX {
+                spans.push((cur_bid, span_start, rec_idx - span_start));
+            }
+            debug_assert!(b >= group_bid_lo && b < group_bid_hi);
+            cur_bid = b;
+            span_start = rec_idx;
+        }
+        encode_pair(key_u128, (j - i) as u64, k_le32, &mut raw);
+        rec_idx += 1;
+        i = j;
+    }
+    if cur_bid != usize::MAX {
+        spans.push((cur_bid, span_start, rec_idx - span_start));
+    }
+    debug_assert_eq!((raw.len() as u64) % (rs as u64), 0);
+    (raw, spans)
+}
+
+fn malloc_trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        // SAFETY: malloc_trim(0) takes an integer pad and no pointers; standard glibc API.
+        let _ = libc::malloc_trim(0);
+    }
 }
 
 /// 1 ms Linux `RssAnon` high-watermark sampler covering transient Pass-2 / writer peaks.
@@ -1278,7 +1267,6 @@ struct BudgetTracker {
     estimated_peak: u64,
     pass1_spilled: bool,
     spill_bytes: u64,
-    rss_floor: u64,
 }
 
 fn run_pass1<K: KeyRepr>(
@@ -1286,7 +1274,10 @@ fn run_pass1<K: KeyRepr>(
     temp_dir: &Path,
     k_le32: bool,
     p: u8,
-) -> ProcessingResult<Pass1Outcome<K>> {
+) -> ProcessingResult<Pass1Outcome> {
+    use rayon::prelude::*;
+
+    let k_u16 = req.kmer_size as u16;
     let b_init = 1usize << usize::from(p);
     let num_groups = if req.budget_bytes >= 256 * 1024 * 1024 {
         256usize
@@ -1297,8 +1288,14 @@ fn run_pass1<K: KeyRepr>(
     }
     .min(b_init);
     let group_of_bid: Vec<usize> = (0..b_init).map(|b| (b * num_groups) / b_init).collect();
+    let group_bid_bounds: Vec<(usize, usize)> = (0..num_groups)
+        .map(|g| (g * b_init / num_groups, (g + 1) * b_init / num_groups))
+        .collect();
 
-    let mut tables: Vec<Option<BucketMap<K>>> = (0..b_init).map(|_| None).collect();
+    let num_slots = req.threads.clamp(1, 64).max(1);
+    let mut worker_bufs: Vec<Vec<Vec<K>>> = (0..num_slots)
+        .map(|_| (0..num_groups).map(|_| Vec::new()).collect())
+        .collect();
     let mut manifest: Vec<Vec<ManifestRun>> = (0..b_init).map(|_| Vec::new()).collect();
     let mut group_writers: Vec<Option<GroupWriter>> = (0..num_groups).map(|_| None).collect();
 
@@ -1330,105 +1327,152 @@ fn run_pass1<K: KeyRepr>(
         estimated_peak: 0,
         pass1_spilled: false,
         spill_bytes: 0,
-        rss_floor: base_rss_anon,
     };
-    let mut since_check: usize = 0;
-    let check_stride: usize = if req.budget_bytes >= 256 * 1024 * 1024 {
-        32_768
-    } else {
-        8_192
-    };
-    let mut scratch_pairs: Vec<(u128, u64)> = Vec::with_capacity(16_384);
-    let mut scratch_raw: Vec<u8> = Vec::with_capacity(256 * 1024);
 
-    let do_check = |tables: &mut Vec<Option<BucketMap<K>>>,
-                    manifest: &mut Vec<Vec<ManifestRun>>,
-                    group_writers: &mut Vec<Option<GroupWriter>>,
-                    scratch_pairs: &mut Vec<(u128, u64)>,
-                    scratch_raw: &mut Vec<u8>,
-                    tracker: &mut BudgetTracker|
+    // Spill all currently buffered keys as per-coarse-group sorted runs sliced into exact
+    // per-`bid` manifest byte ranges. Parallel group sort/encode; sequential group file append.
+    let wave_groups = 8usize;
+    let spill_all_groups = |worker_bufs: &mut Vec<Vec<Vec<K>>>,
+                            manifest: &mut Vec<Vec<ManifestRun>>,
+                            group_writers: &mut Vec<Option<GroupWriter>>,
+                            tracker: &mut BudgetTracker|
      -> ProcessingResult<()> {
-        let has_live_tables = tables
-            .iter()
-            .any(|s| s.as_ref().is_some_and(|m| !m.is_empty()));
-        #[cfg(target_os = "linux")]
-        let cand = read_rss_anon_bytes().unwrap_or_else(|| {
-            estimate_model_bytes(tables, manifest, group_writers, base_rss_anon)
-        });
-        #[cfg(not(target_os = "linux"))]
-        let cand = estimate_model_bytes(tables, manifest, group_writers, base_rss_anon);
-        if (tracker.pass1_spilled || has_live_tables) && tracker.estimated_peak < cand {
-            tracker.estimated_peak = cand;
-        }
-        let trigger = if tracker.pass1_spilled {
-            let floor_band = tracker.rss_floor.saturating_add(req.budget_bytes / 8);
-            let absolute = (req.budget_bytes as u128 * 6 / 10) as u64;
-            has_live_tables && cand > floor_band.max(absolute)
-        } else {
-            has_live_tables && over_80(cand, req.budget_bytes)
-        };
-        if !trigger {
-            return Ok(());
-        }
+        for wave_start in (0..num_groups).step_by(wave_groups) {
+            let wave_end = (wave_start + wave_groups).min(num_groups);
+            // Move `Vec` ownership out of worker slots per group (zero data copy, worker slots
+            // left with fresh empty Vecs) and release each group's heap as soon as its wave completes.
+            let taken: Vec<(usize, Vec<Vec<K>>)> = (wave_start..wave_end)
+                .map(|g| {
+                    let slots: Vec<Vec<K>> = worker_bufs
+                        .iter_mut()
+                        .map(|slot_bufs| std::mem::take(&mut slot_bufs[g]))
+                        .collect();
+                    (g, slots)
+                })
+                .collect();
 
-        let mut order: Vec<usize> = (0..b_init)
-            .filter(|&b| tables[b].as_ref().is_some_and(|m| !m.is_empty()))
-            .collect();
-        order.sort_by_key(|&b| tables[b].as_ref().map_or(0, |m| m.len()));
-        for b in order {
-            if let Some(map) = tables[b].take() {
-                scratch_pairs.clear();
-                for (k, c) in map {
-                    scratch_pairs.push((k.to_u128(), c));
-                    if scratch_pairs.len() >= 16_384 {
-                        flush_sorted_pair_chunk(
-                            group_of_bid[b],
-                            group_writers,
-                            temp_dir,
-                            &mut manifest[b],
-                            &mut tracker.spill_bytes,
-                            k_le32,
-                            scratch_pairs,
-                            scratch_raw,
-                        )?;
-                        scratch_pairs.clear();
+            let built: Vec<GroupRunEncoded> = taken
+                .into_par_iter()
+                .map(|(g, slots)| {
+                    let total_len: usize = slots.iter().map(|v| v.len()).sum();
+                    let mut flat: Vec<K> = Vec::with_capacity(total_len);
+                    for mut vb in slots {
+                        flat.append(&mut vb);
                     }
+                    let (lo, hi) = group_bid_bounds[g];
+                    let (raw, spans) = sort_flat_encode_group_run(flat, lo, hi, k_u16, p, k_le32);
+                    (g, raw, spans)
+                })
+                .collect();
+
+            let rs = rec_size(k_le32) as u64;
+            for (g, raw, spans) in built {
+                if spans.is_empty() {
+                    continue;
                 }
-                if !scratch_pairs.is_empty() {
-                    flush_sorted_pair_chunk(
-                        group_of_bid[b],
-                        group_writers,
-                        temp_dir,
-                        &mut manifest[b],
-                        &mut tracker.spill_bytes,
-                        k_le32,
-                        scratch_pairs,
-                        scratch_raw,
-                    )?;
-                    scratch_pairs.clear();
+                if group_writers[g].is_none() {
+                    let path = temp_dir.join(format!("group_{g:03}.bin"));
+                    let f = OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(&path)
+                        .map_err(|e| io_err("create group spill file failed", e))?;
+                    group_writers[g] = Some(GroupWriter {
+                        path,
+                        bw: BufWriter::with_capacity(256 * 1024, f),
+                        written: 0,
+                    });
                 }
+                let gw = group_writers[g]
+                    .as_mut()
+                    .ok_or_else(|| invalid("group writer missing after init"))?;
+                let run_off = gw.written;
+                gw.bw
+                    .write_all(&raw)
+                    .map_err(|e| io_err("write coarse group run failed", e))?;
+                let raw_len = raw.len() as u64;
+                debug_assert_eq!(spans.iter().map(|s| s.2).sum::<u64>() * rs, raw_len);
+                for &(bid, start_rec, n_recs) in &spans {
+                    manifest[bid].push(ManifestRun {
+                        group: g as u16,
+                        offset: run_off + start_rec * rs,
+                        len: n_recs * rs,
+                        records: n_recs,
+                    });
+                }
+                gw.written += raw_len;
+                tracker.spill_bytes = tracker
+                    .spill_bytes
+                    .checked_add(raw_len)
+                    .ok_or_else(|| ProcessingError::overflow("spill_bytes overflow"))?;
             }
         }
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        unsafe {
-            // SAFETY: malloc_trim(0) takes an integer pad and no pointers; standard glibc API
-            // returning freed heap pages back to the OS after spilling tables.
-            let _ = libc::malloc_trim(0);
-        }
+
+        malloc_trim_heap();
         tracker.pass1_spilled = true;
         #[cfg(target_os = "linux")]
         {
-            tracker.rss_floor = read_rss_anon_bytes().unwrap_or(base_rss_anon);
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            tracker.rss_floor = cand;
+            let post_rss = read_rss_anon_bytes().unwrap_or(base_rss_anon);
+            tracker.estimated_peak = tracker.estimated_peak.max(post_rss);
         }
         Ok(())
     };
 
+    let check_budget = |worker_bufs: &mut Vec<Vec<Vec<K>>>,
+                        manifest: &mut Vec<Vec<ManifestRun>>,
+                        group_writers: &mut Vec<Option<GroupWriter>>,
+                        tracker: &mut BudgetTracker|
+     -> ProcessingResult<()> {
+        let mut live_keys = 0u64;
+        for slot_bufs in worker_bufs.iter() {
+            for buf in slot_bufs.iter() {
+                live_keys = live_keys.saturating_add(buf.len() as u64);
+            }
+        }
+        let has_live = live_keys > 0;
+        let model_cand = {
+            let mut alloc_b = 0u64;
+            for slot_bufs in worker_bufs.iter() {
+                for buf in slot_bufs.iter() {
+                    alloc_b =
+                        alloc_b.saturating_add((buf.capacity() * std::mem::size_of::<K>()) as u64);
+                }
+            }
+            alloc_b.saturating_add(base_rss_anon)
+        };
+        #[cfg(target_os = "linux")]
+        let cand = read_rss_anon_bytes().unwrap_or(model_cand);
+        #[cfg(not(target_os = "linux"))]
+        let cand = model_cand;
+
+        if (tracker.pass1_spilled || has_live) && tracker.estimated_peak < cand {
+            tracker.estimated_peak = cand;
+        }
+        let trigger = if tracker.pass1_spilled {
+            has_live && (cand as u128).saturating_mul(100) > (req.budget_bytes as u128) * 65
+        } else {
+            has_live && over_80(cand, req.budget_bytes)
+        };
+        if trigger {
+            spill_all_groups(worker_bufs, manifest, group_writers, tracker)?;
+        }
+        Ok(())
+    };
+
+    let batch_records: usize =
+        ((req.budget_bytes / 16_384).max(64) / num_slots as u64).clamp(64, 8_192) as usize;
+    let mut round_batches: Vec<BatchBuffer> = (0..num_slots)
+        .map(|_| {
+            (
+                Vec::with_capacity(batch_records * 128),
+                Vec::with_capacity(batch_records),
+            )
+        })
+        .collect();
+    let mut streams: Vec<SequenceStream> = Vec::with_capacity(req.input_paths.len());
     for input_path in req.input_paths {
-        let mut stream = SequenceStream::open(input_path).map_err(|e| {
+        streams.push(SequenceStream::open(input_path).map_err(|e| {
             ProcessingError::with_context(
                 format!(
                     "failed to open sequence input {} for external counting",
@@ -1436,58 +1480,137 @@ fn run_pass1<K: KeyRepr>(
                 ),
                 e,
             )
+        })?);
+    }
+    let mut cur_stream = 0usize;
+    let mut rec = SequenceRecord::default();
+
+    loop {
+        let mut filled = 0usize;
+        for batch in round_batches.iter_mut() {
+            let (bytes, spans) = batch;
+            bytes.clear();
+            spans.clear();
+            while spans.len() < batch_records {
+                let mut got = false;
+                while cur_stream < streams.len() {
+                    if streams[cur_stream].next_into(&mut rec).map_err(|e| {
+                        ProcessingError::with_context("read sequence failed in Pass 1", e)
+                    })? {
+                        got = true;
+                        break;
+                    }
+                    cur_stream += 1;
+                }
+                if !got {
+                    break;
+                }
+                let seq = rec.seq();
+                let start = bytes.len() as u32;
+                bytes.extend_from_slice(seq);
+                spans.push((start, bytes.len() as u32));
+            }
+            if spans.is_empty() {
+                break;
+            }
+            filled += 1;
+        }
+
+        if filled == 0 {
+            break;
+        }
+
+        std::thread::scope(|s| -> ProcessingResult<()> {
+            let mut handles = Vec::with_capacity(filled);
+            let group_of_bid_ref: &[usize] = group_of_bid.as_slice();
+            for (slot_bufs, (bytes, spans)) in worker_bufs
+                .iter_mut()
+                .take(filled)
+                .zip(round_batches.iter().take(filled))
+            {
+                let bytes: &[u8] = bytes.as_slice();
+                let spans: &[(u32, u32)] = spans.as_slice();
+                let k = req.kmer_size;
+                let canonical = req.canonical;
+                handles.push(s.spawn(move || -> ProcessingResult<()> {
+                    for &(a, b) in spans.iter() {
+                        let seq = &bytes[a as usize..b as usize];
+                        let r = for_each_window(seq, k, canonical, |key| {
+                            let bid = bucket_id_of(key, k as u16, p) as usize;
+                            slot_bufs[group_of_bid_ref[bid]].push(K::from_u128(key));
+                            Ok::<(), ProcessingError>(())
+                        });
+                        match r {
+                            Ok(_) => {}
+                            Err(WindowError::InvalidK(bad_k)) => {
+                                return Err(
+                                    crate::error::KmerError::InvalidKmerSize(bad_k as u32).into()
+                                );
+                            }
+                            Err(WindowError::Emit(e)) => return Err(e),
+                        }
+                    }
+                    Ok(())
+                }));
+            }
+            for h in handles {
+                h.join()
+                    .map_err(|_| ProcessingError::new("Pass-1 worker thread panicked"))??;
+            }
+            Ok(())
         })?;
-        let mut rec = SequenceRecord::default();
-        while stream.next_into(&mut rec).map_err(|e| {
-            ProcessingError::with_context(format!("read sequence from {}", input_path.display()), e)
-        })? {
-            let r = for_each_window(rec.seq(), req.kmer_size, req.canonical, |key| {
-                let bid = bucket_id_of(key, req.kmer_size as u16, p) as usize;
-                let map = tables[bid]
-                    .get_or_insert_with(|| HashMap::with_hasher(ahash::RandomState::new()));
-                match map.entry(K::from_u128(key)) {
-                    hashbrown::hash_map::Entry::Occupied(mut o) => {
-                        let slot = o.get_mut();
-                        *slot = slot.checked_add(1).ok_or_else(|| {
-                            ProcessingError::overflow("u64 k-mer count overflow in Pass-1 table")
-                        })?;
-                    }
-                    hashbrown::hash_map::Entry::Vacant(v) => {
-                        v.insert(1);
-                    }
+
+        check_budget(
+            &mut worker_bufs,
+            &mut manifest,
+            &mut group_writers,
+            &mut tracker,
+        )?;
+    }
+
+    check_budget(
+        &mut worker_bufs,
+        &mut manifest,
+        &mut group_writers,
+        &mut tracker,
+    )?;
+
+    // Convert remaining unspilled buffers into in-memory sorted unique runs per `bid`
+    // (no disk write, so `spill_bytes` and the spill/budget equivalence are unchanged).
+    let leftover_groups: Vec<(usize, Vec<(u128, u64)>)> = {
+        let mut grouped: Vec<Vec<K>> = (0..num_groups).map(|_| Vec::new()).collect();
+        for slot_bufs in worker_bufs.iter_mut() {
+            for (g, buf) in slot_bufs.iter_mut().enumerate() {
+                grouped[g].append(buf);
+            }
+        }
+        grouped
+            .into_par_iter()
+            .enumerate()
+            .map(|(g, flat)| (g, sort_flat_to_unique_pairs(flat)))
+            .collect()
+    };
+    let mut live_slots: Vec<Vec<(u128, u64)>> = (0..b_init).map(|_| Vec::new()).collect();
+    for (_, pairs) in leftover_groups {
+        let mut cur_bid = usize::MAX;
+        let mut start_idx = 0usize;
+        for idx in 0..=pairs.len() {
+            let b = if idx < pairs.len() {
+                bucket_id_of(pairs[idx].0, k_u16, p) as usize
+            } else {
+                usize::MAX
+            };
+            if b != cur_bid {
+                if cur_bid != usize::MAX {
+                    live_slots[cur_bid].extend_from_slice(&pairs[start_idx..idx]);
                 }
-                since_check += 1;
-                if since_check >= check_stride {
-                    since_check = 0;
-                    do_check(
-                        &mut tables,
-                        &mut manifest,
-                        &mut group_writers,
-                        &mut scratch_pairs,
-                        &mut scratch_raw,
-                        &mut tracker,
-                    )?;
-                }
-                Ok::<(), ProcessingError>(())
-            });
-            match r {
-                Ok(_) => {}
-                Err(WindowError::InvalidK(bad_k)) => {
-                    return Err(crate::error::KmerError::InvalidKmerSize(bad_k as u32).into());
-                }
-                Err(WindowError::Emit(e)) => return Err(e),
+                cur_bid = b;
+                start_idx = idx;
             }
         }
     }
-
-    do_check(
-        &mut tables,
-        &mut manifest,
-        &mut group_writers,
-        &mut scratch_pairs,
-        &mut scratch_raw,
-        &mut tracker,
-    )?;
+    let live_runs: Vec<Arc<Vec<(u128, u64)>>> = live_slots.into_iter().map(Arc::new).collect();
+    drop(worker_bufs);
 
     let mut group_files: Vec<Option<Arc<File>>> = (0..num_groups).map(|_| None).collect();
     for (g, gw_opt) in group_writers.into_iter().enumerate() {
@@ -1509,7 +1632,7 @@ fn run_pass1<K: KeyRepr>(
     }
 
     Ok(Pass1Outcome {
-        tables: tables.into_iter().map(Mutex::new).collect(),
+        live_runs,
         manifest,
         group_files,
         spill_bytes: tracker.spill_bytes,
@@ -1523,10 +1646,10 @@ fn open_read_arc(path: &Path) -> ProcessingResult<Arc<File>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_one_initial_bucket<K: KeyRepr>(
+fn process_one_initial_bucket(
     bid: usize,
     manifest_b: &[ManifestRun],
-    live_table_slot: &Mutex<Option<BucketMap<K>>>,
+    live_pairs: &Arc<Vec<(u128, u64)>>,
     group_files: &[Option<Arc<File>>],
     worker_dir: &Path,
     seg: &mut WorkerSegSink,
@@ -1553,25 +1676,15 @@ fn process_one_initial_bucket<K: KeyRepr>(
         });
     }
 
-    let live_map = live_table_slot
-        .lock()
-        .map_err(|_| ProcessingError::new("table mutex poisoned"))?
-        .take();
-
     let (lo, hi) = initial_interval_bounds(bid, p, kmer_size);
     let seg_start = seg.logical_pos();
     let mut leaves: Vec<LeafBucketStats> = Vec::new();
     let mut deep_cut_leaves = 0u64;
     let mut emitted_distinct = 0u64;
 
-    if let Some(map) = live_map {
-        let mut live_vec: Vec<(u128, u64)> = Vec::with_capacity(map.len());
-        for (k, c) in map {
-            live_vec.push((k.to_u128(), c));
-        }
-        live_vec.sort_unstable_by_key(|p| p.0);
+    if !live_pairs.is_empty() {
         runs.push(RunSpec::Memory {
-            pairs: Arc::new(live_vec),
+            pairs: Arc::clone(live_pairs),
         });
     }
 
@@ -1779,19 +1892,19 @@ fn run_external_impl<K: KeyRepr>(
     let ws = TempWorkspace::create(req.temp_parent.as_deref())?;
     let max_worker_threads = req.threads.clamp(1, 64);
 
+    let run_t0 = Instant::now();
     #[cfg(target_os = "linux")]
     let rss_sampler = RssPeakSampler::start(0);
     let pass1 = run_pass1::<K>(req, ws.path(), k_le32, p)?;
+    let pass1_wall_s = run_t0.elapsed().as_secs_f64();
+    let pass2_t0 = Instant::now();
 
     let mut non_empty_bids: Vec<usize> = Vec::new();
     let mut work_sizes: Vec<u64> = vec![0u64; b_init];
     for b in 0..b_init {
         let manifest_bytes: u64 = pass1.manifest[b].iter().map(|m| m.len).sum();
-        let table_len = pass1.tables[b]
-            .lock()
-            .map(|g| g.as_ref().map_or(0u64, |m| m.len() as u64))
-            .unwrap_or(0);
-        let ws_b = manifest_bytes.saturating_add(table_len.saturating_mul(rec_size(k_le32) as u64));
+        let table_len = pass1.live_runs[b].len() as u64;
+        let ws_b = manifest_bytes.saturating_add(table_len.saturating_mul(16));
         work_sizes[b] = ws_b;
         if ws_b > 0 {
             non_empty_bids.push(b);
@@ -1829,7 +1942,7 @@ fn run_external_impl<K: KeyRepr>(
             let next_ref = &next_work;
             let err_ref = &error_slot;
             let res_ref = &result_slots;
-            let tabs_ref = &pass1.tables;
+            let tabs_ref = &pass1.live_runs;
             let man_ref = &pass1.manifest;
             let gfiles_ref = &pass1.group_files;
             let filter_ref = &filter;
@@ -1902,6 +2015,8 @@ fn run_external_impl<K: KeyRepr>(
         return Err(e);
     }
 
+    let pass2_wall_s = pass2_t0.elapsed().as_secs_f64();
+    let assemble_t0 = Instant::now();
     // Open per-worker staging files once (read-only handles), iterate result_slots in bid order.
     let mut worker_files: Vec<Option<Arc<File>>> = Vec::with_capacity(num_workers);
     for p in &worker_seg_paths {
@@ -1964,6 +2079,106 @@ fn run_external_impl<K: KeyRepr>(
                 .flush()
                 .map_err(|e| io_err("flush stdout failed", e))?;
             let _ = fs::remove_file(&tmp_out);
+        } else if req.kmer_size <= 32 && !chunks.is_empty() {
+            let mut atomic = AtomicFileWriter::with_capacity(
+                output_path,
+                OverwritePolicy::AllowOverwrite,
+                LARGE_BUFFER_CAPACITY,
+            )?;
+            let hdr = {
+                let fh = atomic.duplicate_file_handle()?;
+                // Partition contiguous `bid`-ordered chunks into ~128 balanced ranges by record count.
+                let total_recs: u64 = chunks
+                    .iter()
+                    .map(|&(_, _, blen)| blen / (rec_size(k_le32) as u64))
+                    .sum();
+                let target_ranges = 128usize.min(chunks.len());
+                let mut chunk_ranges: Vec<(usize, usize)> = Vec::with_capacity(target_ranges);
+                let mut start_idx = 0usize;
+                let mut acc_recs = 0u64;
+                for r in 0..target_ranges {
+                    if start_idx >= chunks.len() {
+                        break;
+                    }
+                    let remaining_ranges = (target_ranges - r) as u64;
+                    let remaining_recs = total_recs.saturating_sub(acc_recs);
+                    let target_recs = if remaining_ranges == 1 {
+                        remaining_recs
+                    } else {
+                        remaining_recs / remaining_ranges
+                    };
+                    let mut end_idx = start_idx;
+                    let mut cur_recs = 0u64;
+                    while end_idx < chunks.len()
+                        && (cur_recs < target_recs || end_idx < start_idx + 1)
+                    {
+                        let (_, _, blen) = chunks[end_idx];
+                        cur_recs += blen / (rec_size(k_le32) as u64);
+                        end_idx += 1;
+                        if end_idx - start_idx >= chunks.len() / target_ranges + 2
+                            && cur_recs >= target_recs
+                        {
+                            break;
+                        }
+                    }
+                    let max_end = if remaining_ranges > 1 {
+                        chunks.len().saturating_sub((remaining_ranges - 1) as usize)
+                    } else {
+                        chunks.len()
+                    };
+                    let end_idx = end_idx.clamp(start_idx + 1, max_end.max(start_idx + 1));
+                    chunk_ranges.push((start_idx, end_idx));
+                    for ch in chunks.iter().take(end_idx).skip(start_idx) {
+                        acc_recs += ch.2 / (rec_size(k_le32) as u64);
+                    }
+                    start_idx = end_idx;
+                }
+                let n_ranges = chunk_ranges.len();
+                let rs_u64 = rec_size(k_le32) as u64;
+                let factory = |ri: usize| -> ProcessingResult<Vec<(u64, u64)>> {
+                    let (c_lo, c_hi) = chunk_ranges[ri];
+                    let total_b = chunks[c_lo..c_hi].iter().map(|c| c.2).sum::<u64>();
+                    let mut out: Vec<(u64, u64)> = Vec::with_capacity((total_b / rs_u64) as usize);
+                    let mut buf = vec![0u8; 4 * 1024 * 1024];
+                    for &(widx, mut off, mut rem) in &chunks[c_lo..c_hi] {
+                        let wf = worker_files
+                            .get(widx)
+                            .and_then(|o| o.as_ref())
+                            .ok_or_else(|| invalid("missing worker staging file for chunk"))?;
+                        while rem > 0 {
+                            let take = rem.min(buf.len() as u64) as usize;
+                            let take_aligned = (take / (rs_u64 as usize)) * rs_u64 as usize;
+                            if take_aligned == 0 {
+                                return Err(invalid("misaligned chunk staging segment"));
+                            }
+                            read_at_exact(wf, &mut buf[..take_aligned], off)?;
+                            let mut p = 0usize;
+                            while p < take_aligned {
+                                let (k, c) = decode_pair(&buf[p..p + rec_size(k_le32)], k_le32)?;
+                                out.push((k as u64, c));
+                                p += rec_size(k_le32);
+                            }
+                            off += take_aligned as u64;
+                            rem -= take_aligned as u64;
+                        }
+                    }
+                    Ok(out)
+                };
+                let hdr = crate::database::format_v3::write_v3_parallel_from_sorted_ranges(
+                    &fh,
+                    k_u16,
+                    req.canonical,
+                    meta,
+                    n_ranges,
+                    factory,
+                    req.threads,
+                )?;
+                drop(fh);
+                hdr
+            };
+            atomic.commit()?;
+            final_split_tree_hash = hdr.split_tree_hash;
+            total_observations = hdr.total_observations;
         } else {
             let mut atomic = AtomicFileWriter::with_capacity(
                 output_path,
@@ -2063,6 +2278,7 @@ fn run_external_impl<K: KeyRepr>(
         0.0
     };
 
+    let assemble_wall_s = assemble_t0.elapsed().as_secs_f64();
     Ok(ExternalMemoryReport {
         budget_bytes: req.budget_bytes,
         estimated_peak_bytes,
@@ -2087,6 +2303,9 @@ fn run_external_impl<K: KeyRepr>(
         total_observations,
         threads_used: num_workers,
         split_tree_hash: final_split_tree_hash,
+        pass1_wall_s,
+        pass2_wall_s,
+        assemble_wall_s,
         leaves: all_leaves,
     })
 }
