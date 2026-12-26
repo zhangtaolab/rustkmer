@@ -140,10 +140,15 @@ Pushing tag `v0.6.0` triggers `.github/workflows/release.yml`:
    - `cargo package` clean file-list assertion and `cargo publish --dry-run --locked`;
    - real `rustkmer` wheel + `pyrustkmer` alias wheel offline **4-scenario upgrade `pip check` test**
      (`scripts/ci/test_alias_upgrade.py`) plus `RECORD` disjointness and post-uninstall import checks.
-2. **`build-binaries`** matrix builds and **natively smoke-tests** (real `count` + `histogram` run):
+2. **`build-binaries`** matrix builds and **smoke-tests on the build runner** (real `count` + `histogram` run):
    - `x86_64-unknown-linux-musl` on `ubuntu-latest`, `aarch64-unknown-linux-musl` on `ubuntu-24.04-arm`
      (**static musl single-file binaries**, `ldd` reports not dynamic);
-   - `aarch64-apple-darwin` and `x86_64-apple-darwin` on `macos-latest`;
+   - `aarch64-apple-darwin` and `x86_64-apple-darwin` on `macos-latest` (arm64 pool with fast scheduling).
+     Matching-arch targets (`linux` x86_64/aarch64, `macos-arm64`, `windows` x64) run real execution smoke
+     (`count`/`histogram` for binaries, `pip install`+`import` for wheels). Cross-arch `x86_64-apple-darwin`
+     binaries and `macos-x86_64` wheels built on arm64 Macs are verified deterministically by zip/METADATA
+     integrity plus native `lipo -archs` Mach-O CPU architecture checks (foreign-arch `.so` is never
+     force-loaded into a mismatched host Python);
    - `x86_64-pc-windows-msvc` on `windows-latest`.
 3. **`github-release`**:
    - packs `rustkmer-<version>-<target>.tar.gz` (`.zip` on Windows) with binary at archive root
@@ -151,10 +156,16 @@ Pushing tag `v0.6.0` triggers `.github/workflows/release.yml`:
    - writes `SHA256SUMS`, runs `actions/attest-build-provenance@v2` provenance attestations, and
      creates GitHub Release `v0.6.0` with release notes including real-data timebox status and
      tracking issue <https://github.com/zhangtaolab/rustkmer/issues/29>.
-4. **`pypi-wheels` / `pypi-alias`**: builds `rustkmer` sdist and wheels (`PyO3/maturin-action@v1`)
-   for CPython `3.10`–`3.14` across manylinux `x86_64`/`aarch64`, macOS `arm64`/`x86_64` and Windows
-   `x64`, smoke-tests each wheel (`pyrustkmer.__version__ == version("rustkmer")` and basic counter/db
-   operations), builds the `pyrustkmer` alias wheel and re-verifies the 4-scenario upgrade matrix.
+4. **`pypi-wheels` / `pypi-wheels-macos` / `pypi-alias`**: builds `rustkmer` sdist and CPython
+   `3.10`–`3.14` wheels across manylinux `x86_64`/`aarch64` (`PyO3/maturin-action@v1` per platform/Python)
+   and Windows `x64`, smoke-tested natively via `scripts/ci/verify_release_wheel.py`
+   (`pyrustkmer.__version__ == version("rustkmer")`). On macOS, `arm64` and `x86_64` wheels are each
+   built in one consolidated job across `cp3.10`–`cp3.14` (reusing `setup-python` `python-path` per
+   interpreter and cargo caches) to cut macOS runner slot contention from 10 jobs to 2; `macos-arm64`
+   wheels run native import smoke while cross-built `macos-x86_64` wheels pass `lipo -archs` and
+   metadata checks. `pypi-alias` (on Linux) builds the `pyrustkmer` alias wheel and runs the offline
+   4-scenario upgrade matrix independently of macOS runner queues; `publish-pypi` depends on all
+   wheel jobs succeeding before uploading.
 5. **`publish-pypi`** (OIDC) and **`publish-crates-io`** (OIDC + `cargo publish --locked`) run
    automatically on tag push after `preflight` (and artifact gates) succeed. Both skip on manual
    `workflow_dispatch` runs unless `publish` input is explicitly set to `true`.

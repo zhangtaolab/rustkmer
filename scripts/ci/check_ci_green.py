@@ -11,6 +11,8 @@ import argparse
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -101,8 +103,21 @@ def fetch_check_runs(repo: str, sha: str, token: str) -> list[dict]:
                 "User-Agent": "rustkmer-release-preflight",
             },
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        payload = None
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError:
+                # HTTP status errors (401/403/404/5xx from server) are not transient client link errors.
+                raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                if attempt == 3:
+                    raise
+                print(f"[ci-green] transient network error on check-runs page {page} (attempt {attempt + 1}/4): {exc}; retrying...", file=sys.stderr)
+                time.sleep(2 * (attempt + 1))
+        assert payload is not None
         batch = payload.get("check_runs", [])
         runs.extend(batch)
         if len(batch) < 100:

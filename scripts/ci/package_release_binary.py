@@ -84,6 +84,25 @@ def make_archive(binary: Path, version: str, target: str, out_dir: Path) -> Path
     return out_path
 
 
+def expected_macho_arch(target: str) -> str:
+    if target == "aarch64-apple-darwin":
+        return "arm64"
+    if target == "x86_64-apple-darwin":
+        return "x86_64"
+    raise ValueError(f"expected apple-darwin target for Mach-O arch check, got {target!r}")
+
+
+def lipo_check_macho(binary: Path, target: str) -> dict:
+    want = expected_macho_arch(target)
+    r = subprocess.run(["lipo", "-archs", str(binary)], capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError(f"lipo failed on {binary}: {r.stderr}")
+    archs = r.stdout.split()
+    if want not in archs:
+        raise RuntimeError(f"binary {binary} archs {archs} do not include expected {want}")
+    return {"mode": "lipo-arch-check", "archs": archs, "expected_arch": want}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--binary", type=Path, required=True)
@@ -91,6 +110,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--target", required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--skip-smoke", action="store_true")
+    ap.add_argument(
+        "--arch-only",
+        action="store_true",
+        help="Cross-architecture macOS target: verify Mach-O CPU arch via lipo -archs instead of executing foreign-arch binary",
+    )
     args = ap.parse_args(argv)
 
     binary = args.binary.resolve()
@@ -98,7 +122,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"binary missing: {binary}", file=sys.stderr)
         return 2
     info: dict = {}
-    if not args.skip_smoke:
+    if args.arch_only:
+        info = lipo_check_macho(binary, args.target)
+    elif not args.skip_smoke:
         info = smoke_test_binary(binary, args.version)
     arch = make_archive(binary, args.version, args.target, args.out_dir)
     sha = sha256_file(arch)

@@ -138,8 +138,10 @@ jobs:
           set -euo pipefail
           VERSION=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
           BIN="target/${{ matrix.target }}/release/rustkmer"
+          ARCH_FLAG=""
           if [ "${{ matrix.target }}" = "x86_64-pc-windows-msvc" ]; then BIN="${BIN}.exe"; fi
-          python scripts/ci/package_release_binary.py --binary "$BIN" --version "$VERSION" --target "${{ matrix.target }}" --out-dir artifacts
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then ARCH_FLAG="--arch-only"; fi
+          python scripts/ci/package_release_binary.py --binary "$BIN" --version "$VERSION" --target "${{ matrix.target }}" --out-dir artifacts $ARCH_FLAG
       - uses: actions/upload-artifact@v4
         with:
           name: rk-bin-${{ matrix.target }}
@@ -247,65 +249,149 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux-x86_64, linux-aarch64, macos-arm64, macos-x86_64, windows-x64]
+        platform: [linux-x86_64, linux-aarch64, windows-x64]
         py: ['3.10', '3.11', '3.12', '3.13', '3.14']
-    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-latest","linux-aarch64":"ubuntu-24.04-arm","macos-arm64":"macos-latest","macos-x86_64":"macos-latest","windows-x64":"windows-latest"}')[matrix.platform] }}
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-latest","linux-aarch64":"ubuntu-24.04-arm","windows-x64":"windows-latest"}')[matrix.platform] }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.py }}
-      - name: Resolve target and expected version
+      - name: Resolve target, interpreter path and expected version
         id: cfg
         shell: bash
         run: |
           set -euo pipefail
+          SHORT=$(echo "${{ matrix.py }}" | tr -d '.')
           case "${{ matrix.platform }}" in
-            linux-x86_64) T=x86_64 ;;
-            linux-aarch64) T=aarch64 ;;
-            macos-arm64) T=aarch64-apple-darwin ;;
-            macos-x86_64) T=x86_64-apple-darwin ;;
-            windows-x64) T=x86_64-pc-windows-msvc ;;
+            linux-x86_64) MT=x86_64; RT=x86_64-unknown-linux-gnu; PYI="/opt/python/cp${SHORT}-cp${SHORT}/bin/python" ;;
+            linux-aarch64) MT=aarch64; RT=aarch64-unknown-linux-gnu; PYI="/opt/python/cp${SHORT}-cp${SHORT}/bin/python" ;;
+            windows-x64) MT=x86_64-pc-windows-msvc; RT=x86_64-pc-windows-msvc; PYI=$(python -c 'import sys; print(sys.executable.replace(chr(92), "/"))') ;;
             *) echo "unknown platform" >&2; exit 1 ;;
           esac
-          V=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          echo "target=$T" >> "$GITHUB_OUTPUT"
+          V=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          echo "target=$MT" >> "$GITHUB_OUTPUT"
+          echo "rtarget=$RT" >> "$GITHUB_OUTPUT"
+          echo "py_interp=$PYI" >> "$GITHUB_OUTPUT"
           echo "version=$V" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ steps.cfg.outputs.rtarget }}
       - name: Build wheel with maturin-action
         uses: PyO3/maturin-action@v1
         with:
           working-directory: pyo3
           target: ${{ steps.cfg.outputs.target }}
           manylinux: auto
-          args: --release --out dist
-      - name: Smoke-test wheel on matching Python interpreter
+          args: --release --out dist -i ${{ steps.cfg.outputs.py_interp }}
+      - name: Verify wheel artifact and native import smoke
         shell: bash
         run: |
           set -euo pipefail
           WHEEL="$(ls pyo3/dist/rustkmer-*.whl | head -1)"
-          python -m pip install --force-reinstall --no-deps "$WHEEL"
-          python - "${{ steps.cfg.outputs.version }}" <<'PY'
-          import subprocess, sys, tempfile
-          expected = sys.argv[1]
-          code = (
-              "import importlib.metadata as m, pyrustkmer\n"
-              f"expected = {expected!r}\n"
-              "assert pyrustkmer.__version__ == m.version('rustkmer') == expected, (pyrustkmer.__version__, m.version('rustkmer'), expected)\n"
-              "assert hasattr(pyrustkmer, 'PyCounter') and hasattr(pyrustkmer, 'PyDatabase')\n"
-              "print('wheel smoke OK:', pyrustkmer.__file__, pyrustkmer.__version__)\n"
-          )
-          with tempfile.TemporaryDirectory() as td:
-              r = subprocess.run([sys.executable, "-c", code], cwd=td, capture_output=True, text=True)
-          print(r.stdout)
-          if r.returncode != 0:
-              print(r.stderr, file=sys.stderr)
-              sys.exit(r.returncode)
-          PY
+          python scripts/ci/verify_release_wheel.py --wheel "$WHEEL" --version "${{ steps.cfg.outputs.version }}" --python "$(python -c 'import sys; print(sys.executable)')"
       - uses: actions/upload-artifact@v4
         with:
           name: pypi-wheel-${{ matrix.platform }}-${{ matrix.py }}
+          path: pyo3/dist/rustkmer-*.whl
+          if-no-files-found: error
+
+  pypi-wheels-macos:
+    name: PyPI macOS wheels (${{ matrix.name }}, cp3.10-3.14 consolidated)
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            mt: aarch64-apple-darwin
+            rt: aarch64-apple-darwin
+            arch: arm64
+            smoke: 1
+            artifact: pypi-wheel-macos-arm64-all
+          - name: macos-x86_64
+            mt: x86_64-apple-darwin
+            rt: x86_64-apple-darwin
+            arch: x86_64
+            smoke: 0
+            artifact: pypi-wheel-macos-x86_64-all
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python 3.10 toolchain
+        id: py310
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install Python 3.11 toolchain
+        id: py311
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Python 3.12 toolchain
+        id: py312
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python 3.13 toolchain
+        id: py313
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Python 3.14 toolchain
+        id: py314
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install maturin and toolchain target
+        shell: bash
+        run: python -m pip install 'maturin>=1.0,<2.0' && command -v maturin
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rt }}
+      - name: Build all five CPython wheels in one job
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pyo3/dist
+          : > pylist.txt
+          echo "3.10|${{ steps.py310.outputs.python-path }}" >> pylist.txt
+          echo "3.11|${{ steps.py311.outputs.python-path }}" >> pylist.txt
+          echo "3.12|${{ steps.py312.outputs.python-path }}" >> pylist.txt
+          echo "3.13|${{ steps.py313.outputs.python-path }}" >> pylist.txt
+          echo "3.14|${{ steps.py314.outputs.python-path }}" >> pylist.txt
+          while IFS='|' read -r pv pybin; do
+            echo "building wheel for Python $pv at $pybin for target ${{ matrix.mt }}"
+            (cd pyo3 && maturin build --release --target "${{ matrix.mt }}" --out dist -i "$pybin")
+          done < pylist.txt
+          shopt -s nullglob
+          whls=(pyo3/dist/rustkmer-*.whl)
+          shopt -u nullglob
+          if [ "${#whls[@]}" -ne 5 ]; then
+            echo "expected 5 macOS wheels, got ${#whls[@]}" >&2
+            exit 1
+          fi
+          ls -la pyo3/dist
+      - name: Verify all five wheels (native smoke on arm64, lipo on cross x86_64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+          while IFS='|' read -r pv pybin; do
+            SHORT=$(echo "$pv" | tr -d '.')
+            W="$(ls pyo3/dist/rustkmer-*-cp${SHORT}-*.whl)"
+            echo "verifying $W"
+            if [ "${{ matrix.smoke }}" = "1" ]; then
+              python3 scripts/ci/verify_release_wheel.py --wheel "$W" --version "$V" --expect-arch "${{ matrix.arch }}" --python "$pybin"
+            else
+              python3 scripts/ci/verify_release_wheel.py --wheel "$W" --version "$V" --expect-arch "${{ matrix.arch }}"
+            fi
+          done < pylist.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
           path: pyo3/dist/rustkmer-*.whl
           if-no-files-found: error
 
@@ -340,7 +426,7 @@ jobs:
   publish-pypi:
     name: Publish rustkmer and pyrustkmer to PyPI (Trusted Publishing OIDC)
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish)
-    needs: [preflight, github-release, pypi-wheels, pypi-sdist, pypi-alias]
+    needs: [preflight, github-release, pypi-wheels, pypi-wheels-macos, pypi-sdist, pypi-alias]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: pypi
