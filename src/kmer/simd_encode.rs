@@ -390,7 +390,7 @@ impl SimdKmerEncoder {
         let n_bytes = len.div_ceil(4);
         self.packed_rc.resize(n_bytes + 16, 0);
         let codes = &self.codes;
-        for dst in 0..n_bytes {
+        for (dst, slot) in self.packed_rc.iter_mut().enumerate().take(n_bytes) {
             let mut byte = 0u8;
             for m in 0..4 {
                 let stream_pos = dst * 4 + m;
@@ -401,7 +401,7 @@ impl SimdKmerEncoder {
                 };
                 byte |= c << (6 - 2 * m);
             }
-            self.packed_rc[dst] = byte;
+            *slot = byte;
         }
         self.packed_rc[n_bytes..n_bytes + 16].fill(0);
     }

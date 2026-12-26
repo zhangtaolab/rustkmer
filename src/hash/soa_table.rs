@@ -910,9 +910,9 @@ impl SoaDenseTable {
     pub fn into_compacted_entries(self) -> CompactedDenseEntries {
         let mut keys = self.keys;
         let mut counts = self.counts;
+        let tags = self.tags;
         let mut write = 0usize;
-        for bkt in 0..self.tags.len() {
-            let tword = self.tags[bkt];
+        for (bkt, &tword) in tags.iter().enumerate() {
             if tword == 0 {
                 continue;
             }
