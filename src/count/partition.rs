@@ -91,6 +91,15 @@ pub struct PartitionLayout {
 }
 
 impl PartitionLayout {
+    /// Build a layout with an explicit partition count (must have `partitions >= workers` so every
+    /// worker owns at least one partition; `partitions == workers` gives one table per worker).
+    pub(crate) fn with_partition_count(workers: usize, partitions: usize) -> Self {
+        Self {
+            partitions: partitions.max(workers.max(1)),
+            workers: workers.max(1),
+        }
+    }
+
     /// Build a layout for `workers` (clamped to at least one).
     ///
     /// # Arguments
@@ -136,7 +145,9 @@ impl PartitionLayout {
     /// The owning worker index in `0..workers`.
     pub fn owner_of(&self, partition: usize) -> usize {
         debug_assert!(partition < self.partitions);
-        (partition / self.partitions_per_worker()).min(self.workers - 1)
+        // Exact inverse of balanced `start_w = ceil(w * partitions / workers)` so every worker
+        // receives `floor(P/W)` or `ceil(P/W)` partitions (no idle workers when P >= W).
+        ((partition as u128 * self.workers as u128) / self.partitions as u128) as usize
     }
 
     /// The contiguous partition range owned by `worker`.
@@ -150,15 +161,11 @@ impl PartitionLayout {
     /// # Returns
     /// The owned `Range<usize>`.
     pub fn worker_range(&self, worker: usize) -> Range<usize> {
-        let per_worker = self.partitions_per_worker();
-        let start = worker.saturating_mul(per_worker).min(self.partitions);
-        let end = (worker + 1).saturating_mul(per_worker).min(self.partitions);
+        let p = self.partitions as u128;
+        let w = self.workers.max(1) as u128;
+        let start = ((worker as u128 * p).div_ceil(w) as usize).min(self.partitions);
+        let end = (((worker + 1) as u128 * p).div_ceil(w) as usize).min(self.partitions);
         start..end
-    }
-
-    /// Ceil-division so every partition has exactly one owner.
-    fn partitions_per_worker(&self) -> usize {
-        self.partitions.div_ceil(self.workers)
     }
 }
 

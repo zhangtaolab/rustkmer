@@ -54,8 +54,11 @@
 
 use std::ops::Range;
 use std::path::Path;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
+use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
+
+use rayon::prelude::*;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
 
@@ -69,6 +72,7 @@ use crate::kmer::extract::{for_each_window, WindowError, WindowSummary};
 
 use super::batch::{CountBatch, WorkerStat};
 use super::partition::{partition_of, PartitionLayout};
+use super::pipeline::{self, InFlightLimiter, QueuedBatch};
 
 /// Default encoded-key batch size handed to a worker.
 pub const DEFAULT_KEYS_PER_BATCH: usize = 4096;
@@ -322,6 +326,8 @@ pub struct CountResult {
     canonical: bool,
     /// Statistics computed when the engine finished.
     stats: EngineStats,
+    /// Per-engine parallel stage timing snapshot captured at `finish` (`None` on sequential).
+    stage_json: Option<serde_json::Value>,
     /// Feature-gated timing captured at `finish`; absent from default builds.
     #[cfg(feature = "profiling")]
     diagnostics: Option<EngineDiagnostics>,
@@ -356,6 +362,11 @@ impl CountResult {
     #[cfg(feature = "profiling")]
     pub fn diagnostics(&self) -> Option<EngineDiagnostics> {
         self.diagnostics.clone()
+    }
+
+    /// Per-engine parallel stage timing snapshot captured when the engine finished.
+    pub fn stage_stats(&self) -> Option<serde_json::Value> {
+        self.stage_json.clone()
     }
 
     /// Look up one encoded k-mer in its owning partition.
@@ -396,6 +407,15 @@ impl CountResult {
     /// This method is infallible: pair collection has no error path.
     pub fn into_pairs(self) -> Vec<(u128, u32)> {
         self.into_filtered_pairs(&None)
+    }
+
+    /// Consume into the raw dense partition tables (for low-RSS sorted segment writing)
+    /// when all tables are dense (`k <= 32`); otherwise returns `Err(self)` intact.
+    pub fn into_dense_tables(self) -> Result<(Vec<LocalKmerCounts>, usize, bool), Self> {
+        if !self.tables.iter().all(|t| t.is_dense()) {
+            return Err(self);
+        }
+        Ok((self.tables, self.k, self.canonical))
     }
 
     /// Consume into one compact `(u64, u32)` Vec (16 B/elem instead of 32 B/elem)
@@ -534,8 +554,14 @@ struct SequentialState {
 /// Persistent-worker pipeline state.
 #[derive(Debug)]
 struct ParallelState {
-    /// One bounded batch queue sender per worker (index = worker).
-    senders: Vec<SyncSender<CountBatch>>,
+    /// Multi-producer queue sender per worker (index = worker), paired with a backpressure limiter.
+    senders: Vec<Sender<QueuedBatch>>,
+    /// Shared in-flight encoded-key budget for producer backpressure.
+    limiter: Arc<InFlightLimiter>,
+    /// Per-engine stage timing counters for `RUSTKMER_TIMING_JSON` diagnostics.
+    stage_stats: Arc<pipeline::StageShared>,
+    /// Recycled batch key/delta vectors shared by parsers and workers.
+    vec_pool: Arc<pipeline::BatchVecPool>,
     /// One acknowledgement receiver per worker (index = worker).
     acknowledgements: Vec<Receiver<WorkerStat>>,
     /// Join handles in worker order; joined exactly once.
@@ -614,7 +640,12 @@ impl CountEngine {
             return Err(KmerError::InvalidKmerSize(config.k as u32).into());
         }
 
-        let layout = PartitionLayout::new(config.threads);
+        let layout = if config.threads <= 1 {
+            PartitionLayout::new(config.threads)
+        } else {
+            // Parallel path: one exclusive partition table per worker (P = workers).
+            PartitionLayout::with_partition_count(config.threads, config.threads)
+        };
         let per_partition_capacity = (config.initial_capacity / layout.partitions()).max(1);
 
         if config.threads <= 1 {
@@ -696,7 +727,10 @@ impl CountEngine {
         };
 
         let mut remaining = partition_tables.into_iter();
-        let mut senders: Vec<SyncSender<CountBatch>> = Vec::with_capacity(workers);
+        let mut senders: Vec<Sender<QueuedBatch>> = Vec::with_capacity(workers);
+        let limiter = Arc::new(InFlightLimiter::new(pipeline::MAX_IN_FLIGHT_KEYS));
+        let stage_stats = Arc::new(pipeline::StageShared::default());
+        let vec_pool = Arc::new(pipeline::BatchVecPool::default());
         let mut acknowledgements: Vec<Receiver<WorkerStat>> = Vec::with_capacity(workers);
         let mut handles: Vec<JoinHandle<ProcessingResult<WorkerReturn>>> =
             Vec::with_capacity(workers);
@@ -716,11 +750,25 @@ impl CountEngine {
                 )));
             }
 
-            let (batch_sender, batch_receiver) = sync_channel::<CountBatch>(config.queue_batches);
+            let (batch_sender, batch_receiver) = channel::<QueuedBatch>();
             let (ack_sender, ack_receiver) = sync_channel::<WorkerStat>(1);
             let spawned = std::thread::Builder::new()
                 .name(format!("rustkmer-count-{}", worker_index))
-                .spawn(move || run_worker(worker_index, range, tables, batch_receiver, ack_sender));
+                .spawn({
+                    let st_stage = Arc::clone(&stage_stats);
+                    let w_pool = Arc::clone(&vec_pool);
+                    move || {
+                        run_worker(
+                            worker_index,
+                            range,
+                            tables,
+                            batch_receiver,
+                            ack_sender,
+                            st_stage,
+                            w_pool,
+                        )
+                    }
+                });
 
             match spawned {
                 Ok(handle) => {
@@ -760,6 +808,9 @@ impl CountEngine {
             layout,
             mode: EngineMode::Parallel(ParallelState {
                 senders,
+                limiter,
+                stage_stats,
+                vec_pool,
                 acknowledgements,
                 handles,
                 buffers,
@@ -809,6 +860,11 @@ impl CountEngine {
 
     /// Counting body shared by both execution shapes.
     fn count_file_inner(&mut self, path: &Path, kind: SequenceKind) -> ProcessingResult<FileStats> {
+        if matches!(&self.mode, EngineMode::Parallel(_)) {
+            if let Some(file_stats) = self.try_count_plain_parallel(path, kind)? {
+                return Ok(file_stats);
+            }
+        }
         #[cfg(feature = "profiling")]
         let producer_started = Instant::now();
         let mut stream = SequenceStream::open(path).map_err(|error| {
@@ -866,6 +922,120 @@ impl CountEngine {
             stats,
             skipped_batches: warning_batch.finish(),
         })
+    }
+
+    /// Try counting an uncompressed plain input through parallel S1/S2 pipelines.
+    ///
+    /// Returns `Ok(None)` BEFORE sending any batch when the file is small, compressed, or
+    /// multiline FASTQ (caller then uses the sequential `SequenceStream` producer). Once any
+    /// batch is sent, errors propagate directly so partial work is never counted twice.
+    fn try_count_plain_parallel(
+        &mut self,
+        path: &Path,
+        kind: SequenceKind,
+    ) -> ProcessingResult<Option<FileStats>> {
+        let Some(file_len) = pipeline::plain_parallel_candidate(path) else {
+            return Ok(None);
+        };
+        let file = pipeline::open_plain_file(path)?;
+
+        // Internal strategy override used ONLY by the pre-registered S1/S2 spike benchmark;
+        // normal CLI runs always select adaptively with no user-facing knob.
+        static STRATEGY_OVERRIDE: LazyLock<Option<pipeline::ParallelStrategy>> =
+            LazyLock::new(|| {
+                match std::env::var("RUSTKMER_INTERNAL_COUNT_STRATEGY")
+                    .ok()
+                    .as_deref()
+                {
+                    Some("s1") => Some(pipeline::ParallelStrategy::S1PartitionShuffle),
+                    Some("s2") => Some(pipeline::ParallelStrategy::S2LocalPreAgg),
+                    _ => None,
+                }
+            });
+        let local_repeat =
+            pipeline::estimate_local_repeat(&file, kind, self.config.k, self.config.canonical);
+        let strategy = match *STRATEGY_OVERRIDE {
+            Some(s) => s,
+            None => pipeline::select_adaptive_strategy(local_repeat),
+        };
+        let pull_chunk_bytes = match strategy {
+            pipeline::ParallelStrategy::S1PartitionShuffle => pipeline::PARALLEL_CHUNK_BYTES,
+            pipeline::ParallelStrategy::S2LocalPreAgg => pipeline::S2_PULL_CHUNK_BYTES,
+        };
+        let Some(ranges) =
+            pipeline::compute_plain_chunk_ranges(&file, file_len, kind, pull_chunk_bytes)
+        else {
+            return Ok(None);
+        };
+
+        // Pre-size worker-owned partition tables from input byte length so counting runs with
+        // zero repeated mid-stream full-table resizes (avoids page-fault & mmap_lock storms).
+        // Exactness never depends on this estimate (`grow` handles overflow estimates).
+        // S2 high-repeat inputs scale the per-byte key estimate down by observed local repeat.
+        let pre_size_ratio = if strategy == pipeline::ParallelStrategy::S2LocalPreAgg {
+            (pipeline::PRE_SIZE_KEYS_PER_BYTE / (local_repeat * 0.6).max(1.0))
+                .clamp(0.002, pipeline::PRE_SIZE_KEYS_PER_BYTE)
+        } else {
+            pipeline::PRE_SIZE_KEYS_PER_BYTE
+        };
+        let est_per_part =
+            ((file_len as f64 / self.layout.partitions() as f64) * pre_size_ratio) as usize;
+        if est_per_part > 0 {
+            {
+                let EngineMode::Parallel(state) = &mut self.mode else {
+                    return Ok(None);
+                };
+                for sender in &state.senders {
+                    sender
+                        .send(QueuedBatch {
+                            batch: CountBatch::Reserve {
+                                min_keys_per_table: est_per_part,
+                            },
+                            permit: None,
+                        })
+                        .map_err(|_| {
+                            ProcessingError::new("Counting worker disconnected before reserve")
+                        })?;
+                }
+            }
+            let _ = self.flush()?;
+        }
+
+        let (file_skipped, skipped_batches) = {
+            let EngineMode::Parallel(state) = &mut self.mode else {
+                return Ok(None);
+            };
+            state.stage_stats.reset();
+            let ctx = pipeline::PlainRunContext {
+                stage: &state.stage_stats,
+                ranges: &ranges,
+                file: &file,
+                kind,
+                k: self.config.k,
+                canonical: self.config.canonical,
+                layout: self.layout,
+                keys_per_batch: self.config.keys_per_batch,
+                records_per_warning_batch: self.config.records_per_warning_batch,
+                senders: &state.senders,
+                limiter: &state.limiter,
+                pool: &state.vec_pool,
+            };
+            let outcome = match strategy {
+                pipeline::ParallelStrategy::S1PartitionShuffle => pipeline::run_s1_on_ranges(&ctx),
+                pipeline::ParallelStrategy::S2LocalPreAgg => pipeline::run_s2_on_ranges(&ctx),
+            };
+            outcome?
+        };
+
+        self.skipped_windows = self
+            .skipped_windows
+            .checked_add(file_skipped)
+            .ok_or_else(|| ProcessingError::new(SKIPPED_OVERFLOW_MESSAGE))?;
+        let stats = self.flush()?;
+        Ok(Some(FileStats {
+            stats,
+            skipped_batches,
+        }))
     }
 
     /// Publish cumulative statistics at a file boundary.
@@ -943,7 +1113,7 @@ impl CountEngine {
         #[cfg(feature = "profiling")]
         let mut worker_diagnostics: Vec<WorkerDiagnostics> = Vec::new();
 
-        let (tables, stats) = match &mut self.mode {
+        let (mut tables, stats) = match &mut self.mode {
             EngineMode::Sequential(state) => {
                 let stats = checked_stats_for(&state.tables, self.skipped_windows)?;
                 (std::mem::take(&mut state.tables), stats)
@@ -968,6 +1138,7 @@ impl CountEngine {
             }
         };
         self.last_stats = stats;
+        normalize_dense_tables(&mut tables, self.config.threads);
 
         #[cfg(feature = "profiling")]
         let diagnostics = {
@@ -989,6 +1160,10 @@ impl CountEngine {
             layout: self.layout,
             k: self.config.k,
             canonical: self.config.canonical,
+            stage_json: match &self.mode {
+                EngineMode::Parallel(state) => Some(state.stage_stats.to_json()),
+                EngineMode::Sequential(_) => None,
+            },
             stats,
             #[cfg(feature = "profiling")]
             diagnostics,
@@ -1197,11 +1372,22 @@ impl ParallelState {
                 worker, partition
             )));
         };
-        sender.send(batch).map_err(|_| {
-            ProcessingError::new(format!(
-                "Counting worker {} disconnected while receiving a batch for partition {}",
-                worker, partition
-            ))
+        let weight = match &batch {
+            CountBatch::Dense { keys, .. } => keys.len(),
+            CountBatch::Wide { keys, .. } => keys.len(),
+            CountBatch::DenseAdd { pairs, .. } => pairs.len(),
+            CountBatch::WideAdd { pairs, .. } => pairs.len(),
+            CountBatch::Reserve { .. } => 1,
+            CountBatch::Flush { .. } => 1,
+        };
+        pipeline::send_tracked(sender, &self.limiter, batch, weight).map_err(|error| {
+            ProcessingError::with_context(
+                format!(
+                    "Counting worker {} failed to receive a batch for partition {}",
+                    worker, partition
+                ),
+                error,
+            )
         })
     }
 
@@ -1260,12 +1446,17 @@ impl ParallelState {
         self.flush_buffers(layout)?;
 
         for (worker, sender) in self.senders.iter().enumerate() {
-            sender.send(CountBatch::Flush { token }).map_err(|_| {
-                ProcessingError::new(format!(
-                    "Counting worker {} disconnected before the file-boundary flush",
-                    worker
-                ))
-            })?;
+            sender
+                .send(QueuedBatch {
+                    batch: CountBatch::Flush { token },
+                    permit: None,
+                })
+                .map_err(|_| {
+                    ProcessingError::new(format!(
+                        "Counting worker {} disconnected before the file-boundary flush",
+                        worker
+                    ))
+                })?;
         }
 
         let mut stats = Vec::with_capacity(self.acknowledgements.len());
@@ -1306,21 +1497,28 @@ fn run_worker(
     worker_index: usize,
     range: Range<usize>,
     mut tables: Vec<LocalKmerCounts>,
-    receiver: Receiver<CountBatch>,
+    receiver: Receiver<QueuedBatch>,
     acknowledgements: SyncSender<WorkerStat>,
+    stage_stats: Arc<pipeline::StageShared>,
+    vec_pool: Arc<pipeline::BatchVecPool>,
 ) -> ProcessingResult<WorkerReturn> {
     #[cfg(feature = "profiling")]
     let mut diagnostics = WorkerDiagnostics::default();
 
-    while let Ok(batch) = receiver.recv() {
+    while let Ok(queued) = receiver.recv() {
+        let QueuedBatch { batch, permit } = queued;
         match batch {
             CountBatch::Dense { partition, keys } => {
                 #[cfg(feature = "profiling")]
                 let batch_started = Instant::now();
                 let table = owned_table(&mut tables, &range, partition, worker_index)?;
-                for key in keys {
-                    table.increment(key as u128)?;
-                }
+                let t_w0 = std::time::Instant::now();
+                table.increment_dense_batch(&keys)?;
+                stage_stats.worker_incr_ns.fetch_add(
+                    t_w0.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                vec_pool.put_u64(keys);
                 #[cfg(feature = "profiling")]
                 {
                     diagnostics.batches = diagnostics.batches.saturating_add(1);
@@ -1333,8 +1531,45 @@ fn run_worker(
                 #[cfg(feature = "profiling")]
                 let batch_started = Instant::now();
                 let table = owned_table(&mut tables, &range, partition, worker_index)?;
-                for key in keys {
+                for &key in &keys {
                     table.increment(key)?;
+                }
+                vec_pool.put_u128(keys);
+                #[cfg(feature = "profiling")]
+                {
+                    diagnostics.batches = diagnostics.batches.saturating_add(1);
+                    diagnostics.busy_nanos = diagnostics
+                        .busy_nanos
+                        .saturating_add(elapsed_nanos(batch_started));
+                }
+            }
+            CountBatch::DenseAdd { partition, pairs } => {
+                #[cfg(feature = "profiling")]
+                let batch_started = Instant::now();
+                let table = owned_table(&mut tables, &range, partition, worker_index)?;
+                let t_w0 = std::time::Instant::now();
+                for &(key, delta) in &pairs {
+                    table.add_count(key as u128, delta)?;
+                }
+                stage_stats.worker_incr_ns.fetch_add(
+                    t_w0.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                vec_pool.put_pair(pairs);
+                #[cfg(feature = "profiling")]
+                {
+                    diagnostics.batches = diagnostics.batches.saturating_add(1);
+                    diagnostics.busy_nanos = diagnostics
+                        .busy_nanos
+                        .saturating_add(elapsed_nanos(batch_started));
+                }
+            }
+            CountBatch::WideAdd { partition, pairs } => {
+                #[cfg(feature = "profiling")]
+                let batch_started = Instant::now();
+                let table = owned_table(&mut tables, &range, partition, worker_index)?;
+                for (key, delta) in pairs {
+                    table.add_count(key, delta)?;
                 }
                 #[cfg(feature = "profiling")]
                 {
@@ -1342,6 +1577,11 @@ fn run_worker(
                     diagnostics.busy_nanos = diagnostics
                         .busy_nanos
                         .saturating_add(elapsed_nanos(batch_started));
+                }
+            }
+            CountBatch::Reserve { min_keys_per_table } => {
+                for table in &mut tables {
+                    table.reserve_dense_for_keys(min_keys_per_table);
                 }
             }
             CountBatch::Flush { token } => {
@@ -1369,6 +1609,7 @@ fn run_worker(
                     })?;
             }
         }
+        drop(permit);
     }
     #[cfg(feature = "profiling")]
     {
@@ -1397,6 +1638,34 @@ fn owned_table<'a>(
             "Counting worker {} received a batch for partition {} outside its owned range {}..{}",
             worker_index, partition, range.start, range.end
         ))),
+    }
+}
+
+/// Parallel bounded normalization of dense shard tables into alpha in `[0.90, 0.93)` before output.
+fn normalize_dense_tables(tables: &mut [LocalKmerCounts], threads: usize) {
+    if tables.is_empty() {
+        return;
+    }
+    let nthreads = threads.clamp(1, 8);
+    if nthreads <= 1 || tables.len() < 2 {
+        for t in tables {
+            t.normalize_dense_table();
+        }
+        return;
+    }
+    if let Ok(pool) = rayon::ThreadPoolBuilder::new()
+        .num_threads(nthreads)
+        .build()
+    {
+        pool.install(|| {
+            tables
+                .par_iter_mut()
+                .for_each(|t| t.normalize_dense_table());
+        });
+    } else {
+        for t in tables.iter_mut() {
+            t.normalize_dense_table();
+        }
     }
 }
 
@@ -1539,6 +1808,7 @@ mod tests {
                 unique_kmers: 1,
                 skipped_windows: 0,
             },
+            stage_json: None,
             #[cfg(feature = "profiling")]
             diagnostics: None,
         };

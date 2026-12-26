@@ -37,6 +37,25 @@ pub enum CountBatch {
         /// Encoded `u128` keys routed to that partition.
         keys: Vec<u128>,
     },
+    /// Pre-aggregated `(u64, count)` deltas routed to one partition (`k <= 32` S2 merge).
+    DenseAdd {
+        /// Owning partition index (`0..partitions`).
+        partition: u32,
+        /// `(encoded u64 key, delta count)` pairs routed to that partition.
+        pairs: Vec<(u64, u32)>,
+    },
+    /// Pre-aggregated `(u128, count)` deltas routed to one partition (`k 33..=64` S2 merge).
+    WideAdd {
+        /// Owning partition index (`0..partitions`).
+        partition: u32,
+        /// `(encoded u128 key, delta count)` pairs routed to that partition.
+        pairs: Vec<(u128, u32)>,
+    },
+    /// Pre-size instruction: reserve capacity in each worker-owned partition table.
+    Reserve {
+        /// Minimum expected distinct keys per partition table to reserve for.
+        min_keys_per_table: usize,
+    },
     /// File-boundary barrier: answer with a [`WorkerStat::Flush`] after every
     /// batch previously sent to this worker has been counted.
     Flush {

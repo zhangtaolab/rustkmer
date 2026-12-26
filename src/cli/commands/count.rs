@@ -232,6 +232,12 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             }
 
             let start_time = Instant::now();
+            let timing_enabled = std::env::var_os("RUSTKMER_TIMING_JSON").is_some();
+            let count_cpu_start = if timing_enabled {
+                self_cpu_seconds()
+            } else {
+                0.0
+            };
             let filter = args.command.create_count_filter();
 
             for (file_idx, file_path_obj) in files_to_process.iter().enumerate() {
@@ -285,6 +291,14 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             let count_result = engine.finish().map_err(|e| {
                 KmerError::ProcessingError(format!("Failed to finalize counting: {}", e))
             })?;
+            let pipeline_stage_json = count_result.stage_stats();
+            let count_phase_wall_s = start_time.elapsed().as_secs_f64();
+            let count_phase_cpu_s = if timing_enabled {
+                (self_cpu_seconds() - count_cpu_start).max(0.0)
+            } else {
+                0.0
+            };
+            let write_started = Instant::now();
 
             // Summaries must be computed BEFORE the output block: the writer
             // consumes the result (one pair buffer, each partition table
@@ -314,12 +328,71 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                             *quiet,
                             should_sort,
                             &filter,
+                            resolved_threads,
                         )?;
                     }
                 }
             }
 
+            let write_phase_wall_s = write_started.elapsed().as_secs_f64();
             let total_time = start_time.elapsed();
+
+            let commit_wall_s = COMMIT_TIME_S.with(|c| c.get());
+            if timing_enabled {
+                let total_wall = total_time.as_secs_f64();
+                let cpu_per_wall = if count_phase_wall_s > 0.0 {
+                    count_phase_cpu_s / count_phase_wall_s
+                } else {
+                    0.0
+                };
+                let write_fraction = if total_wall > 0.0 {
+                    write_phase_wall_s / total_wall
+                } else {
+                    0.0
+                };
+                let sw_json = crate::count::sorted_write::stage_stats_json();
+                let bounds_s = sw_json
+                    .get("bounds_s")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let compact_s = sw_json
+                    .get("compact_s")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                // Truly serial write tail: range bounds scan + header/index serialization (~ms) +
+                // final fsync/rename commit. Sort and merge/pwrite run across worker threads.
+                let serial_tail_s = bounds_s + commit_wall_s;
+                let serial_tail_frac = if total_wall > 0.0 {
+                    serial_tail_s / total_wall
+                } else {
+                    0.0
+                };
+                // Conservative upper bound that also counts table compaction as serial work.
+                let serial_cons_frac = if total_wall > 0.0 {
+                    (serial_tail_s + compact_s) / total_wall
+                } else {
+                    0.0
+                };
+                let payload = serde_json::json!({
+                    "count_segment_wall_s": count_phase_wall_s,
+                    "count_segment_cpu_s": count_phase_cpu_s,
+                    "count_segment_cpu_over_wall": cpu_per_wall,
+                    "write_segment_wall_s": write_phase_wall_s,
+                    "write_segment_over_total_wall": write_fraction,
+                    "commit_fsync_wall_s": commit_wall_s,
+                    "serial_write_tail_s": serial_tail_s,
+                    "serial_write_over_total_wall": serial_tail_frac,
+                    "serial_write_conservative_over_total_wall": serial_cons_frac,
+                    "total_wall_s": total_wall,
+                    "spill_bytes": 0,
+                    "total_kmers": total_kmers,
+                    "unique_kmers": unique_kmers,
+                    "threads": resolved_threads,
+                    "pipeline_stage": pipeline_stage_json,
+                    "sorted_write_stage": sw_json,
+                });
+                eprintln!("RUSTKMER_TIMING_JSON={}", payload);
+            }
 
             if !*quiet {
                 eprintln!("Counting completed successfully!");
@@ -462,6 +535,10 @@ fn write_text_lines<W: std::io::Write>(
     Ok(())
 }
 
+thread_local! {
+    static COMMIT_TIME_S: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
 /// Output results in RKDB format.
 ///
 /// Consumes the count result: pairs are collected once (each partition table
@@ -473,6 +550,7 @@ fn output_binary_format(
     quiet: bool,
     sort: bool,
     filter: &Option<CountFilter>,
+    threads: usize,
 ) -> ProcessingResult<()> {
     use std::io::Write;
 
@@ -484,6 +562,38 @@ fn output_binary_format(
     let canonical = count_result.canonical_mode();
 
     if sort {
+        // Phase 19: parallel segment sort + positional pwrite directly into an atomic staging
+        // file, without any global 16B/32B pair Vec peak; commit renames atomically after drop.
+        let count_result = if output_path.as_os_str() != "-" && kmer_length <= 32 {
+            match count_result.into_dense_tables() {
+                Ok((tables, k_dense, canonical_dense)) => {
+                    let mut writer = crate::io::atomic::AtomicFileWriter::with_capacity(
+                        output_path,
+                        crate::io::atomic::OverwritePolicy::AllowOverwrite,
+                        crate::io::atomic::LARGE_BUFFER_CAPACITY,
+                    )?;
+                    {
+                        let file = writer.duplicate_file_handle()?;
+                        crate::count::sorted_write::write_sorted_dense_v2(
+                            &file,
+                            k_dense,
+                            canonical_dense,
+                            tables,
+                            filter,
+                            threads,
+                        )?;
+                        // `file` handle dropped here before commit() renames (Windows-safe).
+                    }
+                    let tc = Instant::now();
+                    writer.commit()?;
+                    COMMIT_TIME_S.with(|c| c.set(tc.elapsed().as_secs_f64()));
+                    return Ok(());
+                }
+                Err(original) => original,
+            }
+        } else {
+            count_result
+        };
         // PR-15.5: k<=32 collects compact (u64,u32) pairs (16 B/elem = half the
         // 32 B-aligned (u128,u32) Vec), parallel-sorts once, and streams linearly
         // through batched 20-byte LE records into a 16 MiB BufWriter.
@@ -661,6 +771,30 @@ where
         })?;
     }
     Ok(())
+}
+
+/// Self CPU time (`user + system` in seconds) from `/proc/self/stat` on Linux (0 elsewhere).
+/// Used only when `RUSTKMER_TIMING_JSON` benchmark env opt-in is set.
+fn self_cpu_seconds() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(stat) = std::fs::read_to_string("/proc/self/stat") {
+            if let Some(rp) = stat.rfind(')') {
+                let fields: Vec<&str> = stat[rp + 1..].split_whitespace().collect();
+                // fields[0] is field 3 (`state`); utime is field 14 (index 11), stime field 15 (index 12).
+                let ut = fields
+                    .get(11)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let st = fields
+                    .get(12)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                return (ut + st) / 100.0; // Linux USER_HZ = 100
+            }
+        }
+    }
+    0.0
 }
 
 /// Decode a k-mer from encoded format back to DNA sequence

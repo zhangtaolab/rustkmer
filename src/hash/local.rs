@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::error::{ProcessingError, ProcessingResult};
-use crate::hash::soa_table::SoaDenseTable;
+use crate::hash::soa_table::{CompactedDenseEntries, SoaDenseTable};
 use crate::kmer::encoding::MAX_KMER_SIZE_IN_U64;
 
 /// Per-worker preallocation hint for the dense/wide local table.
@@ -202,6 +202,99 @@ impl LocalKmerCounts {
 
         self.total_kmers = new_total;
         Ok(())
+    }
+
+    /// Add an exact `delta` (`u32`) count to `kmer_encoded` (used by pre-aggregation merge paths).
+    ///
+    /// Checked per-key `u32`/`max_count` and total `u64` overflow before mutating; updates
+    /// `total_kmers` and `unique_kmers` consistently.
+    pub fn add_count(&mut self, kmer_encoded: u128, delta: u32) -> ProcessingResult<()> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let new_total = self.total_kmers.checked_add(delta as u64).ok_or_else(|| {
+            ProcessingError::new("Total k-mer count overflow during local accumulation")
+        })?;
+        match &mut self.table {
+            LocalTable::Dense(map) => {
+                debug_assert!(kmer_encoded <= u64::MAX as u128);
+                let inserted = map.add_count_checked(kmer_encoded as u64, delta, self.max_count)?;
+                if inserted {
+                    self.unique_kmers = map.len() as u64;
+                }
+                self.total_kmers = new_total;
+                Ok(())
+            }
+            LocalTable::Wide(map) => match map.get_mut(&kmer_encoded) {
+                Some(count) => {
+                    if (*count as u64) + (delta as u64) > self.max_count as u64 {
+                        return Err(Self::overflow_error(self.max_count));
+                    }
+                    *count += delta;
+                    self.total_kmers = new_total;
+                    Ok(())
+                }
+                None => {
+                    map.insert(kmer_encoded, delta);
+                    self.unique_kmers = map.len() as u64;
+                    self.total_kmers = new_total;
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    /// Batch increment dense `u64` keys using the table's software-prefetch pipeline.
+    ///
+    /// `total_kmers` advances by `keys.len()` with checked `u64` arithmetic (checked before
+    /// mutating table state), and `unique_kmers` is synced to the exact live table length.
+    #[inline]
+    pub fn increment_dense_batch(&mut self, keys: &[u64]) -> ProcessingResult<()> {
+        let n = u64::try_from(keys.len()).map_err(|_| {
+            ProcessingError::new("Total k-mer count overflow during local accumulation")
+        })?;
+        let new_total = self.total_kmers.checked_add(n).ok_or_else(|| {
+            ProcessingError::new("Total k-mer count overflow during local accumulation")
+        })?;
+        match &mut self.table {
+            LocalTable::Dense(map) => {
+                map.increment_batch_checked(keys, self.max_count)?;
+                self.total_kmers = new_total;
+                self.unique_kmers = map.len() as u64;
+                Ok(())
+            }
+            LocalTable::Wide(_) => {
+                for &k in keys {
+                    self.increment(k as u128)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Reserve dense table capacity for at least `expected_keys` without shrinking existing data.
+    pub fn reserve_dense_for_keys(&mut self, expected_keys: usize) {
+        if let LocalTable::Dense(map) = &mut self.table {
+            map.reserve_for_keys(expected_keys);
+            debug_assert_eq!(self.unique_kmers, map.len() as u64);
+        }
+    }
+
+    /// Normalize a dense table's load factor into `[0.90, 0.93)` without changing counts.
+    pub fn normalize_dense_table(&mut self) {
+        if let LocalTable::Dense(map) = &mut self.table {
+            map.normalize_target_alpha();
+            debug_assert_eq!(self.unique_kmers, map.len() as u64);
+        }
+    }
+
+    /// Consuming extraction of compacted dense entries (reuses key/count arrays in place).
+    /// Returns `None` when this accumulator is wide (`k > 32`).
+    pub fn into_compacted_dense(self) -> Option<CompactedDenseEntries> {
+        match self.table {
+            LocalTable::Dense(map) => Some(map.into_compacted_entries()),
+            LocalTable::Wide(_) => None,
+        }
     }
 
     /// Record one window skipped because it contained a non-ACGT byte.

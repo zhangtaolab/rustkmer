@@ -1,0 +1,1321 @@
+{
+  "benchmark": "benchmark_p19_n5",
+  "date": "2026-12-26T11:28:37+0800",
+  "worktree_head": "fd89de8f83a91f2ec98e231170ed720e861ed282",
+  "rk_binary": {
+    "path": "/home/forrest/Github/rustkmer/target/release/rustkmer",
+    "sha256": "266ecb80df3f8bcd02bf8b9d4ff62748ff012515634a93de9c3fa5b233b1d804",
+    "version": "rustkmer 0.6.0"
+  },
+  "jellyfish_binary": {
+    "path": "/home/forrest/.local/bin/jellyfish",
+    "version": "jellyfish 2.3.1"
+  },
+  "input": {
+    "path": "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+    "bytes": 1472481891,
+    "sha256": "71c6264bc4c2b24a2d8d7a4a5ff4b18ec602b64141de745fd210336501b92937",
+    "k": 31,
+    "canonical": true,
+    "threads": 20
+  },
+  "hardware": {
+    "machine": "aarch64",
+    "release": "7.0.0-1027-nvidia",
+    "cpu_count": 20
+  },
+  "arms": {
+    "rk": {
+      "n": 6,
+      "wall_median_s": 7.5841,
+      "wall_min_s": 6.8364,
+      "wall_max_s": 7.7147,
+      "wall_all_s": [
+        6.8364,
+        7.6815,
+        7.2534,
+        7.5493,
+        7.7147,
+        7.619
+      ],
+      "maxrss_median_gib": 3.0053,
+      "maxrss_all_gib": [
+        3.0053,
+        3.0052,
+        3.0052,
+        3.0053,
+        3.0054,
+        2.9976
+      ],
+      "cpu_over_wall_median": 10.302,
+      "count_pass_all": true,
+      "count_segment_wall_median_s": 2.9512,
+      "count_cpu_over_wall_median": 18.2334,
+      "spill_bytes_max": 0,
+      "serial_write_over_total_wall_median": 0.0397,
+      "serial_write_over_total_wall_max": 0.0439,
+      "serial_write_conservative_over_total_wall_median": 0.0501,
+      "serial_write_conservative_over_total_wall_max": 0.0559,
+      "byte_identical_sha256_across_all_reps": true,
+      "output_sha256": [
+        "4e7611a2bfc81d9f88de64633b49ef7714793c035293d1fd3ca80efbee125a93"
+      ]
+    },
+    "jf_80M": {
+      "n": 6,
+      "wall_median_s": 16.7282,
+      "wall_min_s": 16.5621,
+      "wall_max_s": 16.8134,
+      "wall_all_s": [
+        16.7646,
+        16.8134,
+        16.7461,
+        16.6522,
+        16.5621,
+        16.7103
+      ],
+      "maxrss_median_gib": 4.6537,
+      "maxrss_all_gib": [
+        4.6537,
+        4.6537,
+        4.6537,
+        4.6537,
+        4.6537,
+        4.6537
+      ],
+      "cpu_over_wall_median": 16.32,
+      "count_pass_all": true,
+      "count_segment_wall_median_s": 13.5701
+    },
+    "jf_160M": {
+      "n": 6,
+      "wall_median_s": 14.2184,
+      "wall_min_s": 13.5779,
+      "wall_max_s": 14.8457,
+      "wall_all_s": [
+        14.4371,
+        14.8457,
+        14.2105,
+        14.2262,
+        14.1741,
+        13.5779
+      ],
+      "maxrss_median_gib": 4.6537,
+      "maxrss_all_gib": [
+        4.6537,
+        4.6536,
+        4.6537,
+        4.6537,
+        4.6536,
+        4.6537
+      ],
+      "cpu_over_wall_median": 16.387,
+      "count_pass_all": true,
+      "count_segment_wall_median_s": 11.0427
+    },
+    "jf_320M": {
+      "n": 6,
+      "wall_median_s": 9.31,
+      "wall_min_s": 8.7929,
+      "wall_max_s": 9.3697,
+      "wall_all_s": [
+        9.3624,
+        9.3697,
+        9.3333,
+        8.7929,
+        9.2456,
+        9.2867
+      ],
+      "maxrss_median_gib": 3.1021,
+      "maxrss_all_gib": [
+        3.1021,
+        3.1021,
+        3.1021,
+        3.1021,
+        3.1021,
+        3.1021
+      ],
+      "cpu_over_wall_median": 17.099,
+      "count_pass_all": true,
+      "count_segment_wall_median_s": 5.9947
+    }
+  },
+  "best_jf_arm": "jf_320M",
+  "best_jf_wall_median_s": 9.31,
+  "best_jf_maxrss_median_gib": 3.1021,
+  "best_jf_count_segment_median_s": 5.9947,
+  "jf_min_grid_count_segment_median_s": 5.9947,
+  "gates": {
+    "spill_bytes_zero_all_runs": true,
+    "count_cpu_over_wall_ge_14": true,
+    "count_wall_le_0_8x_jf_count_wall": true,
+    "end_to_end_wall_le_1_0x_jf_best": true,
+    "end_to_end_wall_le_1_05x_transition": true,
+    "maxrss_le_1_05x_jf": true,
+    "maxrss_le_1_0x_jf_stretch": true,
+    "serial_write_le_0_25_strict": true,
+    "serial_write_le_0_25_conservative": true,
+    "count_pass_true": true
+  },
+  "hard_gate_all_pass": true,
+  "ratios_vs_best_jf": {
+    "end_to_end_wall_median": 0.8146,
+    "maxrss_median": 0.9688,
+    "count_segment_wall_median_vs_best_jf": 0.4923,
+    "count_segment_wall_median_vs_min_grid_jf": 0.4923
+  },
+  "count_pass_evidence": {
+    "direct_dump_distinct_rk": 261863892,
+    "direct_dump_total_obs_rk": 479271168,
+    "jf_direct_dump_sums": {
+      "jf_80M": {
+        "distinct": 261863892,
+        "total_obs": 479271168,
+        "matches_rk_direct_sum": true
+      },
+      "jf_160M": {
+        "distinct": 261863892,
+        "total_obs": 479271168,
+        "matches_rk_direct_sum": true
+      },
+      "jf_320M": {
+        "distinct": 261863892,
+        "total_obs": 479271168,
+        "matches_rk_direct_sum": true
+      }
+    },
+    "sampled_keys_checked": 4000,
+    "jf_query_mismatches_per_arm": {
+      "jf_80M": 0,
+      "jf_160M": 0,
+      "jf_320M": 0
+    },
+    "count_pass_method": "direct full dump sums (awk, no histo) + 4000 deterministic sampled keys verified via jellyfish query and .rkdb lookup",
+    "known_audit_constants_match": true,
+    "matches_p15_golden_sha256": true,
+    "rk_output_sha256_all_reps": [
+      "4e7611a2bfc81d9f88de64633b49ef7714793c035293d1fd3ca80efbee125a93"
+    ]
+  },
+  "raw_runs": {
+    "rk": [
+      {
+        "argv": [
+          "/home/forrest/Github/rustkmer/target/release/rustkmer",
+          "count",
+          "-k",
+          "31",
+          "-i",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p0_rk/out.rkdb",
+          "-t",
+          "20",
+          "-C",
+          "--engine",
+          "countengine"
+        ],
+        "rc": 0,
+        "wall_s": 6.8364,
+        "user_s": 66.08,
+        "sys_s": 10.53,
+        "cpu_over_wall": 11.206,
+        "maxrss_kib": 3151260,
+        "maxrss_gib": 3.0053,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "count_segment_wall_s": 2.944780217,
+        "count_segment_cpu_s": 53.61,
+        "total_observations": 479271168,
+        "count_segment_cpu_over_wall": 18.205093775933907,
+        "spill_bytes": 0,
+        "serial_write_over_total_wall": 0.043871315178243955,
+        "serial_write_conservative_over_total_wall": 0.05585138275730275,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/Github/rustkmer/target/release/rustkmer",
+          "count",
+          "-k",
+          "31",
+          "-i",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p7_rk/out.rkdb",
+          "-t",
+          "20",
+          "-C",
+          "--engine",
+          "countengine"
+        ],
+        "rc": 0,
+        "wall_s": 7.6815,
+        "user_s": 66.52,
+        "sys_s": 11.02,
+        "cpu_over_wall": 10.094,
+        "maxrss_kib": 3151220,
+        "maxrss_gib": 3.0052,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "count_segment_wall_s": 3.050777701,
+        "count_segment_cpu_s": 54.14,
+        "total_observations": 479271168,
+        "count_segment_cpu_over_wall": 17.74629465209927,
+        "spill_bytes": 0,
+        "serial_write_over_total_wall": 0.03918877733427149,
+        "serial_write_conservative_over_total_wall": 0.04937662357702453,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/Github/rustkmer/target/release/rustkmer",
+          "count",
+          "-k",
+          "31",
+          "-i",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p0_rk/out.rkdb",
+          "-t",
+          "20",
+          "-C",
+          "--engine",
+          "countengine"
+        ],
+        "rc": 0,
+        "wall_s": 7.2534,
+        "user_s": 66.3,
+        "sys_s": 14.47,
+        "cpu_over_wall": 11.136,
+        "maxrss_kib": 3151212,
+        "maxrss_gib": 3.0052,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "count_segment_wall_s": 2.988999391,
+        "count_segment_cpu_s": 54.02,
+        "total_observations": 479271168,
+        "count_segment_cpu_over_wall": 18.07293777397762,
+        "spill_bytes": 0,
+        "serial_write_over_total_wall": 0.040751485151131146,
+        "serial_write_conservative_over_total_wall": 0.05000687878014821,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/Github/rustkmer/target/release/rustkmer",
+          "count",
+          "-k",
+          "31",
+          "-i",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p7_rk/out.rkdb",
+          "-t",
+          "20",
+          "-C",
+          "--engine",
+          "countengine"
+        ],
+        "rc": 0,
+        "wall_s": 7.5493,
+        "user_s": 66.83,
+        "sys_s": 12.52,
+        "cpu_over_wall": 10.511,
+        "maxrss_kib": 3151268,
+        "maxrss_gib": 3.0053,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "count_segment_wall_s": 2.910122996,
+        "count_segment_cpu_s": 54.17,
+        "total_observations": 479271168,
+        "count_segment_cpu_over_wall": 18.61433350908444,
+        "spill_bytes": 0,
+        "serial_write_over_total_wall": 0.03923162882043481,
+        "serial_write_conservative_over_total_wall": 0.05020970832695701,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/Github/rustkmer/target/release/rustkmer",
+          "count",
+          "-k",
+          "31",
+          "-i",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p0_rk/out.rkdb",
+          "-t",
+          "20",
+          "-C",
+          "--engine",
+          "countengine"
+        ],
+        "rc": 0,
+        "wall_s": 7.7147,
+        "user_s": 66.78,
+        "sys_s": 6.87,
+        "cpu_over_wall": 9.547,
+        "maxrss_kib": 3151344,
+        "maxrss_gib": 3.0054,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "count_segment_wall_s": 2.957552751,
+        "count_segment_cpu_s": 54.01,
+        "total_observations": 479271168,
+        "count_segment_cpu_over_wall": 18.261719924264504,
+        "spill_bytes": 0,
+        "serial_write_over_total_wall": 0.035940821294408384,
+        "serial_write_conservative_over_total_wall": 0.04398998627982694,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/Github/rustkmer/target/release/rustkmer",
+          "count",
+          "-k",
+          "31",
+          "-i",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p7_rk/out.rkdb",
+          "-t",
+          "20",
+          "-C",
+          "--engine",
+          "countengine"
+        ],
+        "rc": 0,
+        "wall_s": 7.619,
+        "user_s": 66.91,
+        "sys_s": 9.83,
+        "cpu_over_wall": 10.072,
+        "maxrss_kib": 3143248,
+        "maxrss_gib": 2.9976,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "count_segment_wall_s": 2.906726386,
+        "count_segment_cpu_s": 54.11,
+        "total_observations": 479271168,
+        "count_segment_cpu_over_wall": 18.61544322183753,
+        "spill_bytes": 0,
+        "serial_write_over_total_wall": 0.04008246945441817,
+        "serial_write_conservative_over_total_wall": 0.05084813114622867,
+        "count_pass": true
+      }
+    ],
+    "jf_80M": [
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "80M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p1_jf_80M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b0_p1_jf_80M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 16.7646,
+        "user_s": 267.83,
+        "sys_s": 2.9,
+        "cpu_over_wall": 16.149,
+        "maxrss_kib": 4879724,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.0612611,
+          "Counting": 13.6103,
+          "Writing": 2.90943
+        },
+        "count_segment_wall_s": 13.6103,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "80M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p6_jf_80M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b0_p6_jf_80M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 16.8134,
+        "user_s": 269.66,
+        "sys_s": 3.02,
+        "cpu_over_wall": 16.218,
+        "maxrss_kib": 4879724,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.0599597,
+          "Counting": 13.7113,
+          "Writing": 2.87119
+        },
+        "count_segment_wall_s": 13.7113,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "80M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p1_jf_80M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b1_p1_jf_80M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 16.7461,
+        "user_s": 270.62,
+        "sys_s": 2.95,
+        "cpu_over_wall": 16.336,
+        "maxrss_kib": 4879728,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.0618447,
+          "Counting": 13.5883,
+          "Writing": 2.90463
+        },
+        "count_segment_wall_s": 13.5883,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "80M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p6_jf_80M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b1_p6_jf_80M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 16.6522,
+        "user_s": 271.02,
+        "sys_s": 2.97,
+        "cpu_over_wall": 16.454,
+        "maxrss_kib": 4879728,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.0632416,
+          "Counting": 13.5386,
+          "Writing": 2.87484
+        },
+        "count_segment_wall_s": 13.5386,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "80M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p1_jf_80M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b2_p1_jf_80M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 16.5621,
+        "user_s": 269.18,
+        "sys_s": 2.89,
+        "cpu_over_wall": 16.427,
+        "maxrss_kib": 4879716,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.0667469,
+          "Counting": 13.4311,
+          "Writing": 2.86897
+        },
+        "count_segment_wall_s": 13.4311,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "80M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p6_jf_80M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b2_p6_jf_80M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 16.7103,
+        "user_s": 269.57,
+        "sys_s": 2.88,
+        "cpu_over_wall": 16.304,
+        "maxrss_kib": 4879732,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.0677204,
+          "Counting": 13.552,
+          "Writing": 2.91487
+        },
+        "count_segment_wall_s": 13.552,
+        "count_pass": true
+      }
+    ],
+    "jf_160M": [
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "160M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p2_jf_160M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b0_p2_jf_160M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 14.4371,
+        "user_s": 232.15,
+        "sys_s": 2.6,
+        "cpu_over_wall": 16.26,
+        "maxrss_kib": 4879708,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.113668,
+          "Counting": 11.177,
+          "Writing": 2.96722
+        },
+        "count_segment_wall_s": 11.177,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "160M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p5_jf_160M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b0_p5_jf_160M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 14.8457,
+        "user_s": 231.02,
+        "sys_s": 2.72,
+        "cpu_over_wall": 15.745,
+        "maxrss_kib": 4879704,
+        "maxrss_gib": 4.6536,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.11503,
+          "Counting": 11.372,
+          "Writing": 3.19453
+        },
+        "count_segment_wall_s": 11.372,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "160M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p2_jf_160M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b1_p2_jf_160M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 14.2105,
+        "user_s": 232.0,
+        "sys_s": 2.66,
+        "cpu_over_wall": 16.513,
+        "maxrss_kib": 4879708,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.109464,
+          "Counting": 11.0149,
+          "Writing": 2.91351
+        },
+        "count_segment_wall_s": 11.0149,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "160M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p5_jf_160M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b1_p5_jf_160M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 14.2262,
+        "user_s": 232.34,
+        "sys_s": 2.73,
+        "cpu_over_wall": 16.524,
+        "maxrss_kib": 4879708,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.115712,
+          "Counting": 11.0589,
+          "Writing": 2.8895
+        },
+        "count_segment_wall_s": 11.0589,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "160M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p2_jf_160M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b2_p2_jf_160M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 14.1741,
+        "user_s": 224.05,
+        "sys_s": 2.67,
+        "cpu_over_wall": 15.995,
+        "maxrss_kib": 4879692,
+        "maxrss_gib": 4.6536,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.116869,
+          "Counting": 11.0266,
+          "Writing": 2.85921
+        },
+        "count_segment_wall_s": 11.0266,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "160M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p5_jf_160M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b2_p5_jf_160M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 13.5779,
+        "user_s": 223.97,
+        "sys_s": 2.62,
+        "cpu_over_wall": 16.688,
+        "maxrss_kib": 4879708,
+        "maxrss_gib": 4.6537,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.118782,
+          "Counting": 10.4157,
+          "Writing": 2.87971
+        },
+        "count_segment_wall_s": 10.4157,
+        "count_pass": true
+      }
+    ],
+    "jf_320M": [
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "320M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p3_jf_320M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b0_p3_jf_320M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 9.3624,
+        "user_s": 156.56,
+        "sys_s": 2.22,
+        "cpu_over_wall": 16.959,
+        "maxrss_kib": 3252788,
+        "maxrss_gib": 3.1021,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.200877,
+          "Counting": 6.0569,
+          "Writing": 2.89885
+        },
+        "count_segment_wall_s": 6.0569,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "320M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b0_p4_jf_320M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b0_p4_jf_320M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 9.3697,
+        "user_s": 156.17,
+        "sys_s": 2.23,
+        "cpu_over_wall": 16.906,
+        "maxrss_kib": 3252772,
+        "maxrss_gib": 3.1021,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.199441,
+          "Counting": 6.10869,
+          "Writing": 2.8615
+        },
+        "count_segment_wall_s": 6.10869,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "320M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p3_jf_320M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b1_p3_jf_320M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 9.3333,
+        "user_s": 157.07,
+        "sys_s": 2.24,
+        "cpu_over_wall": 17.069,
+        "maxrss_kib": 3252772,
+        "maxrss_gib": 3.1021,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.196637,
+          "Counting": 6.01942,
+          "Writing": 2.9059
+        },
+        "count_segment_wall_s": 6.01942,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "320M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b1_p4_jf_320M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b1_p4_jf_320M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 8.7929,
+        "user_s": 148.63,
+        "sys_s": 2.25,
+        "cpu_over_wall": 17.159,
+        "maxrss_kib": 3252784,
+        "maxrss_gib": 3.1021,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.202069,
+          "Counting": 5.53797,
+          "Writing": 2.84453
+        },
+        "count_segment_wall_s": 5.53797,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "320M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p3_jf_320M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b2_p3_jf_320M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 9.2456,
+        "user_s": 157.18,
+        "sys_s": 2.24,
+        "cpu_over_wall": 17.243,
+        "maxrss_kib": 3252784,
+        "maxrss_gib": 3.1021,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.20421,
+          "Counting": 5.97001,
+          "Writing": 2.86372
+        },
+        "count_segment_wall_s": 5.97001,
+        "count_pass": true
+      },
+      {
+        "argv": [
+          "/home/forrest/.local/bin/jellyfish",
+          "count",
+          "-m",
+          "31",
+          "-s",
+          "320M",
+          "-t",
+          "20",
+          "-o",
+          "/tmp/p19_abba_formal_clean/b2_p4_jf_320M/out.jf",
+          "--timing",
+          "/tmp/p19_abba_formal_clean/b2_p4_jf_320M/out.jf.timing",
+          "-C",
+          "/home/forrest/.hermes/profiles/coder/cache/scratch/fresh_bench_03db7ec/crr_4m_r1.plain.fq"
+        ],
+        "rc": 0,
+        "wall_s": 9.2867,
+        "user_s": 156.84,
+        "sys_s": 2.23,
+        "cpu_over_wall": 17.129,
+        "maxrss_kib": 3252792,
+        "maxrss_gib": 3.1021,
+        "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+        "stderr_tail": "",
+        "stdout_tail": "",
+        "jf_segments_s": {
+          "Init": 0.199489,
+          "Counting": 5.92876,
+          "Writing": 2.94113
+        },
+        "count_segment_wall_s": 5.92876,
+        "count_pass": true
+      }
+    ]
+  },
+  "schedule": [
+    {
+      "block": 0,
+      "pos": 0,
+      "arm": "rk",
+      "wall_s": 6.8364,
+      "maxrss_gib": 3.0053,
+      "rc": 0
+    },
+    {
+      "block": 0,
+      "pos": 1,
+      "arm": "jf_80M",
+      "wall_s": 16.7646,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 0,
+      "pos": 2,
+      "arm": "jf_160M",
+      "wall_s": 14.4371,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 0,
+      "pos": 3,
+      "arm": "jf_320M",
+      "wall_s": 9.3624,
+      "maxrss_gib": 3.1021,
+      "rc": 0
+    },
+    {
+      "block": 0,
+      "pos": 4,
+      "arm": "jf_320M",
+      "wall_s": 9.3697,
+      "maxrss_gib": 3.1021,
+      "rc": 0
+    },
+    {
+      "block": 0,
+      "pos": 5,
+      "arm": "jf_160M",
+      "wall_s": 14.8457,
+      "maxrss_gib": 4.6536,
+      "rc": 0
+    },
+    {
+      "block": 0,
+      "pos": 6,
+      "arm": "jf_80M",
+      "wall_s": 16.8134,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 0,
+      "pos": 7,
+      "arm": "rk",
+      "wall_s": 7.6815,
+      "maxrss_gib": 3.0052,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 0,
+      "arm": "rk",
+      "wall_s": 7.2534,
+      "maxrss_gib": 3.0052,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 1,
+      "arm": "jf_80M",
+      "wall_s": 16.7461,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 2,
+      "arm": "jf_160M",
+      "wall_s": 14.2105,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 3,
+      "arm": "jf_320M",
+      "wall_s": 9.3333,
+      "maxrss_gib": 3.1021,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 4,
+      "arm": "jf_320M",
+      "wall_s": 8.7929,
+      "maxrss_gib": 3.1021,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 5,
+      "arm": "jf_160M",
+      "wall_s": 14.2262,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 6,
+      "arm": "jf_80M",
+      "wall_s": 16.6522,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 1,
+      "pos": 7,
+      "arm": "rk",
+      "wall_s": 7.5493,
+      "maxrss_gib": 3.0053,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 0,
+      "arm": "rk",
+      "wall_s": 7.7147,
+      "maxrss_gib": 3.0054,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 1,
+      "arm": "jf_80M",
+      "wall_s": 16.5621,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 2,
+      "arm": "jf_160M",
+      "wall_s": 14.1741,
+      "maxrss_gib": 4.6536,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 3,
+      "arm": "jf_320M",
+      "wall_s": 9.2456,
+      "maxrss_gib": 3.1021,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 4,
+      "arm": "jf_320M",
+      "wall_s": 9.2867,
+      "maxrss_gib": 3.1021,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 5,
+      "arm": "jf_160M",
+      "wall_s": 13.5779,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 6,
+      "arm": "jf_80M",
+      "wall_s": 16.7103,
+      "maxrss_gib": 4.6537,
+      "rc": 0
+    },
+    {
+      "block": 2,
+      "pos": 7,
+      "arm": "rk",
+      "wall_s": 7.619,
+      "maxrss_gib": 2.9976,
+      "rc": 0
+    }
+  ],
+  "compressed_gz": {
+    "note": "Compressed .fq.gz end-to-end collection (decompression included in timed command). Ratios recorded only in P19 (hard <=1.05x gate in P20/P22 per plan).",
+    "jf_size_used": "320M",
+    "arms": {
+      "rk_gz": {
+        "n": 4,
+        "wall_median_s": 17.3475,
+        "wall_min_s": 17.2677,
+        "wall_max_s": 17.9821,
+        "wall_all_s": [
+          17.322,
+          17.9821,
+          17.2677,
+          17.3729
+        ],
+        "maxrss_median_gib": 6.1505,
+        "maxrss_all_gib": [
+          6.1505,
+          6.1581,
+          6.143,
+          6.1505
+        ],
+        "cpu_over_wall_median": 9.908,
+        "count_pass_all": true
+      },
+      "jf_gz_generator": {
+        "n": 4,
+        "wall_median_s": 9.8614,
+        "wall_min_s": 9.4758,
+        "wall_max_s": 9.9917,
+        "wall_all_s": [
+          9.9917,
+          9.4758,
+          9.8696,
+          9.8532
+        ],
+        "maxrss_median_gib": 3.1021,
+        "maxrss_all_gib": [
+          3.1021,
+          3.1021,
+          3.1021,
+          3.1021
+        ],
+        "cpu_over_wall_median": 16.373,
+        "count_pass_all": true
+      },
+      "jf_gz_pipe": {
+        "n": 4,
+        "wall_median_s": 9.8238,
+        "wall_min_s": 9.4931,
+        "wall_max_s": 9.8559,
+        "wall_all_s": [
+          9.4931,
+          9.822,
+          9.8559,
+          9.8256
+        ],
+        "maxrss_median_gib": 3.1054,
+        "maxrss_all_gib": [
+          3.1054,
+          3.1054,
+          3.1054,
+          3.1054
+        ],
+        "cpu_over_wall_median": 16.51,
+        "count_pass_all": true
+      }
+    },
+    "jf_best_of_generator_and_pipe_wall_median_s": 9.8238,
+    "rk_over_jf_best_wall_ratio": 1.7659,
+    "rk_over_jf_best_maxrss_ratio": 1.9827,
+    "input": {
+      "path": "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+      "bytes": 307527860,
+      "sha256": "22aff99252526871d75fd0f64ec1e37097a1c6803d0804824ca945047c7d79c6"
+    }
+  }
+}

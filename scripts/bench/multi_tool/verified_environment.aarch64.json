@@ -1,0 +1,45 @@
+{
+  "verified": true,
+  "arch": "aarch64",
+  "jellyfish": {
+    "path": "/usr/local/bin/jellyfish",
+    "version": "jellyfish 2.3.1",
+    "sha256": "c4c267385be35340f70e1d2982de55372dbbf711716370c3160f4c6f72999aa5",
+    "source_sha256": "ee032b57257948ca0f0610883099267572c91a635eecbd88ae5d8974c2430fcd",
+    "timing_segments": [
+      "Init     0.0179959",
+      "Counting 0.0633959",
+      "Writing  0.028192"
+    ],
+    "gz_generator_verified": true
+  },
+  "kmc": {
+    "path": "/opt/conda/bin/kmc",
+    "kmc_tools": "/opt/conda/bin/kmc_tools",
+    "expected_version": "3.2.4",
+    "sha256": "6eda0bccab6e591b54e403cdd82cd9339edfb3dbc2fc625edff0617692e04e22",
+    "b_flag_line": "-b - turn off transformation of k-mers into canonical form",
+    "ci1_singletons_verified": 206588,
+    "cs1000000_max_count_verified": 500000,
+    "noncanonical_b_verified": true
+  },
+  "meryl": {
+    "path": "/opt/conda/bin/meryl",
+    "expected_version": "1.4.2",
+    "sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+    "canonical_command": "count",
+    "noncanonical_command": "count-forward",
+    "print_format_verified": "kmer\\tcount",
+    "meryl_internal_canonical_order": "A<C<T<G (ACTG)",
+    "count_pass_canonical_normalization": "meryl key k mapped to standard ASCII canonical min(k, rc(k)) before cross-tool comparison (equivalence class {k, rc(k)} and counts unchanged); verified == standard canonical oracle"
+  },
+  "other_pinned_tools_present": {
+    "dsk": true,
+    "FastK": true,
+    "fastk": false,
+    "ntcard": true,
+    "ntCard": false
+  },
+  "kmc_full_help_excerpt": "K-Mer Counter (KMC) ver. 3.2.4 (2024-02-09)\nUsage:\n kmc [options] <input_file_name> <output_file_name> <working_directory>\n kmc [options] <@input_file_names> <output_file_name> <working_directory>\nParameters:\n  input_file_name - single file in specified (-f switch) format (gziped or not)\n  @input_file_names - file name with list of input files in specified (-f switch) format (gziped or not)\nOptions:\n  -v - verbose mode (shows all parameter settings); default: false\n  -k<len> - k-mer length (k from 1 to 256; default: 25)\n  -m<size> - max amount of RAM in GB (from 1 to 1024); default: 12\n  -sm - use strict memory mode (memory limit from -m<n> switch will not be exceeded)\n  -hc - count homopolymer compressed k-mers (approximate and experimental)\n  -p<par> - signature length (5, 6, 7, 8, 9, 10, 11); default: 9\n  -f<a/q/m/bam/kmc> - input in FASTA format (-fa), FASTQ format (-fq), multi FASTA (-fm) or BAM (-fbam) or KMC (-fkmc); default: FASTQ\n  -ci<value> - exclude k-mers occurring less than <value> times (default: 2)\n  -cs<value> - maximal value of a counter (default: 255)\n  -cx<value> - exclude k-mers occurring more of than <value> times (default: 1e9)\n  -b - turn off transformation of k-mers into canonical form\n  -r - turn on RAM-only mode \n  -n<value> - number of bins \n  -t<value> - total number of threads (default: no. of CPU cores)\n  -sf<value> - number of FASTQ reading threads\n  -sp<value> - number of splitting threads\n  -sr<value> - number of threads for 2nd stage\n  -j<file_name> - file name with execution summary in JSON format\n  -w - without output\n  -o<kmc/kff> - output in KMC of KFF format; default: KMC\n  -hp - hide percentage progress (default: false)\n  -e - only estimate histogram of k-mers occurrences instead of exact k-mer counting\n  --opt-out-size - optimize output database size (may increase running time)\nExample:\nkmc -k27 -m24 NA19238.fastq NA.res /data/kmc_tmp_dir/\nkmc -k27 -m24 @files.lst NA.res /data/kmc_tmp_dir/\n",
+  "conda_explicit_lock_sha256": "fe11fe8e57fd69d44e3f1cb01e5f3e246445143bc36c568c3e607c316f2a47c8"
+}

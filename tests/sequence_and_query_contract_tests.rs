@@ -373,20 +373,30 @@ fasta_members = [
     b">s1 desc\nACGTACGTNacgtacgt\n>s2\nNNNNN\n>s3\nTTGCA\n",
     b">s4\nacgtACGTN\n",
 ]
-fq_plain = (
+fq_a = (
     b"@r1\nACGTACGTNAC\n+ meta\nIIIIIIIIIII\n"
     b"@r2\nacgtACGT\n+\nHHHHHHHH\n"
+)
+fq_b = (
     b"@r3\nTTTT\n+\nJJJJ\n"
     b"@r4\nACGTNNACGT\n+\nIIIIIIIIII\n"
 )
+fq_plain = fq_a + fq_b
 
 (d / "seqs.fa").write_bytes(fasta_members[0] + fasta_members[1])
 (d / "seqs.fq").write_bytes(fq_plain)
 # Two-member gzip FASTA
 (d / "seqs.fa.gz").write_bytes(gzip.compress(fasta_members[0]) + gzip.compress(fasta_members[1]))
-# Compressed FASTQ via bz2 and xz
-(d / "seqs.fq.bz2").write_bytes(bz2.compress(fq_plain))
-(d / "seqs.fq.xz").write_bytes(lzma.compress(fq_plain))
+# True multi-member bz2 and multi-stream xz (independently compressed members concatenated),
+# plus extensionless files to verify magic-byte detection also traverses all members.
+(d / "seqs.fq.bz2").write_bytes(bz2.compress(fq_a) + bz2.compress(fq_b))
+(d / "seqs.fq.xz").write_bytes(
+    lzma.compress(fq_a, format=lzma.FORMAT_XZ) + lzma.compress(fq_b, format=lzma.FORMAT_XZ)
+)
+(d / "magic_bz2").write_bytes(bz2.compress(fq_a) + bz2.compress(fq_b))
+(d / "magic_xz").write_bytes(
+    lzma.compress(fq_a, format=lzma.FORMAT_XZ) + lzma.compress(fq_b, format=lzma.FORMAT_XZ)
+)
 
 # Independent reference parsers (rules matching documented SequenceStream spec).
 def parse_fasta(text):
@@ -454,15 +464,15 @@ def ref_windows(seqs):
     return valid, skipped
 
 expected = {}
-for name in ["seqs.fa", "seqs.fq", "seqs.fa.gz", "seqs.fq.bz2", "seqs.fq.xz"]:
+for name in ["seqs.fa", "seqs.fq", "seqs.fa.gz", "seqs.fq.bz2", "seqs.fq.xz", "magic_bz2", "magic_xz"]:
     p = d / name
     data = p.read_bytes()
     if name.endswith(".gz"):
         # Python gzip.decompress handles multi-member concatenated streams natively.
         text = gzip.decompress(data).decode("ascii")
-    elif name.endswith(".bz2"):
+    elif name.endswith(".bz2") or name == "magic_bz2":
         text = bz2.decompress(data).decode("ascii")
-    elif name.endswith(".xz"):
+    elif name.endswith(".xz") or name == "magic_xz":
         text = lzma.decompress(data).decode("ascii")
     else:
         text = data.decode("ascii")
@@ -493,6 +503,8 @@ print(json.dumps(expected))
         "seqs.fa.gz",
         "seqs.fq.bz2",
         "seqs.fq.xz",
+        "magic_bz2",
+        "magic_xz",
     ]
     .iter()
     .enumerate()
@@ -659,5 +671,82 @@ fn non_ascii_and_truncated_sequence_inputs_fail_loudly() {
     assert!(
         !r3.status.success(),
         "non-ASCII quality counted successfully"
+    );
+}
+
+#[test]
+fn multi_member_bz2_reads_all_members_and_matches_plain_bytes() {
+    use bzip2::write::BzEncoder;
+    use bzip2::Compression;
+    use rustkmer::io::sequence_stream::SequenceStream;
+
+    let dir = TempDir::new().unwrap();
+    let chunks = [
+        b"@a0\nACGTTGCAGTCCGATCGTACGATCGTAGCGA\n+\nIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n@a1\nTTTTCCCCAAAAGGGGTTTTCCCCAAAAGGGG\n+\nIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n".as_slice(),
+        b"@b0\nGATTACAGATTACAGATTACAGATTACAGAT\n+\nIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n@b1\nCGATCGATCGATCGATCGATCGATCGATCGA\n+\nIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n".as_slice(),
+        b"@c0\nATGCATGCATGCATGCATGCATGCATGCATG\n+\nIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII\n".as_slice(),
+    ];
+    let mut concatenated_bz2 = Vec::new();
+    let mut plain = Vec::new();
+    for chunk in &chunks {
+        let mut enc = BzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(chunk).unwrap();
+        let member = enc.finish().unwrap();
+        concatenated_bz2.extend_from_slice(&member);
+        plain.extend_from_slice(chunk);
+    }
+
+    let bz2_path = dir.path().join("multi.fq.bz2");
+    fs::write(&bz2_path, &concatenated_bz2).unwrap();
+    let magic_path = dir.path().join("bz2_magic_only");
+    fs::write(&magic_path, &concatenated_bz2).unwrap();
+    let plain_path = dir.path().join("plain.fq");
+    fs::write(&plain_path, &plain).unwrap();
+
+    for p in [&bz2_path, &magic_path, &plain_path] {
+        let mut stream = SequenceStream::open(p).unwrap();
+        let mut seqs = Vec::new();
+        while let Some(rec) = stream.next_record().unwrap() {
+            seqs.push(rec.seq().to_vec());
+        }
+        assert_eq!(
+            seqs.len(),
+            5,
+            "expected all 5 records across 3 bz2 members in {:?}",
+            p
+        );
+    }
+
+    let out_plain = dir.path().join("plain.rkdb");
+    let out_bz2 = dir.path().join("bz2.rkdb");
+    let out_magic = dir.path().join("magic.rkdb");
+    for (input, output) in [
+        (&plain_path, &out_plain),
+        (&bz2_path, &out_bz2),
+        (&magic_path, &out_magic),
+    ] {
+        let res = run(&[
+            "count",
+            "-k",
+            "21",
+            "-i",
+            input.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
+            "-t",
+            "1",
+        ]);
+        assert!(res.status.success(), "count failed: {}", stderr_str(&res));
+    }
+    let bp = fs::read(&out_plain).unwrap();
+    assert_eq!(
+        bp,
+        fs::read(&out_bz2).unwrap(),
+        "3-member bz2 output differs from plain bytes"
+    );
+    assert_eq!(
+        bp,
+        fs::read(&out_magic).unwrap(),
+        "extensionless multi-member bz2 output differs from plain bytes"
     );
 }
