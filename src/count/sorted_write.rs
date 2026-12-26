@@ -27,8 +27,20 @@ static COMPACT_NS: AtomicU64 = AtomicU64::new(0);
 static SORT_NS: AtomicU64 = AtomicU64::new(0);
 static MERGE_PWRITE_NS: AtomicU64 = AtomicU64::new(0);
 static BOUNDS_NS: AtomicU64 = AtomicU64::new(0);
+static META_HASH_NS: AtomicU64 = AtomicU64::new(0);
 static RSS_AFTER_COMPACT_KIB: AtomicU64 = AtomicU64::new(0);
 static RSS_AFTER_SORT_KIB: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn record_v3_stage_times(compact_ns: u64, sort_ns: u64, merge_ns: u64) {
+    COMPACT_NS.store(compact_ns, Ordering::Relaxed);
+    SORT_NS.store(sort_ns, Ordering::Relaxed);
+    MERGE_PWRITE_NS.store(merge_ns, Ordering::Relaxed);
+    RSS_AFTER_COMPACT_KIB.store(crate::count::pipeline::current_rss_kib(), Ordering::Relaxed);
+}
+
+pub(crate) fn record_meta_hash_s(sec: f64) {
+    META_HASH_NS.store((sec * 1e9) as u64, Ordering::Relaxed);
+}
 
 /// Stage timing snapshot for `RUSTKMER_TIMING_JSON` benchmarks.
 pub fn stage_stats_json() -> serde_json::Value {
@@ -37,6 +49,7 @@ pub fn stage_stats_json() -> serde_json::Value {
         "sort_s": SORT_NS.load(Ordering::Relaxed) as f64 / 1e9,
         "merge_pwrite_s": MERGE_PWRITE_NS.load(Ordering::Relaxed) as f64 / 1e9,
         "bounds_s": BOUNDS_NS.load(Ordering::Relaxed) as f64 / 1e9,
+        "meta_hash_s": META_HASH_NS.load(Ordering::Relaxed) as f64 / 1e9,
         "rss_after_compact_kib": RSS_AFTER_COMPACT_KIB.load(Ordering::Relaxed),
         "rss_after_sort_kib": RSS_AFTER_SORT_KIB.load(Ordering::Relaxed),
     })
@@ -512,10 +525,173 @@ pub fn write_sorted_dense_v2(
     })
 }
 
+/// Write dense partition tables (`k <= 32`) as canonical RKDB v3 into `file` without a global
+/// pair Vec, returning total file bytes (`header.file_size`).
+pub fn write_sorted_dense_v3(
+    file: &File,
+    tables: Vec<LocalKmerCounts>,
+    filter: &Option<CountFilter>,
+    threads: usize,
+    meta: crate::database::format_v3::V3Metadata,
+) -> ProcessingResult<u64> {
+    sort_pool_run(threads, move || {
+        let tc0 = Instant::now();
+        let compacted_opts: Vec<_> = tables
+            .into_par_iter()
+            .map(|t| t.into_compacted_dense())
+            .collect();
+        if compacted_opts.iter().any(|c| c.is_none()) {
+            return Err(ProcessingError::new(
+                "write_sorted_dense_v3 called with wide table".to_string(),
+            ));
+        }
+        let dense_compacted: Vec<_> = compacted_opts.into_iter().flatten().collect();
+        let compact_ns = tc0.elapsed().as_nanos() as u64;
+        let kmer_length = meta.kmer_size;
+        let canonical = meta.canonical;
+        let all_clean_u16 = dense_compacted
+            .iter()
+            .all(|c| c.overflow.is_empty() && c.extra.is_empty());
+
+        if all_clean_u16 {
+            let mut runs: Vec<(Vec<u64>, Vec<u16>)> = dense_compacted
+                .into_par_iter()
+                .map(|mut c| {
+                    if let Some(f) = filter {
+                        if f.min_count.is_some() || f.max_count.is_some() {
+                            let mut w = 0usize;
+                            for r in 0..c.keys.len() {
+                                let cnt = c.counts[r] as u32;
+                                if f.passes(cnt as u64) {
+                                    c.keys[w] = c.keys[r];
+                                    c.counts[w] = c.counts[r];
+                                    w += 1;
+                                }
+                            }
+                            c.keys.truncate(w);
+                            c.counts.truncate(w);
+                        }
+                    }
+                    (c.keys, c.counts)
+                })
+                .collect();
+            let ts0 = Instant::now();
+            sort_pool_run(threads, || sort_runs_parallel(&mut runs, threads));
+            let sort_ns = ts0.elapsed().as_nanos() as u64;
+            let tm0 = Instant::now();
+            let hdr = crate::database::format_v3::write_sorted_u64_runs_v3_to_file(
+                file,
+                kmer_length,
+                canonical,
+                meta,
+                &runs,
+                threads,
+            )?;
+            let merge_ns = tm0.elapsed().as_nanos() as u64;
+            record_v3_stage_times(compact_ns, sort_ns, merge_ns);
+            return Ok(hdr.file_size);
+        }
+
+        let mut runs_u32: Vec<(Vec<u64>, Vec<u32>)> = dense_compacted
+            .into_par_iter()
+            .map(|mut c| {
+                let mut keys = Vec::with_capacity(c.len());
+                let mut vals: Vec<u32> = Vec::with_capacity(c.len());
+                for i in 0..c.keys.len() {
+                    let v = c.count_at(i);
+                    if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
+                        keys.push(c.keys[i]);
+                        vals.push(v);
+                    }
+                }
+                for (k, v) in c.extra.drain(..) {
+                    if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
+                        keys.push(k);
+                        vals.push(v);
+                    }
+                }
+                c.keys.clear();
+                (keys, vals)
+            })
+            .collect();
+        let ts0 = Instant::now();
+        sort_pool_run(threads, || sort_runs_parallel(&mut runs_u32, threads));
+        let sort_ns = ts0.elapsed().as_nanos() as u64;
+        let tm0 = Instant::now();
+        let hdr = crate::database::format_v3::write_sorted_u64_runs_v3_to_file(
+            file,
+            kmer_length,
+            canonical,
+            meta,
+            &runs_u32,
+            threads,
+        )?;
+        let merge_ns = tm0.elapsed().as_nanos() as u64;
+        record_v3_stage_times(compact_ns, sort_ns, merge_ns);
+        Ok(hdr.file_size)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs::OpenOptions;
+
+    #[test]
+    fn dense_v3_streaming_writer_matches_pair_reference() {
+        // LocalKmerCounts partition tables hold disjoint key sets by construction.
+        let mut t1 = LocalKmerCounts::new(31, true);
+        let mut t2 = LocalKmerCounts::new(31, true);
+        for i in 0..5_000u64 {
+            let key = i.wrapping_mul(97_531) & ((1u64 << 62) - 1);
+            if i % 2 == 0 {
+                t1.increment(u128::from(key)).unwrap();
+                if i % 10 == 0 {
+                    t1.increment(u128::from(key)).unwrap();
+                }
+            } else {
+                t2.add_count(u128::from(key), 70_000u32 + i as u32).unwrap();
+            }
+        }
+        let mut expected_pairs: Vec<(u128, u64)> = Vec::new();
+        for t in [&t1, &t2] {
+            for (k, c) in t.iter() {
+                expected_pairs.push((k, u64::from(c)));
+            }
+        }
+        expected_pairs.sort_by_key(|p| p.0);
+        let mut merged: Vec<(u128, u64)> = Vec::new();
+        for (k, c) in expected_pairs {
+            if let Some(last) = merged.last_mut() {
+                if last.0 == k {
+                    last.1 += c;
+                    continue;
+                }
+            }
+            merged.push((k, c));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("out.rkdb");
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&p)
+            .unwrap();
+        let filter = Some(CountFilter::new(Some(2), None));
+        let meta = crate::database::format_v3::V3Metadata::new(31, true).unwrap();
+        let n_bytes = write_sorted_dense_v3(&f, vec![t1, t2], &filter, 4, meta.clone()).unwrap();
+        drop(f);
+        let filtered: Vec<(u128, u64)> = merged.into_iter().filter(|(_, c)| *c >= 2).collect();
+        let expected =
+            crate::database::format_v3::v3_bytes_from_sorted_pairs(31, true, meta, filtered)
+                .unwrap();
+        let actual = std::fs::read(&p).unwrap();
+        assert_eq!(n_bytes as usize, expected.len());
+        assert_eq!(actual, expected);
+    }
 
     fn naive_sorted_bytes(
         k: usize,

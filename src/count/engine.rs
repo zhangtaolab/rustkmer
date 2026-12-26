@@ -122,6 +122,31 @@ where
     Ok(sum)
 }
 
+fn estimate_uncompressed_bytes(path: &Path, file_len: u64) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    if file_len < 4 {
+        return file_len;
+    }
+    if let Ok(mut f) = std::fs::File::open(path) {
+        let mut magic = [0u8; 2];
+        if f.read_exact(&mut magic).is_ok() && magic == [0x1f, 0x8b] {
+            // Plausible gzip ISIZE must satisfy file_len <= ISIZE <= 64*file_len; trailing garbage
+            // after the gzip stream can otherwise put arbitrary ASCII bytes into the last 4 bytes.
+            if file_len.saturating_mul(64) > file_len && f.seek(SeekFrom::End(-4)).is_ok() {
+                let mut tail = [0u8; 4];
+                if f.read_exact(&mut tail).is_ok() {
+                    let isize = u64::from(u32::from_le_bytes(tail));
+                    if isize >= file_len && isize <= file_len.saturating_mul(64) {
+                        return isize;
+                    }
+                }
+            }
+            return file_len.saturating_mul(4);
+        }
+    }
+    file_len
+}
+
 /// Map an extractor error into the engine's error type.
 fn map_window_error(error: WindowError<ProcessingError>) -> ProcessingError {
     match error {
@@ -880,8 +905,33 @@ impl CountEngine {
 
         let mut warning_batch = SkipWarningBatch::default();
         let mut file_skipped: u64 = 0;
-        let mut record = crate::io::sequence_stream::SequenceRecord::default();
 
+        if matches!(&self.mode, EngineMode::Parallel(_)) {
+            let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let est_uncompressed = estimate_uncompressed_bytes(path, file_len);
+            if est_uncompressed >= 16 * 1024 * 1024 && self.layout.partitions() > 0 {
+                let est_per_part = (((est_uncompressed as f64 / self.layout.partitions() as f64)
+                    * pipeline::PRE_SIZE_KEYS_PER_BYTE)
+                    as usize)
+                    .min(64 * 1024 * 1024);
+                self.reserve_parallel_tables(est_per_part)?;
+                let (sk, chunk_skip_vec) =
+                    self.count_stream_parallel_parsers(stream, path, format_label)?;
+                file_skipped = sk;
+                warning_batch.batches.extend(chunk_skip_vec);
+                self.skipped_windows = self
+                    .skipped_windows
+                    .checked_add(file_skipped)
+                    .ok_or_else(|| ProcessingError::new(SKIPPED_OVERFLOW_MESSAGE))?;
+                let stats = self.flush()?;
+                return Ok(FileStats {
+                    stats,
+                    skipped_batches: warning_batch.finish(),
+                });
+            }
+        }
+
+        let mut record = crate::io::sequence_stream::SequenceRecord::default();
         loop {
             let has_record = stream.next_into(&mut record).map_err(|error| {
                 ProcessingError::with_context(
@@ -980,26 +1030,7 @@ impl CountEngine {
         };
         let est_per_part =
             ((file_len as f64 / self.layout.partitions() as f64) * pre_size_ratio) as usize;
-        if est_per_part > 0 {
-            {
-                let EngineMode::Parallel(state) = &mut self.mode else {
-                    return Ok(None);
-                };
-                for sender in &state.senders {
-                    sender
-                        .send(QueuedBatch {
-                            batch: CountBatch::Reserve {
-                                min_keys_per_table: est_per_part,
-                            },
-                            permit: None,
-                        })
-                        .map_err(|_| {
-                            ProcessingError::new("Counting worker disconnected before reserve")
-                        })?;
-                }
-            }
-            let _ = self.flush()?;
-        }
+        self.reserve_parallel_tables(est_per_part)?;
 
         let (file_skipped, skipped_batches) = {
             let EngineMode::Parallel(state) = &mut self.mode else {
@@ -1168,6 +1199,307 @@ impl CountEngine {
             #[cfg(feature = "profiling")]
             diagnostics,
         })
+    }
+
+    fn reserve_parallel_tables(&mut self, est_per_part: usize) -> ProcessingResult<()> {
+        if est_per_part == 0 {
+            return Ok(());
+        }
+        {
+            let EngineMode::Parallel(state) = &mut self.mode else {
+                return Ok(());
+            };
+            for sender in &state.senders {
+                sender
+                    .send(QueuedBatch {
+                        batch: CountBatch::Reserve {
+                            min_keys_per_table: est_per_part,
+                        },
+                        permit: None,
+                    })
+                    .map_err(|_| {
+                        ProcessingError::new("Counting worker disconnected before reserve")
+                    })?;
+            }
+        }
+        let _ = self.flush()?;
+        Ok(())
+    }
+
+    /// Parallel encode/route fallback for large compressed or non-chunkable inputs.
+    ///
+    /// Main thread parses records with the existing [`SequenceStream`] (identical format,
+    /// multiline, CRLF, N-handling and multi-member decompression semantics), shipping complete
+    /// record boundaries over a bounded channel to `num_parse` scoped parser threads. Parser
+    /// threads run the shared [`for_each_window`] extractor on each record independently and
+    /// flush local per-partition routing buffers via `send_tracked` (same worker queues, same
+    /// `InFlightLimiter` backpressure, same worker-side `LocalKmerCounts` overflow checks).
+    /// Memory is strictly bounded by channel depth (`num_parse * 2` batches of <=2048 records).
+    fn count_stream_parallel_parsers(
+        &mut self,
+        mut stream: SequenceStream,
+        path: &Path,
+        format_label: &str,
+    ) -> ProcessingResult<(u64, Vec<u64>)> {
+        type SeqBatch = (Vec<u8>, Vec<(u32, u32)>);
+
+        let (senders, limiter_arc, layout, k, canonical, keys_per_batch) = match &self.mode {
+            EngineMode::Parallel(state) => (
+                state.senders.clone(),
+                Arc::clone(&state.limiter),
+                self.layout,
+                self.config.k,
+                self.config.canonical,
+                self.config.keys_per_batch.max(1),
+            ),
+            EngineMode::Sequential(_) => {
+                return Err(ProcessingError::new(
+                    "parallel parser pipeline called on sequential engine",
+                ));
+            }
+        };
+        let parts = layout.partitions().max(1);
+        let num_parse = self.config.threads.clamp(2, 16);
+        let batch_records = 2_048usize;
+        let queue_cap = num_parse * 2;
+
+        let (tx, rx) = std::sync::mpsc::sync_channel::<SeqBatch>(queue_cap);
+        let (ret_tx, ret_rx) = std::sync::mpsc::sync_channel::<SeqBatch>(queue_cap);
+        let shared_rx = Arc::new(std::sync::Mutex::new(rx));
+        let total_skips = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let chunk_skips: Arc<std::sync::Mutex<Vec<u64>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let senders_slice: &[std::sync::mpsc::Sender<QueuedBatch>] = &senders;
+        let limiter_ref: &Arc<InFlightLimiter> = &limiter_arc;
+
+        std::thread::scope(|s| -> ProcessingResult<()> {
+            let mut handles = Vec::with_capacity(num_parse);
+            for _ in 0..num_parse {
+                let shared_rx = Arc::clone(&shared_rx);
+                let ret_tx = ret_tx.clone();
+                let total_skips = Arc::clone(&total_skips);
+                let chunk_skips = Arc::clone(&chunk_skips);
+                let senders = senders_slice;
+                handles.push(s.spawn(move || -> ProcessingResult<()> {
+                    let mut route_u64: Vec<Vec<u64>> = if k <= MAX_KMER_SIZE_IN_U64 {
+                        (0..parts)
+                            .map(|_| Vec::with_capacity(keys_per_batch))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let mut route_u128: Vec<Vec<u128>> = if k > MAX_KMER_SIZE_IN_U64 {
+                        (0..parts)
+                            .map(|_| Vec::with_capacity(keys_per_batch))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+
+                    loop {
+                        let next_item = {
+                            let guard = shared_rx.lock().map_err(|_| {
+                                ProcessingError::new("parallel parser receiver mutex poisoned")
+                            })?;
+                            guard.recv()
+                        };
+                        let (bytes, spans) = match next_item {
+                            Ok(item) => item,
+                            Err(_) => break,
+                        };
+                        let mut batch_skips = 0u64;
+                        for &(a, b) in spans.iter() {
+                            let seq = &bytes[a as usize..b as usize];
+                            let r = for_each_window(seq, k, canonical, |value| {
+                                let p = partition_of(value, parts);
+                                if let Some(sender) = senders.get(layout.owner_of(p)) {
+                                    if k <= MAX_KMER_SIZE_IN_U64 {
+                                        let buf = &mut route_u64[p];
+                                        buf.push(value as u64);
+                                        if buf.len() >= keys_per_batch {
+                                            let keys = std::mem::take(buf);
+                                            let w = keys.len();
+                                            pipeline::send_tracked(
+                                                sender,
+                                                limiter_ref,
+                                                CountBatch::Dense {
+                                                    partition: p as u32,
+                                                    keys,
+                                                },
+                                                w,
+                                            )?;
+                                        }
+                                    } else {
+                                        let buf = &mut route_u128[p];
+                                        buf.push(value);
+                                        if buf.len() >= keys_per_batch {
+                                            let keys = std::mem::take(buf);
+                                            let w = keys.len();
+                                            pipeline::send_tracked(
+                                                sender,
+                                                limiter_ref,
+                                                CountBatch::Wide {
+                                                    partition: p as u32,
+                                                    keys,
+                                                },
+                                                w,
+                                            )?;
+                                        }
+                                    }
+                                    Ok::<(), ProcessingError>(())
+                                } else {
+                                    Err(ProcessingError::new(format!(
+                                        "Counting worker {p} has no queue sender"
+                                    )))
+                                }
+                            });
+                            match r {
+                                Ok(sum) => {
+                                    batch_skips =
+                                        batch_skips.checked_add(sum.skipped).ok_or_else(|| {
+                                            ProcessingError::new(SKIPPED_OVERFLOW_MESSAGE)
+                                        })?;
+                                }
+                                Err(WindowError::InvalidK(bad)) => {
+                                    return Err(KmerError::InvalidKmerSize(bad as u32).into());
+                                }
+                                Err(WindowError::Emit(e)) => return Err(e),
+                            }
+                        }
+                        if batch_skips > 0 {
+                            total_skips
+                                .fetch_add(batch_skips, std::sync::atomic::Ordering::Relaxed);
+                            if let Ok(mut v) = chunk_skips.lock() {
+                                v.push(batch_skips);
+                            }
+                        }
+                        // Flush residual routing buffers only at end of stream (below) so
+                        // batches stay full for efficient `increment_dense_batch`.
+                        // Non-blocking recycle: if the return pool is full (e.g. at EOF when
+                        // the producer stops draining it), drop the buffers instead of blocking
+                        // so parser completion and producer join can never form a cycle.
+                        let _ = ret_tx.try_send((bytes, spans));
+                    }
+
+                    // Flush remaining partial routing buffers for this parser thread.
+                    for p in 0..parts {
+                        if k <= MAX_KMER_SIZE_IN_U64 {
+                            let buf = &mut route_u64[p];
+                            if !buf.is_empty() {
+                                let keys = std::mem::take(buf);
+                                let w = keys.len();
+                                if let Some(sender) = senders.get(layout.owner_of(p)) {
+                                    pipeline::send_tracked(
+                                        sender,
+                                        limiter_ref,
+                                        CountBatch::Dense {
+                                            partition: p as u32,
+                                            keys,
+                                        },
+                                        w,
+                                    )?;
+                                }
+                            }
+                        } else {
+                            let buf = &mut route_u128[p];
+                            if !buf.is_empty() {
+                                let keys = std::mem::take(buf);
+                                let w = keys.len();
+                                if let Some(sender) = senders.get(layout.owner_of(p)) {
+                                    pipeline::send_tracked(
+                                        sender,
+                                        limiter_ref,
+                                        CountBatch::Wide {
+                                            partition: p as u32,
+                                            keys,
+                                        },
+                                        w,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                }));
+            }
+            drop(ret_tx);
+
+            let mut rec = crate::io::sequence_stream::SequenceRecord::default();
+            let mut producer_err: Option<ProcessingError> = None;
+            let mut producer_abort: Option<ProcessingError> = None;
+            loop {
+                let mut batch: SeqBatch = ret_rx.try_recv().unwrap_or_default();
+                batch.0.clear();
+                batch.1.clear();
+                while batch.1.len() < batch_records {
+                    let has_record = match stream.next_into(&mut rec) {
+                        Ok(v) => v,
+                        Err(error) => {
+                            producer_err = Some(ProcessingError::with_context(
+                                format!(
+                                    "Error reading {} record from file: {}",
+                                    format_label,
+                                    path.display()
+                                ),
+                                error,
+                            ));
+                            false
+                        }
+                    };
+                    if !has_record {
+                        break;
+                    }
+                    let seq = rec.seq();
+                    let start = batch.0.len() as u32;
+                    batch.0.extend_from_slice(seq);
+                    batch.1.push((start, batch.0.len() as u32));
+                }
+                if let Some(e) = producer_err {
+                    drop(batch);
+                    // MUST close `tx` before joining parser threads so `rx` disconnects and any
+                    // parser blocked in `recv()` exits instead of forming a join/recv deadlock.
+                    producer_abort = Some(e);
+                    break;
+                }
+                if batch.1.is_empty() {
+                    break;
+                }
+                if tx.send(batch).is_err() {
+                    break;
+                }
+            }
+            drop(tx);
+            let mut thread_err: Option<ProcessingError> = producer_abort;
+            for h in handles {
+                match h.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        if thread_err.is_none() {
+                            thread_err = Some(e);
+                        }
+                    }
+                    Err(_) => {
+                        if thread_err.is_none() {
+                            thread_err =
+                                Some(ProcessingError::new("parallel parser thread panicked"));
+                        }
+                    }
+                }
+            }
+            if let Some(e) = thread_err {
+                return Err(e);
+            }
+            Ok(())
+        })?;
+
+        let skipped_total = total_skips.load(std::sync::atomic::Ordering::Relaxed);
+        let mut chunk_vec = chunk_skips
+            .lock()
+            .map_err(|_| ProcessingError::new("chunk_skips mutex poisoned"))?
+            .clone();
+        chunk_vec.sort_unstable_by(|a, b| b.cmp(a));
+        Ok((skipped_total, chunk_vec))
     }
 
     /// Count one sequence through the shared extractor.
