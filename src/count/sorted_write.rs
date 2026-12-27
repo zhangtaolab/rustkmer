@@ -310,15 +310,10 @@ fn write_runs_sorted_v2<V>(
 where
     V: SortCount + Into<u32>,
 {
-    // Build merge pool first; sort uses a dedicated scope pool of bounded threads so at most
-    // `max_groups` temporary u128 buffers exist at once (low peak RSS).
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.max(1))
-        .build()
-        .map_err(|e| ProcessingError::with_context("Failed to build sort thread pool", e))?;
-
+    // Sort on the global rayon pool (sized by `--threads`) with `max_groups` scoped group tasks
+    // bounding simultaneous temporary u128 buffers at once (low peak RSS, no extra OS threads).
     let ts0 = Instant::now();
-    sort_pool_run(threads, || sort_runs_parallel(&mut runs, threads));
+    sort_runs_parallel(&mut runs, threads);
     SORT_NS.store(ts0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     RSS_AFTER_SORT_KIB.store(crate::count::pipeline::current_rss_kib(), Ordering::Relaxed);
 
@@ -402,44 +397,30 @@ where
     BOUNDS_NS.store(tb0.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
     let tm0 = Instant::now();
-    let merge_result: ProcessingResult<Vec<()>> = pool.install(|| {
-        bounds
-            .par_iter()
-            .map(|&(lo, hi, _cnt, byte_off)| -> ProcessingResult<()> {
-                let mut slices: Vec<(&[u64], &[V])> = Vec::with_capacity(runs.len());
-                for (keys, vals) in &runs {
-                    let a = match lo {
-                        Some(v) => keys.partition_point(|&k| k < v),
-                        None => 0,
-                    };
-                    let b = match hi {
-                        Some(v) => keys.partition_point(|&k| k < v),
-                        None => keys.len(),
-                    };
-                    if a < b {
-                        slices.push((&keys[a..b], &vals[a..b]));
-                    }
+    let merge_result: ProcessingResult<Vec<()>> = bounds
+        .par_iter()
+        .map(|&(lo, hi, _cnt, byte_off)| -> ProcessingResult<()> {
+            let mut slices: Vec<(&[u64], &[V])> = Vec::with_capacity(runs.len());
+            for (keys, vals) in &runs {
+                let a = match lo {
+                    Some(v) => keys.partition_point(|&k| k < v),
+                    None => 0,
+                };
+                let b = match hi {
+                    Some(v) => keys.partition_point(|&k| k < v),
+                    None => keys.len(),
+                };
+                if a < b {
+                    slices.push((&keys[a..b], &vals[a..b]));
                 }
-                write_segment_pos(file, byte_off, slices).map(|_| ())
-            })
-            .collect()
-    });
+            }
+            write_segment_pos(file, byte_off, slices).map(|_| ())
+        })
+        .collect();
     merge_result?;
     MERGE_PWRITE_NS.store(tm0.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
     Ok(42 + 20 * prefix_count)
-}
-
-/// Run `f` on a dedicated rayon pool sized for bounded parallel sort groups.
-fn sort_pool_run<F: FnOnce() -> R + Send, R: Send>(threads: usize, f: F) -> R {
-    // `par_chunks` inside a scope already bounds concurrency; running on a dedicated small pool
-    // keeps at most `threads` workers inside sort_runs_parallel's group spawns.
-    let n = threads.clamp(1, 10);
-    if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(n).build() {
-        pool.install(f)
-    } else {
-        f()
-    }
 }
 
 /// Sort and write all dense partition tables as canonical v2 sorted `.rkdb` bytes to `file`
@@ -454,75 +435,73 @@ pub fn write_sorted_dense_v2(
     filter: &Option<CountFilter>,
     threads: usize,
 ) -> ProcessingResult<u64> {
-    sort_pool_run(threads, move || {
-        let tc0 = Instant::now();
-        // Parallel compaction across partition tables (each worker compacts its own table arrays).
-        let compacted_opts: Vec<_> = tables
-            .into_par_iter()
-            .map(|t| t.into_compacted_dense())
-            .collect();
-        if compacted_opts.iter().any(|c| c.is_none()) {
-            return Err(ProcessingError::new(
-                "write_sorted_dense_v2 called with wide table".to_string(),
-            ));
-        }
-        let dense_compacted: Vec<_> = compacted_opts.into_iter().flatten().collect();
-        COMPACT_NS.store(tc0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        RSS_AFTER_COMPACT_KIB.store(crate::count::pipeline::current_rss_kib(), Ordering::Relaxed);
-        let all_clean_u16 = dense_compacted
-            .iter()
-            .all(|c| c.overflow.is_empty() && c.extra.is_empty());
+    let tc0 = Instant::now();
+    // Parallel compaction across partition tables (each worker compacts its own table arrays).
+    let compacted_opts: Vec<_> = tables
+        .into_par_iter()
+        .map(|t| t.into_compacted_dense())
+        .collect();
+    if compacted_opts.iter().any(|c| c.is_none()) {
+        return Err(ProcessingError::new(
+            "write_sorted_dense_v2 called with wide table".to_string(),
+        ));
+    }
+    let dense_compacted: Vec<_> = compacted_opts.into_iter().flatten().collect();
+    COMPACT_NS.store(tc0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    RSS_AFTER_COMPACT_KIB.store(crate::count::pipeline::current_rss_kib(), Ordering::Relaxed);
+    let all_clean_u16 = dense_compacted
+        .iter()
+        .all(|c| c.overflow.is_empty() && c.extra.is_empty());
 
-        if all_clean_u16 {
-            let runs: Vec<(Vec<u64>, Vec<u16>)> = dense_compacted
-                .into_par_iter()
-                .map(|mut c| {
-                    if let Some(f) = filter {
-                        if f.min_count.is_some() || f.max_count.is_some() {
-                            let mut w = 0usize;
-                            for r in 0..c.keys.len() {
-                                let cnt = c.counts[r] as u32;
-                                if f.passes(cnt as u64) {
-                                    c.keys[w] = c.keys[r];
-                                    c.counts[w] = c.counts[r];
-                                    w += 1;
-                                }
-                            }
-                            c.keys.truncate(w);
-                            c.counts.truncate(w);
-                        }
-                    }
-                    (c.keys, c.counts)
-                })
-                .collect();
-            return write_runs_sorted_v2(file, kmer_length, canonical, runs, threads);
-        }
-
-        // Overflow / extra side-map present: widen each compacted run's counts to exact `u32`.
-        let runs_u32: Vec<(Vec<u64>, Vec<u32>)> = dense_compacted
+    if all_clean_u16 {
+        let runs: Vec<(Vec<u64>, Vec<u16>)> = dense_compacted
             .into_par_iter()
             .map(|mut c| {
-                let mut keys = Vec::with_capacity(c.len());
-                let mut vals: Vec<u32> = Vec::with_capacity(c.len());
-                for i in 0..c.keys.len() {
-                    let v = c.count_at(i);
-                    if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
-                        keys.push(c.keys[i]);
-                        vals.push(v);
+                if let Some(f) = filter {
+                    if f.min_count.is_some() || f.max_count.is_some() {
+                        let mut w = 0usize;
+                        for r in 0..c.keys.len() {
+                            let cnt = c.counts[r] as u32;
+                            if f.passes(cnt as u64) {
+                                c.keys[w] = c.keys[r];
+                                c.counts[w] = c.counts[r];
+                                w += 1;
+                            }
+                        }
+                        c.keys.truncate(w);
+                        c.counts.truncate(w);
                     }
                 }
-                for (k, v) in c.extra.drain(..) {
-                    if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
-                        keys.push(k);
-                        vals.push(v);
-                    }
-                }
-                c.keys.clear();
-                (keys, vals)
+                (c.keys, c.counts)
             })
             .collect();
-        write_runs_sorted_v2(file, kmer_length, canonical, runs_u32, threads)
-    })
+        return write_runs_sorted_v2(file, kmer_length, canonical, runs, threads);
+    }
+
+    // Overflow / extra side-map present: widen each compacted run's counts to exact `u32`.
+    let runs_u32: Vec<(Vec<u64>, Vec<u32>)> = dense_compacted
+        .into_par_iter()
+        .map(|mut c| {
+            let mut keys = Vec::with_capacity(c.len());
+            let mut vals: Vec<u32> = Vec::with_capacity(c.len());
+            for i in 0..c.keys.len() {
+                let v = c.count_at(i);
+                if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
+                    keys.push(c.keys[i]);
+                    vals.push(v);
+                }
+            }
+            for (k, v) in c.extra.drain(..) {
+                if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
+                    keys.push(k);
+                    vals.push(v);
+                }
+            }
+            c.keys.clear();
+            (keys, vals)
+        })
+        .collect();
+    write_runs_sorted_v2(file, kmer_length, canonical, runs_u32, threads)
 }
 
 /// Write dense partition tables (`k <= 32`) as canonical RKDB v3 into `file` without a global
@@ -534,88 +513,48 @@ pub fn write_sorted_dense_v3(
     threads: usize,
     meta: crate::database::format_v3::V3Metadata,
 ) -> ProcessingResult<u64> {
-    sort_pool_run(threads, move || {
-        let tc0 = Instant::now();
-        let compacted_opts: Vec<_> = tables
-            .into_par_iter()
-            .map(|t| t.into_compacted_dense())
-            .collect();
-        if compacted_opts.iter().any(|c| c.is_none()) {
-            return Err(ProcessingError::new(
-                "write_sorted_dense_v3 called with wide table".to_string(),
-            ));
-        }
-        let dense_compacted: Vec<_> = compacted_opts.into_iter().flatten().collect();
-        let compact_ns = tc0.elapsed().as_nanos() as u64;
-        let kmer_length = meta.kmer_size;
-        let canonical = meta.canonical;
-        let all_clean_u16 = dense_compacted
-            .iter()
-            .all(|c| c.overflow.is_empty() && c.extra.is_empty());
+    let tc0 = Instant::now();
+    let compacted_opts: Vec<_> = tables
+        .into_par_iter()
+        .map(|t| t.into_compacted_dense())
+        .collect();
+    if compacted_opts.iter().any(|c| c.is_none()) {
+        return Err(ProcessingError::new(
+            "write_sorted_dense_v3 called with wide table".to_string(),
+        ));
+    }
+    let dense_compacted: Vec<_> = compacted_opts.into_iter().flatten().collect();
+    let compact_ns = tc0.elapsed().as_nanos() as u64;
+    let kmer_length = meta.kmer_size;
+    let canonical = meta.canonical;
+    let all_clean_u16 = dense_compacted
+        .iter()
+        .all(|c| c.overflow.is_empty() && c.extra.is_empty());
 
-        if all_clean_u16 {
-            let mut runs: Vec<(Vec<u64>, Vec<u16>)> = dense_compacted
-                .into_par_iter()
-                .map(|mut c| {
-                    if let Some(f) = filter {
-                        if f.min_count.is_some() || f.max_count.is_some() {
-                            let mut w = 0usize;
-                            for r in 0..c.keys.len() {
-                                let cnt = c.counts[r] as u32;
-                                if f.passes(cnt as u64) {
-                                    c.keys[w] = c.keys[r];
-                                    c.counts[w] = c.counts[r];
-                                    w += 1;
-                                }
-                            }
-                            c.keys.truncate(w);
-                            c.counts.truncate(w);
-                        }
-                    }
-                    (c.keys, c.counts)
-                })
-                .collect();
-            let ts0 = Instant::now();
-            sort_pool_run(threads, || sort_runs_parallel(&mut runs, threads));
-            let sort_ns = ts0.elapsed().as_nanos() as u64;
-            let tm0 = Instant::now();
-            let hdr = crate::database::format_v3::write_sorted_u64_runs_v3_to_file(
-                file,
-                kmer_length,
-                canonical,
-                meta,
-                &runs,
-                threads,
-            )?;
-            let merge_ns = tm0.elapsed().as_nanos() as u64;
-            record_v3_stage_times(compact_ns, sort_ns, merge_ns);
-            return Ok(hdr.file_size);
-        }
-
-        let mut runs_u32: Vec<(Vec<u64>, Vec<u32>)> = dense_compacted
+    if all_clean_u16 {
+        let mut runs: Vec<(Vec<u64>, Vec<u16>)> = dense_compacted
             .into_par_iter()
             .map(|mut c| {
-                let mut keys = Vec::with_capacity(c.len());
-                let mut vals: Vec<u32> = Vec::with_capacity(c.len());
-                for i in 0..c.keys.len() {
-                    let v = c.count_at(i);
-                    if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
-                        keys.push(c.keys[i]);
-                        vals.push(v);
+                if let Some(f) = filter {
+                    if f.min_count.is_some() || f.max_count.is_some() {
+                        let mut w = 0usize;
+                        for r in 0..c.keys.len() {
+                            let cnt = c.counts[r] as u32;
+                            if f.passes(cnt as u64) {
+                                c.keys[w] = c.keys[r];
+                                c.counts[w] = c.counts[r];
+                                w += 1;
+                            }
+                        }
+                        c.keys.truncate(w);
+                        c.counts.truncate(w);
                     }
                 }
-                for (k, v) in c.extra.drain(..) {
-                    if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
-                        keys.push(k);
-                        vals.push(v);
-                    }
-                }
-                c.keys.clear();
-                (keys, vals)
+                (c.keys, c.counts)
             })
             .collect();
         let ts0 = Instant::now();
-        sort_pool_run(threads, || sort_runs_parallel(&mut runs_u32, threads));
+        sort_runs_parallel(&mut runs, threads);
         let sort_ns = ts0.elapsed().as_nanos() as u64;
         let tm0 = Instant::now();
         let hdr = crate::database::format_v3::write_sorted_u64_runs_v3_to_file(
@@ -623,13 +562,51 @@ pub fn write_sorted_dense_v3(
             kmer_length,
             canonical,
             meta,
-            &runs_u32,
+            &runs,
             threads,
         )?;
         let merge_ns = tm0.elapsed().as_nanos() as u64;
         record_v3_stage_times(compact_ns, sort_ns, merge_ns);
-        Ok(hdr.file_size)
-    })
+        return Ok(hdr.file_size);
+    }
+
+    let mut runs_u32: Vec<(Vec<u64>, Vec<u32>)> = dense_compacted
+        .into_par_iter()
+        .map(|mut c| {
+            let mut keys = Vec::with_capacity(c.len());
+            let mut vals: Vec<u32> = Vec::with_capacity(c.len());
+            for i in 0..c.keys.len() {
+                let v = c.count_at(i);
+                if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
+                    keys.push(c.keys[i]);
+                    vals.push(v);
+                }
+            }
+            for (k, v) in c.extra.drain(..) {
+                if filter.as_ref().map(|f| f.passes(v as u64)).unwrap_or(true) {
+                    keys.push(k);
+                    vals.push(v);
+                }
+            }
+            c.keys.clear();
+            (keys, vals)
+        })
+        .collect();
+    let ts0 = Instant::now();
+    sort_runs_parallel(&mut runs_u32, threads);
+    let sort_ns = ts0.elapsed().as_nanos() as u64;
+    let tm0 = Instant::now();
+    let hdr = crate::database::format_v3::write_sorted_u64_runs_v3_to_file(
+        file,
+        kmer_length,
+        canonical,
+        meta,
+        &runs_u32,
+        threads,
+    )?;
+    let merge_ns = tm0.elapsed().as_nanos() as u64;
+    record_v3_stage_times(compact_ns, sort_ns, merge_ns);
+    Ok(hdr.file_size)
 }
 
 #[cfg(test)]

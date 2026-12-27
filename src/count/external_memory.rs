@@ -1161,15 +1161,17 @@ fn dedup_sub_runs_into_sink<K: KeyRepr>(
         let mut next_runs: Vec<(PathBuf, u64)> = Vec::new();
         for (gi, group) in runs.chunks(fan_in).enumerate() {
             if group.len() == 1 {
+                // Single-run groups pass through untouched into the next round; only delete
+                // inputs that were actually merged into a new file below.
                 next_runs.push(group[0].clone());
             } else {
                 let out_path = out_dir.join(format!("{tag_prefix}_m{round}_{gi}.bin"));
                 let n_out = write_merged_group_to_file(group, &out_path, k_le32)?;
                 next_runs.push((out_path, n_out));
+                for (p, _) in group {
+                    let _ = fs::remove_file(p);
+                }
             }
-        }
-        for (p, _) in &runs {
-            let _ = fs::remove_file(p);
         }
         runs = next_runs;
         round += 1;

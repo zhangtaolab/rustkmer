@@ -543,7 +543,12 @@ impl WarnAcc {
     }
 }
 
-/// Run S1: multiple parser threads + partition single-writer buffered batches.
+/// Run S1: rayon-pool parser tasks + partition single-writer buffered batches.
+///
+/// Tasks run on the global rayon pool (sized to `--threads` by the CLI) rather than on freshly
+/// spawned OS threads, so during counting the live OS thread count is exactly
+/// `main + N rayon workers + N engine workers = 2N + 1` for the whole window (not only transiently
+/// before parser threads start), matching both Linux `/proc` and macOS `sample` observation.
 pub(crate) fn run_s1_on_ranges(ctx: &PlainRunContext<'_>) -> ProcessingResult<(u64, Vec<u64>)> {
     let n_parsers = ctx.layout.workers().clamp(2, 8);
     let ranges = ctx.ranges;
@@ -560,188 +565,197 @@ pub(crate) fn run_s1_on_ranges(ctx: &PlainRunContext<'_>) -> ProcessingResult<(u
     let mut first_error: Option<ProcessingError> = None;
 
     type ParserOutput = ProcessingResult<(u64, Vec<(usize, Vec<u64>)>)>;
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(n_parsers);
-        for _pid in 0..n_parsers {
+    let task_results: Vec<std::sync::OnceLock<ParserOutput>> =
+        (0..n_parsers).map(|_| std::sync::OnceLock::new()).collect();
+    rayon::scope(|s| {
+        for slot in task_results.iter() {
             let next_idx = &next_idx;
-            handles.push(scope.spawn(move || -> ParserOutput {
-                let mut rec = SequenceRecord::default();
-                let mut encoder = if k <= MAX_KMER_SIZE_IN_U64 {
-                    Some(SimdKmerEncoder::new(k, canonical).map_err(|e| {
-                        ProcessingError::with_context("Failed to create SIMD k-mer encoder", e)
-                    })?)
-                } else {
-                    None
-                };
-                let mut win_buf: Vec<u64> = Vec::with_capacity(batch_cap * 2);
-                let mut dense_routing: Vec<Vec<u64>> = if k <= MAX_KMER_SIZE_IN_U64 {
-                    (0..partitions)
-                        .map(|_| Vec::with_capacity(batch_cap))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let mut wide_routing: Vec<Vec<u128>> = if k > MAX_KMER_SIZE_IN_U64 {
-                    (0..partitions)
-                        .map(|_| Vec::with_capacity(batch_cap))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+            s.spawn(move |_| {
+                let f = move || -> ParserOutput {
+                    let mut rec = SequenceRecord::default();
+                    let mut encoder = if k <= MAX_KMER_SIZE_IN_U64 {
+                        Some(SimdKmerEncoder::new(k, canonical).map_err(|e| {
+                            ProcessingError::with_context("Failed to create SIMD k-mer encoder", e)
+                        })?)
+                    } else {
+                        None
+                    };
+                    let mut win_buf: Vec<u64> = Vec::with_capacity(batch_cap * 2);
+                    let mut dense_routing: Vec<Vec<u64>> = if k <= MAX_KMER_SIZE_IN_U64 {
+                        (0..partitions)
+                            .map(|_| Vec::with_capacity(batch_cap))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let mut wide_routing: Vec<Vec<u128>> = if k > MAX_KMER_SIZE_IN_U64 {
+                        (0..partitions)
+                            .map(|_| Vec::with_capacity(batch_cap))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
 
-                let mut thread_skipped = 0u64;
-                let mut chunk_warns: Vec<(usize, Vec<u64>)> = Vec::new();
-
-                loop {
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= ranges.len() {
-                        break;
-                    }
-                    let (start, end) = ranges[idx];
-                    let buf = read_range(ctx.file, start, end)?;
-                    let mut stream = chunk_stream(buf, ctx.kind)?;
-                    let mut warn = WarnAcc::default();
-                    ctx.stage
-                        .peak_rss_kib
-                        .fetch_max(current_rss_kib(), Ordering::Relaxed);
+                    let mut thread_skipped = 0u64;
+                    let mut chunk_warns: Vec<(usize, Vec<u64>)> = Vec::new();
 
                     loop {
-                        let has = stream.next_into(&mut rec).map_err(|e| {
-                            ProcessingError::with_context(
-                                "Error reading sequence record in parallel chunk",
-                                e,
-                            )
-                        })?;
-                        if !has {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= ranges.len() {
                             break;
                         }
-                        let seq = rec.seq();
-                        if k <= MAX_KMER_SIZE_IN_U64 {
-                            win_buf.clear();
-                            if let Some(enc) = encoder.as_mut() {
-                                let skipped = enc.encode_into(seq, &mut win_buf);
-                                thread_skipped =
-                                    thread_skipped.checked_add(skipped).ok_or_else(|| {
-                                        ProcessingError::new("Skipped window overflow")
-                                    })?;
-                                warn.record(skipped, rec_per_batch)?;
-                            }
-                            for &kv in &win_buf {
-                                let p = partition_of(kv as u128, partitions);
-                                let b = &mut dense_routing[p];
-                                b.push(kv);
-                                if b.len() >= batch_cap {
-                                    let keys = std::mem::replace(b, ctx.pool.take_u64(batch_cap));
-                                    let worker = layout.owner_of(p);
-                                    send_tracked(
-                                        &ctx.senders[worker],
-                                        ctx.limiter,
-                                        CountBatch::Dense {
-                                            partition: p as u32,
-                                            keys,
-                                        },
-                                        batch_cap,
-                                    )?;
-                                }
-                            }
-                        } else {
-                            let summary = for_each_window(seq, k, canonical, |value| {
-                                let p = partition_of(value, partitions);
-                                let b = &mut wide_routing[p];
-                                b.push(value);
-                                Ok::<(), ProcessingError>(())
-                            })
-                            .map_err(|e| match e {
-                                crate::kmer::extract::WindowError::InvalidK(ik) => {
-                                    ProcessingError::new(format!("Invalid k-mer size {ik}"))
-                                }
-                                crate::kmer::extract::WindowError::Emit(err) => err,
+                        let (start, end) = ranges[idx];
+                        let buf = read_range(ctx.file, start, end)?;
+                        let mut stream = chunk_stream(buf, ctx.kind)?;
+                        let mut warn = WarnAcc::default();
+                        ctx.stage
+                            .peak_rss_kib
+                            .fetch_max(current_rss_kib(), Ordering::Relaxed);
+
+                        loop {
+                            let has = stream.next_into(&mut rec).map_err(|e| {
+                                ProcessingError::with_context(
+                                    "Error reading sequence record in parallel chunk",
+                                    e,
+                                )
                             })?;
-                            thread_skipped = thread_skipped
-                                .checked_add(summary.skipped)
-                                .ok_or_else(|| ProcessingError::new("Skipped window overflow"))?;
-                            warn.record(summary.skipped, rec_per_batch)?;
-                            // Flush full wide buffers periodically after read.
-                            for (p, buf) in wide_routing.iter_mut().enumerate() {
-                                if buf.len() >= batch_cap {
-                                    let keys =
-                                        std::mem::replace(buf, ctx.pool.take_u128(batch_cap));
-                                    let worker = layout.owner_of(p);
-                                    send_tracked(
-                                        &ctx.senders[worker],
-                                        ctx.limiter,
-                                        CountBatch::Wide {
-                                            partition: p as u32,
-                                            keys,
-                                        },
-                                        batch_cap,
+                            if !has {
+                                break;
+                            }
+                            let seq = rec.seq();
+                            if k <= MAX_KMER_SIZE_IN_U64 {
+                                win_buf.clear();
+                                if let Some(enc) = encoder.as_mut() {
+                                    let skipped = enc.encode_into(seq, &mut win_buf);
+                                    thread_skipped =
+                                        thread_skipped.checked_add(skipped).ok_or_else(|| {
+                                            ProcessingError::new("Skipped window overflow")
+                                        })?;
+                                    warn.record(skipped, rec_per_batch)?;
+                                }
+                                for &kv in &win_buf {
+                                    let p = partition_of(kv as u128, partitions);
+                                    let b = &mut dense_routing[p];
+                                    b.push(kv);
+                                    if b.len() >= batch_cap {
+                                        let keys =
+                                            std::mem::replace(b, ctx.pool.take_u64(batch_cap));
+                                        let worker = layout.owner_of(p);
+                                        send_tracked(
+                                            &ctx.senders[worker],
+                                            ctx.limiter,
+                                            CountBatch::Dense {
+                                                partition: p as u32,
+                                                keys,
+                                            },
+                                            batch_cap,
+                                        )?;
+                                    }
+                                }
+                            } else {
+                                let summary = for_each_window(seq, k, canonical, |value| {
+                                    let p = partition_of(value, partitions);
+                                    let b = &mut wide_routing[p];
+                                    b.push(value);
+                                    Ok::<(), ProcessingError>(())
+                                })
+                                .map_err(|e| match e {
+                                    crate::kmer::extract::WindowError::InvalidK(ik) => {
+                                        ProcessingError::new(format!("Invalid k-mer size {ik}"))
+                                    }
+                                    crate::kmer::extract::WindowError::Emit(err) => err,
+                                })?;
+                                thread_skipped =
+                                    thread_skipped.checked_add(summary.skipped).ok_or_else(
+                                        || ProcessingError::new("Skipped window overflow"),
                                     )?;
+                                warn.record(summary.skipped, rec_per_batch)?;
+                                // Flush full wide buffers periodically after read.
+                                for (p, buf) in wide_routing.iter_mut().enumerate() {
+                                    if buf.len() >= batch_cap {
+                                        let keys =
+                                            std::mem::replace(buf, ctx.pool.take_u128(batch_cap));
+                                        let worker = layout.owner_of(p);
+                                        send_tracked(
+                                            &ctx.senders[worker],
+                                            ctx.limiter,
+                                            CountBatch::Wide {
+                                                partition: p as u32,
+                                                keys,
+                                            },
+                                            batch_cap,
+                                        )?;
+                                    }
                                 }
                             }
                         }
+                        chunk_warns.push((idx, warn.finish()));
                     }
-                    chunk_warns.push((idx, warn.finish()));
-                }
 
-                // Flush remaining partial partition buffers from this parser.
-                for p in 0..partitions {
-                    if k <= MAX_KMER_SIZE_IN_U64 && !dense_routing[p].is_empty() {
-                        let keys = std::mem::take(&mut dense_routing[p]);
-                        let w = layout.owner_of(p);
-                        send_tracked(
-                            &ctx.senders[w],
-                            ctx.limiter,
-                            CountBatch::Dense {
-                                partition: p as u32,
-                                keys,
-                            },
-                            batch_cap,
-                        )?;
-                    } else if k > MAX_KMER_SIZE_IN_U64 && !wide_routing[p].is_empty() {
-                        let keys = std::mem::take(&mut wide_routing[p]);
-                        let w = layout.owner_of(p);
-                        send_tracked(
-                            &ctx.senders[w],
-                            ctx.limiter,
-                            CountBatch::Wide {
-                                partition: p as u32,
-                                keys,
-                            },
-                            batch_cap,
-                        )?;
-                    }
-                }
-
-                Ok((thread_skipped, chunk_warns))
-            }));
-        }
-
-        for h in handles {
-            match h.join() {
-                Ok(Ok((sk, warns))) => {
-                    match total_skipped.checked_add(sk) {
-                        Some(next) => total_skipped = next,
-                        None if first_error.is_none() => {
-                            first_error =
-                                Some(ProcessingError::new("Skipped window count overflow"));
+                    // Flush remaining partial partition buffers from this parser.
+                    for p in 0..partitions {
+                        if k <= MAX_KMER_SIZE_IN_U64 && !dense_routing[p].is_empty() {
+                            let keys = std::mem::take(&mut dense_routing[p]);
+                            let w = layout.owner_of(p);
+                            send_tracked(
+                                &ctx.senders[w],
+                                ctx.limiter,
+                                CountBatch::Dense {
+                                    partition: p as u32,
+                                    keys,
+                                },
+                                batch_cap,
+                            )?;
+                        } else if k > MAX_KMER_SIZE_IN_U64 && !wide_routing[p].is_empty() {
+                            let keys = std::mem::take(&mut wide_routing[p]);
+                            let w = layout.owner_of(p);
+                            send_tracked(
+                                &ctx.senders[w],
+                                ctx.limiter,
+                                CountBatch::Wide {
+                                    partition: p as u32,
+                                    keys,
+                                },
+                                batch_cap,
+                            )?;
                         }
-                        None => {}
                     }
-                    ordered_chunks.extend(warns);
+
+                    Ok((thread_skipped, chunk_warns))
+                };
+                let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                    Ok(r) => r,
+                    Err(_) => Err(ProcessingError::new("Parallel parser thread panicked")),
+                };
+                let _ = slot.set(out);
+            });
+        }
+    });
+
+    for cell in task_results {
+        let res = cell.into_inner().unwrap_or_else(|| {
+            Err(ProcessingError::new(
+                "Parallel parser task did not complete",
+            ))
+        });
+        match res {
+            Ok((sk, warns)) => {
+                match total_skipped.checked_add(sk) {
+                    Some(next) => total_skipped = next,
+                    None if first_error.is_none() => {
+                        first_error = Some(ProcessingError::new("Skipped window count overflow"));
+                    }
+                    None => {}
                 }
-                Ok(Err(e)) => {
-                    if first_error.is_none() {
-                        first_error = Some(e);
-                    }
-                }
-                Err(_) => {
-                    if first_error.is_none() {
-                        first_error = Some(ProcessingError::new("Parallel parser thread panicked"));
-                    }
+                ordered_chunks.extend(warns);
+            }
+            Err(e) => {
+                if first_error.is_none() {
+                    first_error = Some(e);
                 }
             }
         }
-    });
+    }
 
     if let Some(err) = first_error {
         return Err(err);
@@ -753,7 +767,10 @@ pub(crate) fn run_s1_on_ranges(ctx: &PlainRunContext<'_>) -> ProcessingResult<(u
     ))
 }
 
-/// Run S2: worker atomic chunk pull -> local hashbrown pre-aggregation -> partition delta merge.
+/// Run S2: rayon-pool atomic chunk pull -> local hashbrown pre-aggregation -> partition delta merge.
+///
+/// Like S1, parser tasks run on the existing global rayon pool so the live OS thread count stays
+/// `2N + 1` continuously across the counting window without extra `std::thread` spawns.
 pub(crate) fn run_s2_on_ranges(ctx: &PlainRunContext<'_>) -> ProcessingResult<(u64, Vec<u64>)> {
     let n_workers = ctx.layout.workers().max(1);
     let ranges = ctx.ranges;
@@ -764,205 +781,226 @@ pub(crate) fn run_s2_on_ranges(ctx: &PlainRunContext<'_>) -> ProcessingResult<(u
     let layout = ctx.layout;
     let rec_per_batch = ctx.records_per_warning_batch.max(1);
 
-    let mut results: Vec<ProcessingResult<(u64, Vec<u64>)>> = Vec::with_capacity(n_workers);
+    type S2TaskResult = ProcessingResult<(u64, Vec<u64>)>;
+    type S2TaskSlot = std::sync::OnceLock<S2TaskResult>;
+    let task_results: Vec<S2TaskSlot> = (0..n_workers).map(|_| S2TaskSlot::new()).collect();
 
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(n_workers);
-        for _w in 0..n_workers {
+    rayon::scope(|s| {
+        for slot in task_results.iter() {
             let next_idx = &next_idx;
-            handles.push(scope.spawn(move || -> ProcessingResult<(u64, Vec<u64>)> {
-                let mut rec = SequenceRecord::default();
-                let mut encoder = if k <= MAX_KMER_SIZE_IN_U64 {
-                    Some(SimdKmerEncoder::new(k, canonical).map_err(|e| {
-                        ProcessingError::with_context("Failed to create SIMD k-mer encoder", e)
-                    })?)
-                } else {
-                    None
-                };
-                let mut local_u64: hashbrown::HashMap<u64, u32, ahash::RandomState> =
-                    hashbrown::HashMap::with_capacity_and_hasher(65_536, ahash::RandomState::new());
-                let mut local_u128: hashbrown::HashMap<u128, u32, ahash::RandomState> =
-                    hashbrown::HashMap::with_capacity_and_hasher(4096, ahash::RandomState::new());
+            s.spawn(move |_| {
+                let f = move || -> ProcessingResult<(u64, Vec<u64>)> {
+                    let mut rec = SequenceRecord::default();
+                    let mut encoder = if k <= MAX_KMER_SIZE_IN_U64 {
+                        Some(SimdKmerEncoder::new(k, canonical).map_err(|e| {
+                            ProcessingError::with_context("Failed to create SIMD k-mer encoder", e)
+                        })?)
+                    } else {
+                        None
+                    };
+                    let mut local_u64: hashbrown::HashMap<u64, u32, ahash::RandomState> =
+                        hashbrown::HashMap::with_capacity_and_hasher(
+                            65_536,
+                            ahash::RandomState::new(),
+                        );
+                    let mut local_u128: hashbrown::HashMap<u128, u32, ahash::RandomState> =
+                        hashbrown::HashMap::with_capacity_and_hasher(
+                            4096,
+                            ahash::RandomState::new(),
+                        );
 
-                let mut thread_skipped = 0u64;
-                let mut warns = WarnAcc::default();
+                    let mut thread_skipped = 0u64;
+                    let mut warns = WarnAcc::default();
 
-                let flush_local_u64 = |map: &mut hashbrown::HashMap<
-                    u64,
-                    u32,
-                    ahash::RandomState,
-                >|
-                 -> ProcessingResult<()> {
-                    if map.is_empty() {
-                        return Ok(());
-                    }
-                    let est_per_part = map.len() / partitions + 64;
-                    let mut part_vecs: Vec<Vec<(u64, u32)>> = (0..partitions)
-                        .map(|_| ctx.pool.take_pair(est_per_part))
-                        .collect();
-                    let mut part_raw_obs: Vec<u64> = vec![0; partitions];
-                    for (&key, &cnt) in map.iter() {
-                        let p = partition_of(key as u128, partitions);
-                        part_vecs[p].push((key, cnt));
-                        part_raw_obs[p] = part_raw_obs[p].saturating_add(u64::from(cnt));
-                    }
-                    map.clear();
-                    for (p, pairs) in part_vecs.into_iter().enumerate() {
-                        if !pairs.is_empty() {
-                            let w = layout.owner_of(p);
-                            // Weight backpressure by RAW observations represented (capped at u32 for
-                            // limiter API) so dedup does not let producers oversubscribe CPU cores.
-                            let weight = usize::try_from(part_raw_obs[p])
-                                .unwrap_or(usize::MAX)
-                                .min(16 * 1024 * 1024)
-                                .max(pairs.len());
-                            send_tracked(
-                                ctx.senders.get(w).ok_or_else(|| {
-                                    ProcessingError::new("Worker queue index out of range")
-                                })?,
-                                ctx.limiter,
-                                CountBatch::DenseAdd {
-                                    partition: p as u32,
-                                    pairs,
-                                },
-                                weight,
-                            )?;
+                    let flush_local_u64 = |map: &mut hashbrown::HashMap<
+                        u64,
+                        u32,
+                        ahash::RandomState,
+                    >|
+                     -> ProcessingResult<()> {
+                        if map.is_empty() {
+                            return Ok(());
                         }
-                    }
-                    Ok(())
-                };
-
-                let flush_local_u128 = |map: &mut hashbrown::HashMap<
-                    u128,
-                    u32,
-                    ahash::RandomState,
-                >|
-                 -> ProcessingResult<()> {
-                    if map.is_empty() {
-                        return Ok(());
-                    }
-                    let mut part_vecs: Vec<Vec<(u128, u32)>> =
-                        (0..partitions).map(|_| Vec::new()).collect();
-                    for (&key, &cnt) in map.iter() {
-                        let p = partition_of(key, partitions);
-                        part_vecs[p].push((key, cnt));
-                    }
-                    map.clear();
-                    for (p, pairs) in part_vecs.into_iter().enumerate() {
-                        if !pairs.is_empty() {
-                            let w = layout.owner_of(p);
-                            let weight = pairs.len().max(1);
-                            send_tracked(
-                                ctx.senders.get(w).ok_or_else(|| {
-                                    ProcessingError::new("Worker queue index out of range")
-                                })?,
-                                ctx.limiter,
-                                CountBatch::WideAdd {
-                                    partition: p as u32,
-                                    pairs,
-                                },
-                                weight,
-                            )?;
+                        let est_per_part = map.len() / partitions + 64;
+                        let mut part_vecs: Vec<Vec<(u64, u32)>> = (0..partitions)
+                            .map(|_| ctx.pool.take_pair(est_per_part))
+                            .collect();
+                        let mut part_raw_obs: Vec<u64> = vec![0; partitions];
+                        for (&key, &cnt) in map.iter() {
+                            let p = partition_of(key as u128, partitions);
+                            part_vecs[p].push((key, cnt));
+                            part_raw_obs[p] = part_raw_obs[p].saturating_add(u64::from(cnt));
                         }
-                    }
-                    Ok(())
-                };
+                        map.clear();
+                        for (p, pairs) in part_vecs.into_iter().enumerate() {
+                            if !pairs.is_empty() {
+                                let w = layout.owner_of(p);
+                                // Weight backpressure by RAW observations represented (capped at u32 for
+                                // limiter API) so dedup does not let producers oversubscribe CPU cores.
+                                let weight = usize::try_from(part_raw_obs[p])
+                                    .unwrap_or(usize::MAX)
+                                    .min(16 * 1024 * 1024)
+                                    .max(pairs.len());
+                                send_tracked(
+                                    ctx.senders.get(w).ok_or_else(|| {
+                                        ProcessingError::new("Worker queue index out of range")
+                                    })?,
+                                    ctx.limiter,
+                                    CountBatch::DenseAdd {
+                                        partition: p as u32,
+                                        pairs,
+                                    },
+                                    weight,
+                                )?;
+                            }
+                        }
+                        Ok(())
+                    };
 
-                loop {
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= ranges.len() {
-                        break;
-                    }
-                    let (start, end) = ranges[idx];
-                    let buf = read_range(ctx.file, start, end)?;
-                    let mut stream = chunk_stream(buf, ctx.kind)?;
+                    let flush_local_u128 = |map: &mut hashbrown::HashMap<
+                        u128,
+                        u32,
+                        ahash::RandomState,
+                    >|
+                     -> ProcessingResult<()> {
+                        if map.is_empty() {
+                            return Ok(());
+                        }
+                        let mut part_vecs: Vec<Vec<(u128, u32)>> =
+                            (0..partitions).map(|_| Vec::new()).collect();
+                        for (&key, &cnt) in map.iter() {
+                            let p = partition_of(key, partitions);
+                            part_vecs[p].push((key, cnt));
+                        }
+                        map.clear();
+                        for (p, pairs) in part_vecs.into_iter().enumerate() {
+                            if !pairs.is_empty() {
+                                let w = layout.owner_of(p);
+                                let weight = pairs.len().max(1);
+                                send_tracked(
+                                    ctx.senders.get(w).ok_or_else(|| {
+                                        ProcessingError::new("Worker queue index out of range")
+                                    })?,
+                                    ctx.limiter,
+                                    CountBatch::WideAdd {
+                                        partition: p as u32,
+                                        pairs,
+                                    },
+                                    weight,
+                                )?;
+                            }
+                        }
+                        Ok(())
+                    };
+
                     loop {
-                        let has = stream.next_into(&mut rec).map_err(|e| {
-                            ProcessingError::with_context(
-                                "Error reading sequence record in parallel chunk",
-                                e,
-                            )
-                        })?;
-                        if !has {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= ranges.len() {
                             break;
                         }
-                        let seq = rec.seq();
-                        if k <= MAX_KMER_SIZE_IN_U64 {
-                            if let Some(enc) = encoder.as_mut() {
-                                let sk =
-                                    enc.try_for_each(seq, |val| -> Result<(), ProcessingError> {
-                                        match local_u64.entry(val) {
-                                            hashbrown::hash_map::Entry::Occupied(e) => {
-                                                let next =
-                                                    e.get().checked_add(1).ok_or_else(|| {
-                                                        ProcessingError::new("K-mer count overflow")
-                                                    })?;
-                                                *e.into_mut() = next;
-                                            }
-                                            hashbrown::hash_map::Entry::Vacant(e) => {
-                                                e.insert(1);
-                                            }
-                                        }
-                                        Ok(())
-                                    })?;
-                                thread_skipped =
-                                    thread_skipped.checked_add(sk).ok_or_else(|| {
-                                        ProcessingError::new("Skipped window overflow")
-                                    })?;
-                                warns.record(sk, rec_per_batch)?;
-                            }
-                            if local_u64.len() >= S2_LOCAL_AGG_CAP {
-                                flush_local_u64(&mut local_u64)?;
-                            }
-                        } else {
-                            let summary = for_each_window(seq, k, canonical, |val| {
-                                match local_u128.get_mut(&val) {
-                                    Some(c) => {
-                                        *c = c.checked_add(1).ok_or_else(|| {
-                                            crate::error::ProcessingError::new(
-                                                "K-mer count overflow",
-                                            )
-                                        })?;
-                                    }
-                                    None => {
-                                        local_u128.insert(val, 1);
-                                    }
-                                }
-                                Ok(())
-                            })
-                            .map_err(|e| match e {
-                                crate::kmer::extract::WindowError::InvalidK(ik) => {
-                                    ProcessingError::new(format!("Invalid k-mer size {ik}"))
-                                }
-                                crate::kmer::extract::WindowError::Emit(err) => err,
+                        let (start, end) = ranges[idx];
+                        let buf = read_range(ctx.file, start, end)?;
+                        let mut stream = chunk_stream(buf, ctx.kind)?;
+                        loop {
+                            let has = stream.next_into(&mut rec).map_err(|e| {
+                                ProcessingError::with_context(
+                                    "Error reading sequence record in parallel chunk",
+                                    e,
+                                )
                             })?;
-                            thread_skipped = thread_skipped
-                                .checked_add(summary.skipped)
-                                .ok_or_else(|| ProcessingError::new("Skipped window overflow"))?;
-                            warns.record(summary.skipped, rec_per_batch)?;
-                            if local_u128.len() >= S2_LOCAL_AGG_CAP {
-                                flush_local_u128(&mut local_u128)?;
+                            if !has {
+                                break;
+                            }
+                            let seq = rec.seq();
+                            if k <= MAX_KMER_SIZE_IN_U64 {
+                                if let Some(enc) = encoder.as_mut() {
+                                    let sk = enc.try_for_each(
+                                        seq,
+                                        |val| -> Result<(), ProcessingError> {
+                                            match local_u64.entry(val) {
+                                                hashbrown::hash_map::Entry::Occupied(e) => {
+                                                    let next = e.get().checked_add(1).ok_or_else(
+                                                        || {
+                                                            ProcessingError::new(
+                                                                "K-mer count overflow",
+                                                            )
+                                                        },
+                                                    )?;
+                                                    *e.into_mut() = next;
+                                                }
+                                                hashbrown::hash_map::Entry::Vacant(e) => {
+                                                    e.insert(1);
+                                                }
+                                            }
+                                            Ok(())
+                                        },
+                                    )?;
+                                    thread_skipped =
+                                        thread_skipped.checked_add(sk).ok_or_else(|| {
+                                            ProcessingError::new("Skipped window overflow")
+                                        })?;
+                                    warns.record(sk, rec_per_batch)?;
+                                }
+                                if local_u64.len() >= S2_LOCAL_AGG_CAP {
+                                    flush_local_u64(&mut local_u64)?;
+                                }
+                            } else {
+                                let summary = for_each_window(seq, k, canonical, |val| {
+                                    match local_u128.get_mut(&val) {
+                                        Some(c) => {
+                                            *c = c.checked_add(1).ok_or_else(|| {
+                                                crate::error::ProcessingError::new(
+                                                    "K-mer count overflow",
+                                                )
+                                            })?;
+                                        }
+                                        None => {
+                                            local_u128.insert(val, 1);
+                                        }
+                                    }
+                                    Ok(())
+                                })
+                                .map_err(|e| match e {
+                                    crate::kmer::extract::WindowError::InvalidK(ik) => {
+                                        ProcessingError::new(format!("Invalid k-mer size {ik}"))
+                                    }
+                                    crate::kmer::extract::WindowError::Emit(err) => err,
+                                })?;
+                                thread_skipped =
+                                    thread_skipped.checked_add(summary.skipped).ok_or_else(
+                                        || ProcessingError::new("Skipped window overflow"),
+                                    )?;
+                                warns.record(summary.skipped, rec_per_batch)?;
+                                if local_u128.len() >= S2_LOCAL_AGG_CAP {
+                                    flush_local_u128(&mut local_u128)?;
+                                }
                             }
                         }
+                        // Flush local pre-aggregation at each pull-chunk boundary so the local table
+                        // stays small/L2-hot and each chunk's deduplicated deltas are sent promptly.
+                        flush_local_u64(&mut local_u64)?;
+                        flush_local_u128(&mut local_u128)?;
                     }
-                    // Flush local pre-aggregation at each pull-chunk boundary so the local table
-                    // stays small/L2-hot and each chunk's deduplicated deltas are sent promptly.
                     flush_local_u64(&mut local_u64)?;
                     flush_local_u128(&mut local_u128)?;
-                }
-                flush_local_u64(&mut local_u64)?;
-                flush_local_u128(&mut local_u128)?;
-                Ok((thread_skipped, warns.finish()))
-            }));
-        }
-
-        for h in handles {
-            results.push(match h.join() {
-                Ok(r) => r,
-                Err(_) => Err(ProcessingError::new("S2 worker thread panicked")),
+                    Ok((thread_skipped, warns.finish()))
+                };
+                let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                    Ok(r) => r,
+                    Err(_) => Err(ProcessingError::new("S2 worker thread panicked")),
+                };
+                let _ = slot.set(out);
             });
         }
     });
+
+    let results: Vec<ProcessingResult<(u64, Vec<u64>)>> = task_results
+        .into_iter()
+        .map(|cell| {
+            cell.into_inner()
+                .unwrap_or_else(|| Err(ProcessingError::new("S2 worker task did not complete")))
+        })
+        .collect();
 
     let mut total_skipped = 0u64;
     let mut all_warns = Vec::new();
