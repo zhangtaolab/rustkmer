@@ -1103,6 +1103,118 @@ impl RunCursor {
     }
 }
 
+fn write_merged_group_to_file(
+    group: &[(PathBuf, u64)],
+    out_path: &Path,
+    k_le32: bool,
+) -> PassResult<u64> {
+    let f = File::create(out_path).map_err(|e| io_err("create merged run failed", e))?;
+    let mut bw = BufWriter::with_capacity(1024 * 1024, f);
+    let mut tmp: Vec<u8> = Vec::with_capacity(16 * 16_384);
+    let mut cursors: Vec<RunCursor> = Vec::with_capacity(group.len());
+    let mut heap: BinaryHeap<Reverse<(u128, usize)>> = BinaryHeap::new();
+    for (ri, (path, keys)) in group.iter().enumerate() {
+        let mut rc = RunCursor::open(path, *keys, k_le32)?;
+        if let Some(k0) = rc.next_key()? {
+            heap.push(Reverse((k0, ri)));
+        }
+        cursors.push(rc);
+    }
+
+    let mut written = 0u64;
+    while let Some(Reverse((key, ri))) = heap.pop() {
+        if let Some(nk) = cursors[ri].next_key()? {
+            heap.push(Reverse((nk, ri)));
+        }
+        push_key_le(key, k_le32, &mut tmp);
+        if tmp.len() >= 16 * 16_384 {
+            bw.write_all(&tmp)
+                .map_err(|e| io_err("write merged run failed", e))?;
+            tmp.clear();
+        }
+        written = written.checked_add(1).ok_or_else(|| {
+            PassError::Proc(ProcessingError::overflow("merged run count overflow"))
+        })?;
+    }
+    if !tmp.is_empty() {
+        bw.write_all(&tmp)
+            .map_err(|e| io_err("write merged run tail failed", e))?;
+    }
+    bw.flush()
+        .map_err(|e| io_err("flush merged run failed", e))?;
+    drop(bw);
+    drop(cursors);
+    Ok(written)
+}
+
+fn dedup_sub_runs_into_sink<K: KeyRepr>(
+    mut runs: Vec<(PathBuf, u64)>,
+    tag_prefix: &str,
+    out_dir: &Path,
+    k_le32: bool,
+    fan_in: usize,
+    sink: &mut BinDedupSink<K>,
+) -> PassResult<()> {
+    let fan_in = fan_in.max(2);
+    let mut round = 0usize;
+    while runs.len() > fan_in {
+        let mut next_runs: Vec<(PathBuf, u64)> = Vec::new();
+        for (gi, group) in runs.chunks(fan_in).enumerate() {
+            if group.len() == 1 {
+                next_runs.push(group[0].clone());
+            } else {
+                let out_path = out_dir.join(format!("{tag_prefix}_m{round}_{gi}.bin"));
+                let n_out = write_merged_group_to_file(group, &out_path, k_le32)?;
+                next_runs.push((out_path, n_out));
+            }
+        }
+        for (p, _) in &runs {
+            let _ = fs::remove_file(p);
+        }
+        runs = next_runs;
+        round += 1;
+    }
+
+    let mut cursors: Vec<RunCursor> = Vec::with_capacity(runs.len());
+    let mut heap: BinaryHeap<Reverse<(u128, usize)>> = BinaryHeap::new();
+    for (ri, (path, keys)) in runs.iter().enumerate() {
+        let mut rc = RunCursor::open(path, *keys, k_le32)?;
+        if let Some(k0) = rc.next_key()? {
+            heap.push(Reverse((k0, ri)));
+        }
+        cursors.push(rc);
+    }
+    let mut prev_key: Option<u128> = None;
+    let mut run_cnt = 0u64;
+    while let Some(Reverse((key, ri))) = heap.pop() {
+        if let Some(nk) = cursors[ri].next_key()? {
+            heap.push(Reverse((nk, ri)));
+        }
+        match prev_key {
+            Some(pk) if pk == key => {
+                run_cnt = run_cnt.checked_add(1).ok_or_else(|| {
+                    PassError::Proc(ProcessingError::overflow("count overflow in k-way merge"))
+                })?;
+            }
+            _ => {
+                if let Some(pk) = prev_key {
+                    sink.on_unique(K::from_u128(pk), run_cnt)?;
+                }
+                prev_key = Some(key);
+                run_cnt = 1;
+            }
+        }
+    }
+    if let Some(pk) = prev_key {
+        sink.on_unique(K::from_u128(pk), run_cnt)?;
+    }
+    drop(cursors);
+    for (path, _) in &runs {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_external_report(
     req: &ExternalCountRequest<'_>,
@@ -1714,6 +1826,7 @@ fn run_binned_fused_v2<K: KeyRepr>(
     let num_p2_workers = req.threads.clamp(1, 64).min(g_coarse);
     let max_bin_scratch_bytes =
         (req.budget_bytes / (num_p2_workers as u64 * 4)).clamp(4 * 1024 * 1024, 32 * 1024 * 1024);
+    let subrun_fan_in = ((128usize.saturating_sub(num_slots)) / num_p2_workers.max(1)).clamp(2, 32);
     let pool2 = rayon::ThreadPoolBuilder::new()
         .num_threads(num_p2_workers)
         .thread_name(|i| format!("rk-bfv2-p2-{i}"))
@@ -2057,48 +2170,14 @@ fn run_binned_fused_v2<K: KeyRepr>(
                                             done += cn;
                                         }
                                     }
-                                    let mut cursors: Vec<RunCursor> =
-                                        Vec::with_capacity(sub_runs.len());
-                                    let mut heap: BinaryHeap<Reverse<(u128, usize)>> =
-                                        BinaryHeap::new();
-                                    for (ri, (path, keys)) in sub_runs.iter().enumerate() {
-                                        let mut rc = RunCursor::open(path, *keys, k_le32)?;
-                                        if let Some(k0) = rc.next_key()? {
-                                            heap.push(Reverse((k0, ri)));
-                                        }
-                                        cursors.push(rc);
-                                    }
-                                    let mut prev_key: Option<u128> = None;
-                                    let mut run_cnt = 0u64;
-                                    while let Some(Reverse((key, ri))) = heap.pop() {
-                                        if let Some(nk) = cursors[ri].next_key()? {
-                                            heap.push(Reverse((nk, ri)));
-                                        }
-                                        match prev_key {
-                                            Some(pk) if pk == key => {
-                                                run_cnt =
-                                                    run_cnt.checked_add(1).ok_or_else(|| {
-                                                        PassError::Proc(ProcessingError::overflow(
-                                                            "count overflow",
-                                                        ))
-                                                    })?;
-                                            }
-                                            _ => {
-                                                if let Some(pk) = prev_key {
-                                                    sink.on_unique(K::from_u128(pk), run_cnt)?;
-                                                }
-                                                prev_key = Some(key);
-                                                run_cnt = 1;
-                                            }
-                                        }
-                                    }
-                                    if let Some(pk) = prev_key {
-                                        sink.on_unique(K::from_u128(pk), run_cnt)?;
-                                    }
-                                    drop(cursors);
-                                    for (path, _) in &sub_runs {
-                                        let _ = fs::remove_file(path);
-                                    }
+                                    dedup_sub_runs_into_sink::<K>(
+                                        sub_runs,
+                                        &format!("bfv2_sub_{g}_mrg"),
+                                        ws.path(),
+                                        k_le32,
+                                        subrun_fan_in,
+                                        &mut sink,
+                                    )?;
                                 }
                                 sink.finish_group()
                             })()
@@ -2715,6 +2794,7 @@ struct SlabP2Io<'a> {
     spill_files: &'a [Option<Arc<File>>],
     subrun_dir: &'a Path,
     max_bin_scratch_bytes: u64,
+    subrun_fan_in: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2820,44 +2900,14 @@ fn process_slab_coarse_bin<K: KeyRepr>(
         }
     }
 
-    let mut cursors: Vec<RunCursor> = Vec::with_capacity(sub_runs.len());
-    let mut heap: BinaryHeap<Reverse<(u128, usize)>> = BinaryHeap::new();
-    for (ri, (path, keys)) in sub_runs.iter().enumerate() {
-        let mut rc = RunCursor::open(path, *keys, cfg.k_le32)?;
-        if let Some(k0) = rc.next_key()? {
-            heap.push(Reverse((k0, ri)));
-        }
-        cursors.push(rc);
-    }
-
-    let mut prev_key: Option<u128> = None;
-    let mut run_cnt = 0u64;
-    while let Some(Reverse((key, ri))) = heap.pop() {
-        if let Some(nk) = cursors[ri].next_key()? {
-            heap.push(Reverse((nk, ri)));
-        }
-        match prev_key {
-            Some(pk) if pk == key => {
-                run_cnt = run_cnt.checked_add(1).ok_or_else(|| {
-                    PassError::Proc(ProcessingError::overflow("count overflow in k-way merge"))
-                })?;
-            }
-            _ => {
-                if let Some(pk) = prev_key {
-                    sink.on_unique(K::from_u128(pk), run_cnt)?;
-                }
-                prev_key = Some(key);
-                run_cnt = 1;
-            }
-        }
-    }
-    if let Some(pk) = prev_key {
-        sink.on_unique(K::from_u128(pk), run_cnt)?;
-    }
-    drop(cursors);
-    for (path, _) in &sub_runs {
-        let _ = fs::remove_file(path);
-    }
+    dedup_sub_runs_into_sink::<K>(
+        sub_runs,
+        &format!("subrun_{g}_mrg"),
+        io.subrun_dir,
+        cfg.k_le32,
+        io.subrun_fan_in,
+        &mut sink,
+    )?;
     sink.finish_group()
 }
 
@@ -2937,6 +2987,7 @@ fn run_slab_external_pass<K: KeyRepr>(
         spill_files: &pass1.spill_files,
         subrun_dir: ws.path(),
         max_bin_scratch_bytes,
+        subrun_fan_in: ((128usize.saturating_sub(num_slots)) / num_p2_workers.max(1)).clamp(2, 32),
     };
 
     let mut group_offsets: Vec<u64> = vec![0; g_coarse];

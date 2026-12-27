@@ -76,7 +76,7 @@ def write_python_v3(path: pathlib.Path, pairs: list[tuple[int, int]], k: int, ca
     """Clean-room RKDB v3 (codec=none) writer following docs/rkdb-v3-spec.md."""
     assert 1 <= k <= 64
     key_bytes = (2 * k + 7) // 8
-    prefix_bits = min(14, 2 * k)
+    prefix_bits = min(2 * k, 14, max(k, 2))
     flags = 1 | (2 if canonical else 0)
 
     merged: dict[int, int] = {}

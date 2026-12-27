@@ -314,7 +314,9 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
       extents, sorts and deduplicates once (`sort_unstable` + `BinDedupSink` exact `u64` accumulation),
       applies `-L`/`-U` (`CountFilter`), and encodes 512-key `bid`-bounded v3 blocks with per-block
       `count_width` chosen from the block maximum (byte-identical to `V3Writer`). Extreme single-bin
-      size above `max_bin_scratch_bytes` uses bounded sub-chunk sorts plus a `BinaryHeap` k-way merge.
+      size above `max_bin_scratch_bytes` uses bounded sub-chunk sorts plus a bounded-fan-in multi-pass
+      `BinaryHeap` k-way merge (`dedup_sub_runs_into_sink`) that caps simultaneously open sub-run
+      cursors well below the macOS default `RLIMIT_NOFILE = 256` soft limit.
     - Coarse-bin `GroupOut` buffers are sent over a bounded channel to a coordinator thread that
       reorders them by ascending `g` (`BTreeMap`), builds the `V3BucketEntry` directory with absolute
       offsets relative to `local_data_offset`, and dispatches `Vec<u8>` payloads over a bounded
@@ -333,7 +335,7 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
     recycled via `clear()` (retaining `Vec` capacity and pages). Runs that spill flush remaining RAM
     blocks at Pass-1 end so Pass 2 reads uniformly; runs that never fill pools never create spill
     files (`spill_bytes == 0`). Pass 2 runs `process_slab_coarse_bin` per coarse bin with shared
-    `BinDedupSink` encoding and bounded sub-run merge fallback; v3 assembly stages groups and writes
+    `BinDedupSink` encoding and the same bounded-fan-in sub-run merge fallback; v3 assembly stages groups and writes
     them at exact group offsets with `pos_write_all` followed by `write_v3_index_header_meta` (or
     `write_non_fast_v3_groups` on non-fast paths).
 - Leaf construction within each coarse bin (coarse bins processed in ascending `g` order, identical
