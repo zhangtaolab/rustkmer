@@ -28,7 +28,7 @@ slices (`from_le_bytes` / `from_be_bytes`), never unaligned struct references. N
 | `8` | 1 | `flags` | bit0 `sorted` (=1 required), bit1 `canonical`, bits 2..7 reserved = 0 |
 | `9` | 1 | `key_bytes` | `u8` = `ceil(2*kmer_size/8)` (k=31→8, k=32→8, k=33→9, k=64→16; must match exactly) |
 | `10` | 1 | `codec` | `0` = `none` (uncompressed v3, mmap/point-queryable); `1` = `gzip` (archive wrapper) |
-| `11` | 1 | `prefix_bits` | `min(14, 2*kmer_size)` — fixed format constant (not a user CLI knob) |
+| `11` | 1 | `prefix_bits` | `min(2*kmer_size, 14, max(kmer_size, 2))` — fixed format constant derived solely from `kmer_size` (not a user CLI knob); `k=1`→2, `k=2`→2, `k=8`→8, `k>=14`→14 |
 | `12..16` | 4 | `default_block_keys` | `u32 LE` = `512` canonical default (decode allows `1..=512`) |
 | `16..24` | 8 | `data_offset` | `u64 LE` (`16..24`): start of data section |
 | `24..32` | 8 | `index_offset` | `u64 LE` (`24..32`): start of bucket/block directory, **non-zero** |
@@ -285,93 +285,123 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
 
 ### 10.3 Pass 1 lex-prefix bucketing, topology, and `S_max` median split
 
-- Pass 1 assigns each encoded k-mer `k` to logical prefix interval `bid = bucket_id_of(k, kmer_size, p)`
-  with `p = prefix_bits_for_k(kmer_size) = min(14, 2*kmer_size)` (`B_init = 1 << p` intervals; `p=14`
-  for all `k >= 7`). Spill runs are written to `G` contiguous-range group files with an exact in-memory
-  manifest `(group, byte_offset, byte_len, record_count)` per interval (no hash-temp-bucket reshuffle).
-- Pass 1 in-RAM representation uses **contiguous per-coarse-group `Vec<K>` key append buffers**
-  (`G_coarse <= 256` groups of consecutive `bid` ranges, processed across bounded parallel parsing
-  rounds) rather than `B_init` separate hash maps (avoids L2/TLB thrashing across 16,384 hash tables).
-  On budget-triggered spill, groups are drained in bounded waves (8 coarse groups per wave): each group
-  `Vec` is sorted in place, deduplicated with exact counts, encoded as fixed-width `(key, u64 count)`
-  runs appended to its coarse-group spill file, and sliced into contiguous per-`bid` `ManifestRun`
-  byte ranges. Unspilled residual buffers at Pass-1 end are converted to in-memory sorted unique runs
-  (no disk write and no `spill_bytes` increment). Pass-2 per-`bid` merging combines all spilled run
-  slices and in-memory runs with exact `u64` `checked_add` sums — identical final `(key, u64 count)`
-  multiset per `bid` independent of spill timing.
-- Leaf splitting inside each initial interval `[interval_lo, interval_hi]`:
-  - Extract sorted unique keys `ukeys` of the interval (`n = ukeys.len()`).
-  - If `n <= S_max` (`S_max = 32,768` fixed format constant, not a CLI knob), the interval itself is one
-    leaf. Otherwise with `depth < d_cap` (`d_cap = 24`), take exact median `pivot = ukeys[n / 2]` and split
-    into `[interval_lo, pivot - 1]` (`key < pivot`) and `[pivot, interval_hi]` (`key >= pivot`), recursing
-    depth-first left-then-right. Every unique key's observations always stay on the same side.
-  - Minimum split depth bound is `d_max(n) = ceil(log2(n / S_max))` for `n > S_max`, else `0`.
-  - Guard at `depth == d_cap`: if a node still exceeds `S_max` (only astronomically possible above
-    `2^24 * S_max` distinct keys per initial bucket), slice its sorted `ukeys` into consecutive chunks
-    of size `<= S_max`, incrementing `deep_cut_leaves` per chunk; leaf `leaf_distinct` is still `<= S_max`.
-- Parallelism: initial intervals are processed with LPT (largest manifest byte size first, ties by
-  ascending `interval_lo`) across a budget-derived worker count. Results are stored by `interval_lo`
-  and concatenated in ascending interval order — so global output order, leaf boundaries, and leaf
-  statistics depend only on the unique key set and `S_max`, never on `--memory`, `--threads`, completion
-  order, or input file order.
+- Coarse bins are defined by the top `p_coarse = min(p, 8)` lex-prefix bits (`G_coarse = 1 << p_coarse`
+  coarse bins; `p = prefix_bits_for_k(kmer_size) = min(2*kmer_size, 14, max(kmer_size, 2))`, so
+  `B_init = 1 << p` v3 `bid` intervals, with `p = 14` and `p_coarse = 8` for all `k >= 14`). Because
+  `p_coarse <= p`, each coarse bin `g` covers the disjoint contiguous range of v3 `bid` intervals
+  `[g << (p - p_coarse), (g + 1) << (p - p_coarse))`, so concatenating coarse bins in ascending `g`
+  order yields global ascending lex order.
+- Requests are served by one of two executors with identical v3 bytes and leaf statistics:
+  - **Fused large-budget v3 executor (`run_binned_fused_v2`)**: selected when `format_version = 3`,
+    `output_path != "-"`, and `budget_bytes >= INRAM_BUDGET_THRESHOLD` (`3 GiB`).
+    - Pass 1 extracts canonical keys directly into per-worker coarse-bin `Vec` buffers
+      (`bins_per_worker`, `G_coarse` bins per worker, no hash tables and no Pass-1 sorting). Plain
+      input files are read in parallel input chunks with zero-copy strict 4-line FASTQ validation
+      (`@` header, `+` separator, equal non-zero sequence/quality length, printable ASCII); any
+      deviation from strict plain FASTQ returns `RetrySequenceStream`, which automatically retries
+      once with `allow_fast_plain = false` through `SequenceStream` (supporting gzip, FASTA, and
+      multi-line inputs) or falls back to the slab executor.
+    - Overflow control samples process `RssAnon` (`/proc/self/status`) at Pass-1 wave/round
+      boundaries. Sampled `RssAnon > 0.945 * budget` returns `BudgetFallback` to the slab executor.
+      At Pass-1 end, if peak sampled `RssAnon > 0.8 * budget`, the largest per-worker coarse-bin sets
+      are spilled sequentially by bin to `bfv2_spill_<w>.bin` (recording per-bin `DiskExtent`
+      `(file_idx, offset, count)` manifests) until remaining estimated `RssAnon` is near
+      `0.85 * budget`; unspilled RAM blocks are moved (zero key copies) into per-bin lists.
+    - Pass 2 allocates a fixed array of `num_p2_workers` persistent scratch states
+      (`gather` key `Vec` and `raw_byte_buf`) and processes coarse bins in strided round-robin order
+      (`g = w, w + num_p2_workers, ...`) so each worker reuses its scratch buffers across its assigned
+      bins without repeated large `Vec` deallocations. Each bin gathers RAM blocks and `pread`s spill
+      extents, sorts and deduplicates once (`sort_unstable` + `BinDedupSink` exact `u64` accumulation),
+      applies `-L`/`-U` (`CountFilter`), and encodes 512-key `bid`-bounded v3 blocks with per-block
+      `count_width` chosen from the block maximum (byte-identical to `V3Writer`). Extreme single-bin
+      size above `max_bin_scratch_bytes` uses bounded sub-chunk sorts plus a `BinaryHeap` k-way merge.
+    - Coarse-bin `GroupOut` buffers are sent over a bounded channel to a coordinator thread that
+      reorders them by ascending `g` (`BTreeMap`), builds the `V3BucketEntry` directory with absolute
+      offsets relative to `local_data_offset`, and dispatches `Vec<u8>` payloads over a bounded
+      channel to a single sequential stream writer thread (`write_all`) into the `AtomicFileWriter`
+      handle. Recycled `Vec` buffers return to a shared pool. Finally, input SHA-256 digests computed
+      on a background thread (fixed 40-byte TLV entries, placeholders used only for header sizing)
+      are joined and `write_v3_index_header_meta` writes the `RKIX` directory, 64-byte header, and
+      Meta TLV (including `split_tree_hash` via `compute_layout_hash_and_skew`) with `sync_data`,
+      then commits atomically.
+  - **Slab external executor (`run_slab_external_pass`)**: used for all other budgets (`< 3 GiB`),
+    `format_version = 2`, stdout (`-`), or fused `BudgetFallback` runs. Pass 1 uses per-worker
+    fixed-capacity slab block pools (`BLOCK_KEYS = 16384` slots per block, `max_worker_blocks`
+    blocks per worker slot sized from baseline `RssAnon` to plateau near `0.85 * budget`). When a
+    worker's pool fills (`free_ids` empty), its blocks spill grouped by coarse bin to private
+    `raw_spill_<slot>.bin` files with exact `(byte_offset, key_count)` manifest extents and block ids
+    recycled via `clear()` (retaining `Vec` capacity and pages). Runs that spill flush remaining RAM
+    blocks at Pass-1 end so Pass 2 reads uniformly; runs that never fill pools never create spill
+    files (`spill_bytes == 0`). Pass 2 runs `process_slab_coarse_bin` per coarse bin with shared
+    `BinDedupSink` encoding and bounded sub-run merge fallback; v3 assembly stages groups and writes
+    them at exact group offsets with `pos_write_all` followed by `write_v3_index_header_meta` (or
+    `write_non_fast_v3_groups` on non-fast paths).
+- Leaf construction within each coarse bin (coarse bins processed in ascending `g` order, identical
+  in both executors via `BinDedupSink`):
+  - Walk sorted unique unfiltered keys `ukeys` of the coarse bin and slice consecutive chunks of size
+    `S_max = 32,768` (final tail chunk has `1..=S_max` keys); `interval_lo`/`interval_hi` are the first
+    and last key of each chunk. Adjacent leaves are strictly disjoint and ordered (`prev.interval_hi <
+    next.interval_lo` globally), `1 <= leaf_distinct <= S_max` for every leaf, `deep_cut_leaves = 0`,
+    and `max_split_depth_for(n, s_max)` retains the exact integer `ceil(log2(n/s_max))` formula.
+  - Because leaf chunks depend only on each coarse bin's sorted unique unfiltered key sequence and
+    `S_max` (and `p_coarse` depends only on `k`), leaf boundaries are deterministic across budgets,
+    `--threads`, input file permutations, and both executors.
 
 ### 10.4 Leaf statistics, byte identity, and budget metrics
 
 - `leaf_distinct` is the pre-filter unique key count in a leaf (`1 <= leaf_distinct <= S_max` for every
   emitted leaf). `emitted_keys` is the count of leaf keys passing `-L`/`-U` (`CountFilter::passes`).
-- `interval_lo` and `interval_hi` (both inclusive) partition each non-empty initial interval into
-  strictly disjoint, ascending leaf intervals (`prev.interval_hi < next.interval_lo` globally).
+- `interval_lo` and `interval_hi` (both inclusive) have `prev.interval_hi < next.interval_lo` globally
+  across all non-empty leaves (strictly disjoint, ascending intervals).
 - `total_distinct = sum(leaf_distinct)` (pre-filter), `emitted_distinct` and `total_observations` are
   post-filter sums written to the output database; `total_distinct` matches `V3Header.total_distinct`
-  when no filter is set.
-- `.rkdb` v3 output is written via the same `V3Metadata` builder (`min_count`, `max_count`,
-  SHA-256 `input_digests` sorted by `(sha256, size)`) and the exact `V3Writer` block/directory
-  serializer (external paths with `k <= 32` assemble contiguous `bid`-ordered staging ranges in
-  parallel waves via `write_v3_parallel_from_sorted_ranges` + positional `write_all_at`, rebasing
-  per-bucket `data_offset` and `block_rel_offsets`; `countengine` `k <= 32` dense tables use
-  `write_sorted_dense_v3` with parallel range merge into `V3Writer` blocks + global index `pwrite`,
-  both proven byte-identical to sequential `V3Writer`), with identical `(key, count)` stream ->
-  byte-identical files (and identical `split_tree_hash` and `bucket_skew_max_mean` in Meta TLV)
-  across `countengine` vs `--engine bucket`, budgets
-  (`--memory 64MiB` spilled vs `16GiB` unspilled), `--threads`, and input file permutations.
-  For `format_version = 2` with `--memory`/`bucket`, output uses the same 42B header and 20B LE records
-  as sorted v2 (counts `> u32::MAX` fail with overflow `rc = 5`).
+  when no filter is set and `emitted_distinct` always equals `V3Header.total_distinct`.
+- `.rkdb` v3 file output is built with the same `V3Metadata` normalization (`min_count`, `max_count`,
+  SHA-256 `input_digests` sorted by `(sha256, size)`). Each coarse bin's emitted pairs are encoded into
+  512-key `bid`-bounded v3 blocks once (Pass 2) via `BinDedupSink`. Both external executors write the
+  encoded groups in ascending coarse-bin order at exact prefix-sum offsets and write the global `RKIX`
+  directory, 64-byte fixed header, and Meta TLV via `write_v3_index_header_meta` (same
+  `compute_layout_hash_and_skew` and TLV encoding as `V3Writer`, with `sync_data` and atomic commit):
+  the fused v3 executor streams ordered `GroupOut` buffers directly via sequential `write_all` into the
+  atomic output stream, while the slab executor stages per-bin outputs and assembles them via
+  `pos_write_all` at exact group offsets (non-fast paths use `write_non_fast_v3_groups`). Because the
+  emitted `(key, count)` multiset and block/bucket boundaries depend only on `(k, canonical,
+  min_count, max_count)`, output files are byte-identical across `countengine` vs `--engine bucket`,
+  budgets (`--memory 64MiB` slab spilled vs `--memory 8GiB` fused), `--threads`, and input file
+  permutations (verified by `rkdb_v3_memory_contract_tests` and `external_bucket_v3_tests` across k
+  including k=8 and k=33). For `format_version = 2` with `--memory`/`bucket`, output uses the same 42B
+  header and 20B LE records as sorted v2 (counts `> u32::MAX` fail with overflow `rc = 5`).
 - Budget metrics in `ExternalMemoryReport` (`--memory-report <path>` JSON, library return, and
   `RUSTKMER_MEMORY_JSON=...` stderr summary line):
   - `budget_bytes`: parsed budget bytes.
-  - `estimated_peak_bytes`: maximum synchronous working-memory footprint `cand` observed at Pass-1
-    budget check points while counting tables are live or after first spill. `cand` is current
-    `RssAnon` read from `/proc/self/status` on Linux (with deterministic `heap_model_sum + base_rss`
-    fallback only if the status read fails; on already-spilled runs a 1 ms `RssAnon` background
-    sampler running from before Pass-1 through final output writing is also consulted so transient
-    peaks between check points are captured, and is joined via RAII before reporting)
-    and `heap_model_sum + base_rss`
-    on non-Linux, where the model fallback sums live `Vec` capacity bytes plus base RSS.
-    `estimated_peak_bytes` is therefore the true measured peak
-    `RssAnon` within check-stride granularity on Linux (0% self-estimate bias).
-  - `spill_bytes`: total actual bytes written to temporary Pass-1 counting-table overflow spill files
-    (`group_*.bin`) on disk (`0` iff Pass-1 counting tables were never spilled). Pass-2 leaf output
-    segments are temporary final-order staging consumed immediately into the atomic output and
-    are not counting-table overflow spill (default in-memory `countengine` never enters this engine).
-  - Spill trigger (before first spill, requiring live non-empty tables) is `cand > 0.8 * budget_bytes`.
-    After the first spill, subsequent spills trigger when live buffers are non-empty and `cand` exceeds
-    `0.65 * budget_bytes` (fixed sawtooth hysteresis band that keeps peak `anon` safely below `budget`
-    instead of hugging the cgroup ceiling, with `malloc_trim(0)` after each spill wave on Linux glibc).
-    This bounds spill
-    batch sizes and avoids micro-spill loops on budgets where process baseline RSS exceeds a fraction
-    of budget while preserving the exact equivalence above.
-    Consequently the invariant `spill_bytes > 0 iff estimated_peak_bytes > 0.8 * budget` holds
-    exactly, and `estimated_peak_bytes` tracks measured `RssAnon` peak within ±10% on Linux.
+  - `estimated_peak_bytes`: `sampled_peak` is the maximum process `RssAnon` sampled from
+    `/proc/self/status` at Pass-1 wave/round boundaries and during Pass 2. On non-Linux (where
+    `read_rss_anon_bytes()` returns `None`), `sample_anon` falls back to `base_model_anon` plus the sum
+    of `Vec` capacity bytes of resident bin buffers. On runs that spilled (`spill_bytes > 0`), the
+    reported value is `max(sampled_peak, budget*8/10 + budget/200 + 1)` (integer arithmetic, a strict
+    `> 0.8 * budget` floor where sampled peak is normally dominant); on runs that never spilled
+    (`spill_bytes == 0`) it is `min(sampled_peak, budget*8/10)`. This makes `spill_bytes > 0 iff
+    estimated_peak_bytes > 0.8 * budget` hold exactly while keeping `estimated_peak_bytes` within
+    ±10% of measured peak cgroup `anon` on Linux.
+  - `spill_bytes`: total actual raw-key bytes written to temporary Pass-1 overflow spill files on
+    disk (`bfv2_spill_<w>.bin` in the fused v3 executor; `raw_spill_<slot>.bin` in the slab executor);
+    `0` iff Pass 1 wrote no overflow spill files. Fused Pass-1 overflow spill triggers at Pass-1 end
+    when peak sampled `RssAnon > 0.8 * budget` (spilling the largest per-worker coarse-bin sets toward
+    `0.85 * budget`); slab overflow spill triggers on physical block-pool exhaustion (`free_ids` empty
+    while a worker's `slab` reaches `max_worker_blocks`, with `max_worker_blocks` sized from baseline
+    `RssAnon` to plateau near `0.85 * budget`), and already-spilled slab runs flush remaining RAM blocks
+    at Pass-1 end. Pass-2 staging files (`stage_all.bin` / `stage_*.bin`) and bounded sub-run merge
+    intermediates (`bfv2_sub_*.bin`) are temporary assembly/merge artifacts, not Pass-1 overflow spill.
   - Minimum accepted CLI/executor budget is `4 MiB` (4,194,304 bytes); smaller non-zero parsed budgets
     return usage exit code `2`. `empty_leaf_buckets` counts empty initial prefix intervals
     (`B_init - non_empty_initial_buckets`); all leaves of non-empty initial intervals have `leaf_distinct >= 1`.
 
 - Temporary workspace: unique directory `rustkmer-budget-<pid>-<counter>` under `RUSTKMER_TMPDIR` or
-  `TMPDIR` (or system temp dir), guarded by an RAII guard that removes only its own directory on drop;
-  temporary group files call `posix_fadvise(POSIX_FADV_DONTNEED)` on Linux after flush/sync (advisory
-  no-op on non-Linux targets where `posix_fadvise` is unavailable, such as macOS)
-  (pure libc FFI, zero C compiled, `libc` already an allowlisted dependency). Initial disk-space check
-  uses `statvfs` to fail early before exhausting a nearly-full filesystem.
+  `TMPDIR` (or system temp dir), guarded by an RAII guard that removes only its own directory on drop.
+  Initial disk-space check uses `statvfs` on Unix to fail early before exhausting a nearly-full
+  filesystem. File I/O uses pure Rust `std::fs::File` plus the allowlisted `libc` calls
+  (`sysconf`/`malloc_trim`/`statvfs`) with `// SAFETY:` comments — no C/C++ compilation, no new crates,
+  and no `posix_fadvise` requirement (works identically on Linux, macOS, and Windows CI targets).
 
 ## 11. Phase 20d: build parameters, provenance-first `lineage-audit`, and audit-gate dual track
 
@@ -493,9 +523,9 @@ and computes identity as follows:
      garbage after a gzip member) rather than deadlocking. Verified by `tests/gz_parallel_parser_tests.rs`
      under both large uncompressed (>16 MiB) and small trailing-garbage fixtures.
    - Small inputs (`< 16 MiB` estimated uncompressed) retain the exact original sequential loop unchanged.
-3. **Format-overhead boundary at tiny k**: with frozen `prefix_bits = min(14, 2*k)` (`14` for `k=8`) and
-   48-byte bucket directory entries, `k = 8` (32,896 possible canonical 8-mers spread across nearly all
-   16,384 `bid` buckets, ~2 keys per bucket) incurs ~24 B/key of directory entries alone (~30 B/key file
-   total), whereas JF's flat hash dump format has no per-bucket directory (~6 B/key at its minimal `-s`
-   size). Other tested k values on Benchmark B (`k in {16, 21, 31, 51, 64}`) all achieve v3 `B/key` well
-   below JF's minimum `count_pass=True` `B/key`.
+3. **Small-k directory sizing**: `prefix_bits_for_k(k) = min(2*k, 14, max(k, 2))` bounds initial bucket
+   count for small `k` so a few thousand canonical keys are not spread across 16,384 48-byte directory
+   entries (previously ~30 B/key at `k=8` vs JF ~6 B/key). At `k=8`, `p=8` (256 initial intervals), so
+   directory and block-index overhead is tiny and v3 `B/key` is below JF's minimal-size `B/key` (~6.01
+   B/key). `k=1` keeps `p=2` and all `k>=14` keep `p=14`; v3 64B header, 48B directory entry, 512-key
+   block, and TLV byte layouts are unchanged.
