@@ -1,0 +1,131 @@
+# Phase 21 集合代数与 M2 收尾衔接方案（规划稿）
+
+> 状态：**待评审实施规划**（非已交付代码说明）。依据 master plan
+> `rustkmer_audit_reports/03_rustkmer_next_development_plan.md` 中 Phase 21 章节、§5.2 G10 门禁与
+> §5.3 L2 adoption 门禁整理，并对齐 `dev` 当前代码结构（Phase 20 已全部合入并通过退出硬门禁）。
+
+## 1. Phase 20 收尾状态与 Phase 21 起点
+
+Phase 20（20a–20d 及退出硬门禁补齐）已全部合入 `dev`：
+
+- 归档基线 `scripts/bench/baselines/benchmark_p20_exit.json` 中 10 个 section `all_pass=True`（`g3-g4`
+  为 `hard_gate_pass=True`），`hard_gate_summary` 14 项全部为 `true`。
+- `docs/benchmark-report.md` 的 `## 6. Phase 20 退出硬门禁` 由 `render_report.py` 从该 JSON 机械渲染，
+  CI `benchmark report JSON sync gate` 强制零 diff。
+- `merge` 当前仍以求和为主，CLI 参数定义在 `src/cli/commands/merge.rs:60`（`MergeArgs`），内部存在三套
+  合并路径（`src/database/format.rs`、`src/database/streaming_merge.rs`、`src/database/prefix_cache_merge.rs`），
+  尚未提供 meryl 风格的 `union` / `intersect` / `subtract` / 算术算子 / 标签 bitset / 相似度与 AST 表达式树。
+
+Phase 21 的目标是把这些集合与算术语义收敛到**单一 k 路流式归并执行器**，同时消除三套合并数学并存。
+
+## 2. 范围与目标门禁（来自 master plan）
+
+### 2.1 交付能力
+
+1. **集合算子**：`sum`（并集求和）、`union`（存在库数计数）、`union-min`、`union-max`、`intersect`（首库 count）、
+   `intersect-min`、`intersect-max`、`intersect-sum`、`difference`（首库 count）、`subtract`（首库减其余库和）、
+   `symmetric-difference`（奇偶 XOR）。
+2. **标签模式**：`--labels` 与 `label-and/or/xor/not`、`popcount >= K`（≤64 库用 `u64` 位图，>64 库用字节数组，
+   计数输出 label popcount 或按 label 过滤后的 count，SPEC 冻结前先锁定语义）。
+3. **比较与阈值过滤**：`less-than`、`greater-than`、`equal-to`、`not-equal-to`、`at-least`、`at-most`。
+4. **算术运算**：`increase`、`decrease`、`multiply`、`divide`、`divide-round`、`modulo`（`X=0` 明确报错，
+   禁止除零 panic；全部 `u64` checked 运算，溢出拒绝或显式截断策略在 SPEC 中写死）。
+5. **相似度**：`similarity`（`Jaccard`、`wJaccard`、`containment(A⊂B)`、`containment(B⊂A)`），输出文本或 JSON
+   统计，**不写 `.rkdb`**。
+6. **三种 CLI 入口**（master plan 指定）：
+   - `rustkmer merge --op <name>`：平铺多库常见算子，`-i`/`-o` 与现有 `MergeArgs` 兼容；
+   - `rustkmer algebra '<expr>' -o out.rkdb`：函数式 AST（如
+     `subtract(sum(a.rkdb,b.rkdb), bg.rkdb) | greater-than(5)`），AST 嵌套深度上限 `≤128`（迭代解析或显式深度计数防栈溢出）；
+     叶节点允许 `count(path/to/reads.fq)` 内联调用 P20 `CountEngine` 规整为有序流，免中间 `.rkdb` 落盘；
+   - `rustkmer filter '<expr>' -i in.rkdb -o out.rkdb`：单输入阈值/算术便捷入口。
+
+### 2.2 硬门禁（Phase 21 退出标准与 G10）
+
+- **Python 暴力 oracle**：随机 2–25 个小库（count 覆盖 `0, 1, 2, 255, 256, 65535, 65536, 2^32-1, 5e9` 边界）
+  + `≥1,000` 个随机嵌套 AST 表达式，键集合与 count 与 Python dict/set oracle **100% 一致**；覆盖 `u64`
+  溢出护栏、`k` 不一致拒绝、canonical 与非 canonical 混并默认拒绝（`rc != 0`）及 v2/v3 输入兼容。
+- **meryl 1.4.2 二进制 golden 与 JF 对拍**：在固定容器中用 meryl 1.4.2 跑共享算子边界集，重点锁定 master plan
+  标注 `*` 的语义歧义项（3 库 `symmetric-difference`、缺失输入是否以 `0` 参与 `union-min`、`subtract` 负值截断/丢键、
+  `decrease` 下限、`divide-round` 当 `count < X` 的结果与取整方向）。真实输出落盘 golden，RK 逐键 100% 匹配。
+  `sum`/`intersect-min`/`union-max`/`similarity` 与 JF `merge` / `merge -m` / `merge -M` / `merge -j` 数值一致。
+- **G10 性能门禁**（固定容器同机测量）：对 10 个和 50 个 Benchmark A 规模库执行 `sum`/`intersect`/`difference`，
+  RK 流式执行 wall 中位数 **`≤ 0.7× meryl`**，峰值 RSS **`≤ 0.5× meryl`**（n≥5 ABBA，先测量并归档 meryl 默认
+  wall/RSS 基线入 `scripts/bench/baselines/`）；免中间文件复合 AST 与分步执行结果 100% 相同且 wall 更短。
+- **兼容门禁**：`merge` 默认（`--op sum` 等价）输出键值与 Phase 20 前参考一致；混合 canonical 拒绝；
+  `POS_MERGE_*` 在审计脚本 v2 轨（`gate_bin_v2`）全过；`run_gate.py --phase ratchet` 与 `--phase P17` 全绿；
+  `check_zero_c.py` PASS（不引入 C/C++ 依赖，meryl/JF 只作门禁 oracle）。
+
+## 3. 推荐架构设计
+
+### 3.1 模块划分
+
+新增模块（全部纯 Rust）：
+
+- `src/algebra/mod.rs`：公开算子枚举 `SetOp`、`FilterOp`、`ArithOp`、`LabelOp` 与 `Expr` AST 类型。
+- `src/algebra/expr.rs`：词法 + 递归下降解析器（带显式 `depth` 参数，`depth > 128` 立即返回 usage error `rc=2`；
+  严格拒绝未知标识符、缺参、多余 token、除数非正整数；AST 支持序列化/反序列化为 canonical JSON 便于测试复现）。
+- `src/algebra/exec.rs`：统一执行器 `run_stream_query(plan, sink)`。核心数据结构是**带 `(key, source_idx)` 堆序的
+  `BinaryHeap` k 路归并**（`std::cmp::Reverse` 最小堆）：
+  - 输入游标复用 `DatabaseReader`（v2/v3 通吃，`Preload`/`MemoryMapped`/`Lazy`/`Pread`）或有序键值流迭代器，
+    每次 `advance()` 读下一 `(key, count)`，只维护每游标 1 个当前元素 + 固定大小输出分块缓冲（MB 级内存）。
+  - 当 N 个输入库很大时，按 `S_max` 或固定 key 区间把输入桶区间（利用 v3 桶目录的区间互不重叠性质）切分为
+    `0..g_coarse` 个独立区间任务，用全局 rayon 池并行执行区间归并，结果按区间顺序拼接写出（复用 `format_v3` 的
+    并行段编码 / `write_sorted_dense_v3` 和 `AtomicFileWriter` 原子提交，避免主线程单流瓶颈，同时保证全局 `lex` 有序与
+    逐字节确定性）。
+  - 内联 `count(file)` 叶节点：若该 FASTQ 在同一次 AST 中被多次引用，使用内容 SHA/路径+mtime 缓存键去重执行；
+    非全局有序来源先走 P20 排序规整成临时 `.rkdb`（RAII 临时目录自动清理），绝不把未排序流直接喂给 k 路归并。
+
+### 3.2 单算子语义内核与 `merge` 收敛
+
+- 把每个算子对同一 key 的一组计数 `counts: &[u64]`（含 `present: &[bool]` 区分“库中不存在”与“计数为 0”）收敛为
+  单一纯函数 `apply_node(node, group: &GroupAccum) -> Option<u64>`，Python oracle 与 meryl golden 直接对拍该函数输出。
+- `merge` 默认路径（无 `--op`）改路由到 `Op::Sum` 的统一执行器；`--merge-mode` / `--use-prefix-cache` 保留参数接受
+  但映射到统一流式路径（废弃私有合并数学前先跑全量 `merge` 测试 + 黄金 SHA + `POS_MERGE_*` 与 5e9 合并测试确认等价，
+  再删除 `format.rs`、`streaming_merge.rs`、`prefix_cache_merge.rs` 中重复的死代码）。切换时须注意 `u64` 计数宽度：
+  v2 写出若 count > `u32::MAX` 需保持现有显式溢出/格式报错契约，v3 写出精确落 `u64`。
+
+## 4. 分子 PR 实施顺序（每步本地测试全绿后再开 PR）
+
+1. **21a：meryl 1.4.2 golden 采集与算子语义 SPEC 冻结**
+   - 在带 meryl 1.4.2 的固定容器（aarch64 本机交叉或 x86_64 runner/容器中固定镜像 digest）生成边界算子 golden
+     JSON（只把小型键值对文本 golden 作为测试夹具提交进 `tests/fixtures/algebra/`，脚本生成过程可复现）。
+   - 在 `docs/` 写算子语义冻结表（每个 `*` 项都附上 meryl 实测输出证据，禁止猜测边界）。
+2. **21b：AST 解析器 + 单算子纯函数内核 + 流式 k 路执行器（不切换默认 `merge`）**
+   - 实现 `src/algebra/*`，配套 Rust 单测（AST 深度 128/129 边界、除零/溢出、空库/单库边界、`0` 与“不存在”区分）。
+   - 接入 `merge --op`、新子命令 `algebra` 和 `filter`；测试用 Python oracle 在 `tests/` 里生成 ≥1,000 随机嵌套 AST 对拍。
+3. **21c：`merge` 默认路由收敛与旧代码清理 + meryl/JF 全量对拍**
+   - 默认 `merge` 切到统一执行器，删除旧三套重复合并实现与死分支，跑通 `merge` 相关全部集成测试、黄金测试与审计棘轮。
+4. **21d：标签 bitset、相似度与 G10 容器性能门禁 + 文档/CHANGELOG**
+   - 完成 `--labels`/`label-*`/`popcount`、`similarity`（JSON/文本输出）与 JF `-j` 数值对拍。
+   - 新增 `scripts/bench/p21_algebra_gates.py`（n≥5 ABBA，10/50 库 `sum`/`intersect`/`difference`，wall `≤0.7×` meryl、
+     RSS `≤0.5×` meryl），归档 JSON 到 `scripts/bench/baselines/` 并在 `render_report.py` 增加 `## 7. Phase 21` 渲染段，
+     同步更新 `docs/benchmark-report.md` 与 `CHANGELOG.md`。
+
+## 5. 本地测试优先与工程纪律（延续 Phase 20 规则）
+
+- 每一轮改动在推 PR 前必须本地跑：`cargo +1.101.0 fmt --all -- --check`、本机与 `x86_64-unknown-linux-gnu` 双 target
+  clippy `-D warnings`、`cargo +1.101.0 test --offline --locked`（全量）、PyO3 clippy/lib/pytest（venv 内）、
+  `python3 scripts/ci/check_zero_c.py`、`python3 scripts/audit_gate/run_gate.py --phase ratchet` 与 `--phase P17`。
+- 严禁修改 `scripts/audit_gate/upstream/*`、`c11_dna_decode.patch`、`.planning/*`（除非用户显式运行 GSD 工作流）。
+- 库代码遵守 `#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]`；JSON 一律用 `serde_json`。
+- macOS/Windows 兼容：子进程/文件游标打开数量有界（远低于 macOS `RLIMIT_NOFILE=256`），平台相关 `libc` 调用必须
+  有 `#[cfg(...)]` 守卫并在三平台 CI 上实测全绿。
+
+## 6. M2 版本与发布路径衔接建议（供拍板，未执行）
+
+当前仓库版本状态：
+
+- `Cargo.toml` 与 `pyo3/Cargo.toml` 均为 `0.6.0`；`CHANGELOG.md` 中 `[0.6.0]` 小节对应 M1（Phases 15–18），而
+  Phase 19 与 Phase 20 全部改动都在 `[Unreleased]` 中；git 无 `v0.6.0` tag，GitHub 无 Release（只有早期内部里程碑
+  tag `v1.0`、`v2.0`、`v2.1`，按 runbook 不复用）。
+- 按 master plan §2.3 版本映射：**`0.6.0` = Phases 15–18（M1）**，**`1.0.0` = Phases 19–22（M2）**。
+
+两条可选路线：
+
+| 路线 | 做法 | 优点 | 代价/风险 |
+|---|---|---|---|
+| **A（贴合 master plan 原表，推荐）** | 跳过 `v0.6.0` 单独发布，继续推进 Phase 21 与 Phase 22；在 Phase 22 把版本统一升到 `1.0.0`（`./scripts/sync_versions.sh 1.0.0`），默认写出格式按计划切到 v3（`--format-version 2` 保留只读兼容与迁移选项），整理 CHANGELOG 把 `[Unreleased]` 归入 `[1.0.0]` 并注明此前 `0.6.0` 版本号未对外发 tag；在 Phase 22 过 L1（G1–G9）+ L2（A1–A2 等 adoption）全门禁后打 `v1.0.0` 正式发 GitHub Release / PyPI / crates.io / Bioconda PR | 版本号语义严格对应功能边界（v3 默认格式、集合代数、`.jf` 互导一次性到位），无需为一个已越过 M1 的 dev 分支补打历史 tag | 中间时间较长没有新 PyPI 正式 tag 包（可在 Phase 21 末先发 `1.0.0-rc.1` 预发布 tag 到 TestPyPI/预发布渠道验证 release.yml） |
+| **B（先补发 M1/中间版）** | 若要尽快给用户一个可 `pip install` 的正式包，可将当前 `0.6.0` 先整理发布：把 `CHANGELOG` 中 Phase 15–18 内容与 Phase 19–20 内容分小节如实写清（或升到 `0.7.0` 区分于原 M1 `0.6.0`），打 tag 前跑通 `release.yml` preflight（五源版本、`cargo package`、ratchet+P17、干净容器安装核验），同时先闭环 issue #29 的 ≥1 公开真实数据集底线核验 | 尽快有可用正式 wheel/二进制；用户不必从源码编译 | `0.6.0` 默认仍写 v2 且缺 Phase 21/22 功能，若叫 `0.6.0` 会与 CHANGELOG 原 M1 范围有出入（更宜叫 `0.7.0`）；随后 `1.0.0` 仍需再发一次 |
+
+**issue #29 关联**：`0.6.1 follow-up: complete >=3 public real-dataset verification (0.6.0 timebox)` 属 M1 timebox
+跟踪项；无论选路线 A 还是 B，建议在 `1.0.0` 发布前（Phase 22 L2 验收时）一并补齐 ≥3 个公开真实数据集核验后关闭该 issue。

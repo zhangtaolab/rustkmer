@@ -1,7 +1,9 @@
 # `.rkdb` v3 Binary Format Specification (Frozen in Phase 20a)
 
-Status: **Frozen for Phase 20a–20d**. All integers on disk are explicitly encoded/decoded from byte
-slices (`from_le_bytes` / `from_be_bytes`), never unaligned struct references. No `bincode`, no C/C++.
+Status: **Frozen on-disk format** (delivered across Phase 20a–20d and Phase 20 exit hard-gate hardening;
+all Phase 20 exit gates passed on `benchmark_p20_exit.json`). All integers on disk are explicitly
+encoded/decoded from byte slices (`from_le_bytes` / `from_be_bytes`), never unaligned struct references.
+No `bincode`, no C/C++.
 
 ## 1. Versioning, defaults, and invariants
 
@@ -219,11 +221,14 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
   for all three `LoadMode`s and `PyCounter.get_count`/`get_all_counts` returning Python `int` (`u64`); CLI
   `prefix-query`, `fuzzy-query`, `fuzzy-query-batch`, `smudgeplot`, `lineage-audit` transparently reading
   uncompressed v3 (`lineage-audit` content/metadata layers on v3; provenance-first SHA-256 check delivered in 20d).
-- **20c (delivered)**: `--memory` strict budget engine and `--engine bucket` (`src/count/external_memory.rs`)
-  per §10: Pass-1 lex prefix-interval tables spilling sorted pre-aggregated runs into contiguous-range
-  group files with exact offset manifests, LPT scheduling, exact `S_max = 32,768` median recursion
-  (`d_cap = 24` fallback), byte-identical v3 output across `countengine`/`bucket` engines, budgets and
-  threads, real `estimated_peak_bytes`/`spill_bytes` accounting, and Linux cgroup v2 `MemoryMax` tests.
+- **20c (delivered, extended by Phase 20 exit hard-gate completion)**: `--memory` strict budget engine and
+  `--engine bucket` (`src/count/external_memory.rs`) per §10.3–§10.4: coarse-prefix outer bucketing
+  (`p_coarse = min(prefix_bits_for_k(k), 8)`), leaf chunking at `S_max = 32,768` keys (exact median-split
+  overflow for skewed large sub-buckets on the slab path, `d_cap = 24` fallback), two execution paths
+  selected by budget/format (`run_binned_fused_v2` for v3 file outputs with `budget >= 3 GiB`, and the
+  bounded-block slab executor `run_slab_external_pass` otherwise), both producing byte-identical v3
+  output across `countengine`/`bucket` engines, budgets and threads, real
+  `estimated_peak_bytes`/`spill_bytes` accounting, and Linux cgroup v2 `MemoryMax` tests.
 - **20d (delivered)**: `TAG_BUILD_PARAMS` (`0x0019`) + `producer` provenance TLV (§11.1); `lineage-audit`
   embedded SHA-256 first check with sampling fallback (§11.2); CI `run_gate.py` default v2 track via
   transparent `gate_bin_v2` / `gate_bin_v2_dbg` wrappers while native v3 invariants run on the unwrapped

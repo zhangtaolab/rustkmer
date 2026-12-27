@@ -58,5 +58,78 @@ class TestRenderReportSync(unittest.TestCase):
                 sys.argv = old_argv
 
 
+    def test_p20_exit_section_rendered_deterministically_from_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            p20 = {
+                "date": "2026-12-27T00:00:00+0800",
+                "arch_measured": "fixture-arch",
+                "rk_binary_sha256": "ab" * 32,
+                "hard_gate_summary": {"gate_a": True, "gate_b": True},
+                "sections": {
+                    "g7": {
+                        "all_pass": True,
+                        "overall_summary": {
+                            "any_budget_hard_floor_le_1_05x_kmc": True,
+                            "best_rk_over_best_kmc_ratio": 0.9,
+                        },
+                        "sections_by_budget": {
+                            "4GiB": {
+                                "hard_gate_pass": True,
+                                "challenge_pass": True,
+                                "ratios": {"rk_over_kmc_wall_median": 0.9123},
+                                "count_pass_by_arm": {"rk_bucket": True, "kmc_sm": True},
+                                "arms": {
+                                    "rk_bucket": {"wall_median_s": 2.9501},
+                                    "kmc_sm": {"wall_median_s": 3.2345},
+                                },
+                            }
+                        },
+                        "elapsed_s": 100.0,
+                    },
+                    "g8-size": {
+                        "all_pass": True,
+                        "gates": {"all_6k_b_per_key_le_jf": True},
+                        "elapsed_s": 50.0,
+                        "k_rows": [
+                            {
+                                "k": 8,
+                                "v3_bytes": 165816,
+                                "v3_b_per_key": 5.045,
+                                "jf_min_valid_b_per_key": 6.0146,
+                                "jf_le_v3_b_per_key": True,
+                                "k31_le_9_5_and_2_5gb": True,
+                            }
+                        ],
+                        "archive": {
+                            "archive_bytes": 100,
+                            "uncompressed_bytes": 200,
+                            "archive_bytes_per_key": 3.0,
+                            "size_ratio_vs_uncompressed": 0.5,
+                            "uncompressed_sha256": "deadbeef",
+                            "decompressed_sha256": "deadbeef",
+                            "hints": {"query": {"rc": 4}, "dump": {"rc": 4}, "stats": {"rc": 4}},
+                        },
+                    },
+                },
+            }
+            (base / "benchmark_p20_exit.json").write_text(json.dumps(p20))
+            t1 = render_text(base)
+            self.assertEqual(t1, render_text(base))
+            self.assertIn("## 6. Phase 20 退出硬门禁", t1)
+            self.assertIn("2.9501", t1)
+            self.assertIn("3.2345", t1)
+            self.assertIn("0.9123", t1)
+            self.assertIn("5.045", t1)
+            self.assertIn("6.0146", t1)
+            self.assertIn("2/2", t1)
+
+            p20["sections"]["g7"]["sections_by_budget"]["4GiB"]["arms"]["rk_bucket"]["wall_median_s"] = 3.1415
+            (base / "benchmark_p20_exit.json").write_text(json.dumps(p20))
+            t2 = render_text(base)
+            self.assertNotEqual(t1, t2)
+            self.assertIn("3.1415", t2)
+
+
 if __name__ == "__main__":
     unittest.main()
