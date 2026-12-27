@@ -313,8 +313,13 @@ def render_p20_exit_section(path: Path) -> list[str]:
             else None
         )
         if arch:
+            hint_rc_parts = []
+            for cmd in ("query", "dump", "stats"):
+                rc_val = (hints.get(cmd) or {}).get("rc")
+                hint_rc_parts.append(f"{cmd} rc={_s(rc_val)}")
+            hint_rc_txt = ", ".join(hint_rc_parts)
             lines += [
-                f"- 压缩归档：`archive_bytes={_s(arch.get('archive_bytes'))}`，`uncompressed_bytes={_s(arch.get('uncompressed_bytes'))}`，`archive_bytes_per_key={_s(arch.get('archive_bytes_per_key'))}`，`size_ratio_vs_uncompressed={_s(arch.get('size_ratio_vs_uncompressed'))}`；解压 SHA-256 与原库相等：`{_s(sha_match)}`；`query`/`dump`/`stats` 对归档返回码：`{', '.join(f'{cmd} rc={_s((hints.get(cmd) or {}).get('rc'))}' for cmd in ('query', 'dump', 'stats'))}`。",
+                f"- 压缩归档：`archive_bytes={_s(arch.get('archive_bytes'))}`，`uncompressed_bytes={_s(arch.get('uncompressed_bytes'))}`，`archive_bytes_per_key={_s(arch.get('archive_bytes_per_key'))}`，`size_ratio_vs_uncompressed={_s(arch.get('size_ratio_vs_uncompressed'))}`；解压 SHA-256 与原库相等：`{_s(sha_match)}`；`query`/`dump`/`stats` 对归档返回码：`{hint_rc_txt}`。",
                 "",
             ]
 
