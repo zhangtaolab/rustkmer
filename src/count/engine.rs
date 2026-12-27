@@ -58,7 +58,6 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 
-use rayon::prelude::*;
 #[cfg(feature = "profiling")]
 use std::time::Instant;
 
@@ -1985,20 +1984,20 @@ fn normalize_dense_tables(tables: &mut [LocalKmerCounts], threads: usize) {
         }
         return;
     }
-    if let Ok(pool) = rayon::ThreadPoolBuilder::new()
-        .num_threads(nthreads)
-        .build()
-    {
-        pool.install(|| {
-            tables
-                .par_iter_mut()
-                .for_each(|t| t.normalize_dense_table());
-        });
-    } else {
-        for t in tables.iter_mut() {
-            t.normalize_dense_table();
+    // Bound concurrent group tasks to `nthreads` on the existing global rayon pool instead of
+    // spawning a private pool of fresh OS threads (keeps live CLI thread count bounded by the
+    // already-sized global rayon pool).
+    let group_count = nthreads.min(tables.len());
+    let chunk_len = tables.len().div_ceil(group_count).max(1);
+    rayon::scope(|s| {
+        for chunk in tables.chunks_mut(chunk_len) {
+            s.spawn(move |_| {
+                for t in chunk {
+                    t.normalize_dense_table();
+                }
+            });
         }
-    }
+    });
 }
 
 /// One file's skip-warning batches (one warning per 4096-record batch).
