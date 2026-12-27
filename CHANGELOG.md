@@ -16,6 +16,11 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Phase 20 wrap-up documentation and report sync (2026-12-27)
+
+- `scripts/bench/render_report.py` now renders Phase 20 exit gate results from `scripts/bench/baselines/benchmark_p20_exit.json` into `docs/benchmark-report.md` (`## 6. Phase 20 退出硬门禁`: all-section gate summary, G7 per-budget wall ratios vs KMC `-sm`, G8 per-k B/key and compressed archive summary, G3/G4/G5/G9 ratios), keeping the `benchmark report JSON sync gate` enforced by CI.
+- Updated `docs/rkdb-v3-spec.md` status header (frozen on-disk format across Phase 20a–20d and exit hard-gate hardening) and §8 20c summary to reference the delivered two-path external executor in §10.3–§10.4, and added Phase 21 set-algebra planning notes (`docs/implementation/phase-21-set-algebra-plan.md`, excluded from published site).
+
 ### Thread-pool sizing: run S1/S2 parsing and post-count pools on the global rayon pool (2026-12-27)
 
 - **Fix macOS `pool_size_matches_requested_threads` (`observed=13` vs expected `9`)**: Phase 19's S1/S2 plain-FASTQ pipelines (`run_s1_on_ranges` / `run_s2_on_ranges`) spawned their own `std::thread::scope` OS parser threads while the CLI's `N`-thread global rayon pool sat idle, so during counting `main (1) + N rayon + N engine workers + N S1/S2 parsers` (`3N + 1 = 13` at N=4) OS threads coexisted. Linux `/proc` sampling only passed by catching a transient pre-spawn window; macOS `sample` (1-second window) reliably observed the extra parser threads.

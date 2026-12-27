@@ -224,6 +224,129 @@ def render_l2_section(base: Path) -> list[str]:
     return lines
 
 
+def render_p20_exit_section(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    d = json.loads(path.read_text())
+    sections = d.get("sections", {})
+    hgs = d.get("hard_gate_summary", {})
+    hgs_pass = sum(1 for v in hgs.values() if v is True)
+    lines = [
+        "## 6. Phase 20 退出硬门禁（`benchmark_p20_exit.json`）",
+        "",
+        f"- 归档：`{path.name}`；测量平台：{_s(d.get('arch_measured'))}；记录时间：`{_s(d.get('date'))}`；`rk_binary_sha256`：`{_s(d.get('rk_binary_sha256'))[:16]}…`。",
+        f"- `hard_gate_summary` 通过项：**{_s(hgs_pass)}/{_s(len(hgs))}**；全部标志：`{_s(all(hgs.values()) if hgs else None)}`。",
+        "",
+    ]
+    sec_rows = []
+    for name in sorted(sections):
+        sec = sections[name] or {}
+        gates = sec.get("gates") or {}
+        g_pass = sum(1 for v in gates.values() if v is True)
+        pass_val = sec.get("all_pass") if "all_pass" in sec else sec.get("hard_gate_pass")
+        sec_rows.append([
+            name,
+            pass_val,
+            f"{g_pass}/{len(gates)}" if gates else "—",
+            sec.get("elapsed_s"),
+        ])
+    lines += ["### 6.1 全部 section 门禁汇总", ""]
+    lines += _table(["section", "all_pass / hard_gate_pass", "gates 通过数", "elapsed_s (s)"], sec_rows)
+    lines.append("")
+
+    g7 = sections.get("g7")
+    if g7:
+        sbb = g7.get("sections_by_budget", {})
+        g7_rows = []
+        for b in sorted(sbb):
+            sb = sbb[b] or {}
+            arms = sb.get("arms") or {}
+            rk = arms.get("rk_bucket") or {}
+            km = arms.get("kmc_sm") or {}
+            ratios = sb.get("ratios") or {}
+            cp = sb.get("count_pass_by_arm") or {}
+            g7_rows.append([
+                b,
+                rk.get("wall_median_s"),
+                km.get("wall_median_s"),
+                ratios.get("rk_over_kmc_wall_median"),
+                sb.get("hard_gate_pass"),
+                sb.get("challenge_pass"),
+                f"rk={_s(cp.get('rk_bucket'))}, kmc={_s(cp.get('kmc_sm'))}",
+            ])
+        osum = g7.get("overall_summary") or {}
+        lines += [
+            "### 6.2 G7 外存 `--memory` 墙钟比（对标 KMC `-m -sm`）",
+            "",
+            f"- G7 `all_pass={_s(g7.get('all_pass'))}`，`overall_summary`：`any_budget_hard_floor_le_1_05x_kmc={_s(osum.get('any_budget_hard_floor_le_1_05x_kmc'))}`，`best_rk_over_best_kmc_ratio={_s(osum.get('best_rk_over_best_kmc_ratio'))}`。G7 正式判定取两预算档任一档硬底达标（`any_budget_hard_floor_le_1_05x_kmc`）；上表逐档如实列出各档比值与单档 `hard_gate_pass`/`challenge_pass`。",
+            "",
+        ]
+        lines += _table(
+            ["budget", "rk wall 中位 (s)", "KMC wall 中位 (s)", "rk/KMC 中位比", "hard_gate_pass (≤1.05x)", "challenge_pass (≤1.0x)", "count_pass_by_arm"],
+            g7_rows,
+        )
+        lines.append("")
+
+    g8 = sections.get("g8-size")
+    if g8:
+        k_rows = []
+        for r in g8.get("k_rows") or []:
+            k_rows.append([
+                r.get("k"),
+                r.get("v3_bytes"),
+                r.get("v3_b_per_key"),
+                r.get("jf_min_valid_b_per_key"),
+                r.get("jf_le_v3_b_per_key"),
+                r.get("k31_le_9_5_and_2_5gb"),
+            ])
+        lines += ["### 6.3 G8 文件体积 B/key 与压缩归档", ""]
+        lines += _table(
+            ["k", "v3_bytes", "v3_b_per_key", "jf_min_valid_b_per_key", "jf_le_v3_b_per_key", "k31_le_9_5_and_2_5gb"],
+            k_rows,
+        )
+        lines.append("")
+        arch = g8.get("archive") or {}
+        hints = arch.get("hints") or {}
+        sha_match = (
+            arch.get("uncompressed_sha256") == arch.get("decompressed_sha256")
+            if arch.get("uncompressed_sha256") and arch.get("decompressed_sha256")
+            else None
+        )
+        if arch:
+            hint_rc_parts = []
+            for cmd in ("query", "dump", "stats"):
+                rc_val = (hints.get(cmd) or {}).get("rc")
+                hint_rc_parts.append(f"{cmd} rc={_s(rc_val)}")
+            hint_rc_txt = ", ".join(hint_rc_parts)
+            lines += [
+                f"- 压缩归档：`archive_bytes={_s(arch.get('archive_bytes'))}`，`uncompressed_bytes={_s(arch.get('uncompressed_bytes'))}`，`archive_bytes_per_key={_s(arch.get('archive_bytes_per_key'))}`，`size_ratio_vs_uncompressed={_s(arch.get('size_ratio_vs_uncompressed'))}`；解压 SHA-256 与原库相等：`{_s(sha_match)}`；`query`/`dump`/`stats` 对归档返回码：`{hint_rc_txt}`。",
+                "",
+            ]
+
+    g34 = sections.get("g3-g4")
+    if g34:
+        r = g34.get("ratios_vs_best_jf") or {}
+        lines += [
+            "### 6.4 其他核心性能与点查门禁比值",
+            "",
+            f"- G3/G4 内存充足（`spill_bytes==0`，`best_jf_arm={_s(g34.get('best_jf_arm'))}`）：`wall_median={_s(r.get('wall_median'))}`，`maxrss_median={_s(r.get('maxrss_median'))}`，`hard_gate_pass={_s(g34.get('hard_gate_pass'))}`，`stretch_1_0x_rss_pass={_s(g34.get('stretch_1_0x_rss_pass'))}`。",
+        ]
+    g5 = sections.get("g5-gz")
+    if g5:
+        r5 = g5.get("ratios") or {}
+        lines.append(
+            f"- G5 `.fq.gz` 压缩输入：`wall={_s(r5.get('wall'))}`，`maxrss={_s(r5.get('maxrss'))}`，`all_pass={_s(g5.get('all_pass'))}`。"
+        )
+    g9 = sections.get("g9")
+    if g9:
+        cold = g9.get("cold_record") or {}
+        lines.append(
+            f"- G9 点查（`n_keys={_s(g9.get('n_keys'))}`）：RK 中位 `{_s(g9.get('rk_median_wall_s'))}s` vs JF `{_s(g9.get('jf_median_wall_s'))}s`（比值 `{_s(g9.get('rk_over_jf_ratio'))}`），`all_pass={_s(g9.get('all_pass'))}`；冷盘单列：RK `{_s(cold.get('rk_cold_wall_s'))}s` vs JF `{_s(cold.get('jf_cold_wall_s'))}s`。"
+        )
+    lines.append("")
+    return lines
+
+
 def render_text(baselines_dir: Path | None = None) -> str:
     base = Path(baselines_dir) if baselines_dir is not None else DEFAULT_BASELINES
     mt_paths = sorted((base / "multi_tool").glob("*.json")) if (base / "multi_tool").exists() else []
@@ -239,6 +362,7 @@ def render_text(baselines_dir: Path | None = None) -> str:
     lines += render_correctness_section(base)
     lines += render_baseline_summary(base / "benchmark_p15_n5.json", "4. Phase 15 干净基线（benchmark_p15_n5.json）")
     lines += render_baseline_summary(base / "benchmark_soa_table_n6.json", "5. SoA 紧凑表基线（benchmark_soa_table_n6.json）")
+    lines += render_p20_exit_section(base / "benchmark_p20_exit.json")
 
     mech = base / "phase12_merge_mechanical_report.md"
     if mech.exists():

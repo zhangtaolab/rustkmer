@@ -153,6 +153,7 @@ exclude_docs: |
   README.md
   api-reference/rust/**
   examples/python/**
+  implementation/**
 
 # Requirements for documentation
 # Install with: pip install -r docs/requirements.txt
