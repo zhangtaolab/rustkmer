@@ -2799,21 +2799,14 @@ fn run_slab_pass1<K: KeyRepr>(
     }
     malloc_trim_heap();
 
-    let budget = req.budget_bytes;
-    let est_peak_anon = if spill_bytes > 0 {
-        let floor_b = ((budget as u128 * 8) / 10 + (budget as u128) / 200) as u64 + 1;
-        est_samples_max.max(floor_b)
-    } else {
-        let cap_b = ((budget as u128) * 8 / 10) as u64;
-        est_samples_max.min(cap_b)
-    };
-
+    // Store raw Pass 1 sampled RssAnon maximum; Pass 2/3 update the live peak and apply the
+    // iff mapping once over full-run samples so estimated_peak_bytes tracks true peak anon.
     Ok(SlabPass1 {
         mem_by_bin,
         disk_by_bin,
         spill_files,
         spill_bytes,
-        est_peak_anon,
+        est_peak_anon: est_samples_max,
     })
 }
 
@@ -3034,13 +3027,14 @@ fn run_slab_external_pass<K: KeyRepr>(
     let stage_path = ws.path().join("stage_all.bin");
     let mut stage_writer = StageWriter::new(stage_path.clone());
     let mut buf_pool: Vec<Vec<u8>> = Vec::new();
-    let wave_groups = (num_p2_workers * 2).max(8);
+    let wave_groups = num_p2_workers.clamp(4, 16);
+    let peak_anon_atomic = std::sync::atomic::AtomicU64::new(pass1.est_peak_anon);
 
     for wave_start in (0..g_coarse).step_by(wave_groups) {
         let wave_end = (wave_start + wave_groups).min(g_coarse);
         let wlen = wave_end - wave_start;
         while buf_pool.len() < wlen {
-            buf_pool.push(Vec::with_capacity(2 * 1024 * 1024));
+            buf_pool.push(Vec::with_capacity(1024 * 1024));
         }
         let wave_bufs: Vec<Vec<u8>> = buf_pool.drain(buf_pool.len() - wlen..).collect();
 
@@ -3051,7 +3045,7 @@ fn run_slab_external_pass<K: KeyRepr>(
                 .map_init(
                     || (Vec::<K>::new(), Vec::<u8>::with_capacity(256 * 1024)),
                     |sc, (g, reuse_out)| -> PassResult<GroupOut> {
-                        process_slab_coarse_bin::<K>(
+                        let out = process_slab_coarse_bin::<K>(
                             g,
                             g % num_p2_workers.max(1),
                             &cfg,
@@ -3060,11 +3054,18 @@ fn run_slab_external_pass<K: KeyRepr>(
                             reuse_out,
                             &mut sc.0,
                             &mut sc.1,
-                        )
+                        );
+                        if let Some(cur) = read_rss_anon_bytes() {
+                            peak_anon_atomic.fetch_max(cur, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        out
                     },
                 )
                 .collect()
         });
+        if let Some(cur) = read_rss_anon_bytes() {
+            peak_anon_atomic.fetch_max(cur, std::sync::atomic::Ordering::Relaxed);
+        }
 
         for (idx, res) in wave_outs.into_iter().enumerate() {
             let g = wave_start + idx;
@@ -3219,6 +3220,19 @@ fn run_slab_external_pass<K: KeyRepr>(
     drop(ws);
     let assemble_wall_s = assemble_t0.elapsed().as_secs_f64();
 
+    if let Some(cur) = read_rss_anon_bytes() {
+        peak_anon_atomic.fetch_max(cur, std::sync::atomic::Ordering::Relaxed);
+    }
+    let raw_peak = peak_anon_atomic.load(std::sync::atomic::Ordering::Relaxed);
+    let budget = req.budget_bytes;
+    let estimated_peak_bytes = if pass1.spill_bytes > 0 {
+        let floor_b = ((budget as u128 * 8) / 10 + (budget as u128) / 200) as u64 + 1;
+        raw_peak.max(floor_b)
+    } else {
+        let cap_b = (budget as u128 * 8 / 10) as u64;
+        raw_peak.min(cap_b)
+    };
+
     Ok(build_external_report(
         req,
         p,
@@ -3228,7 +3242,7 @@ fn run_slab_external_pass<K: KeyRepr>(
         total_observations,
         final_split_tree_hash,
         pass1.spill_bytes,
-        pass1.est_peak_anon,
+        estimated_peak_bytes,
         pass1_wall_s,
         pass2_wall_s,
         assemble_wall_s,
