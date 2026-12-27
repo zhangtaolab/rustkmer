@@ -1147,6 +1147,112 @@ fn write_merged_group_to_file(
     Ok(written)
 }
 
+fn safe_subrun_fan_in(num_p2_workers: usize) -> usize {
+    let nw = num_p2_workers.clamp(1, 16);
+    // Total simultaneously open sub-run cursors across all Pass 2 tasks is strictly
+    // bounded by nw * fan_in <= 140 (far below macOS RLIMIT_NOFILE=256).
+    ((144usize.saturating_sub(nw)) / nw).clamp(8, 64)
+}
+
+fn flush_sorted_sub_run<K: KeyRepr>(
+    subrun_dir: &Path,
+    file_prefix: &str,
+    idx: usize,
+    k_le32: bool,
+    buf: &mut Vec<K>,
+) -> PassResult<(PathBuf, u64)> {
+    buf.sort_unstable();
+    let path = subrun_dir.join(format!("{file_prefix}_{idx}.bin"));
+    write_sorted_keys_to_file(&path, buf, k_le32)?;
+    let n = buf.len() as u64;
+    buf.clear();
+    Ok((path, n))
+}
+
+/// Packs all RAM blocks and spilled extents of one coarse bin into large, contiguous sorted
+/// sub-run files of `chunk_target_keys` keys each (at most one tail run smaller than that).
+/// Never emits one tiny file per worker block, avoiding sub-run file explosions at high `-t`.
+#[allow(clippy::too_many_arguments)]
+fn write_packed_sub_runs<K: KeyRepr>(
+    mem_blocks: &[Vec<K>],
+    disk_exts: &[DiskExtent],
+    spill_files: &[Option<Arc<File>>],
+    subrun_dir: &Path,
+    file_prefix: &str,
+    chunk_target_keys: usize,
+    k_le32: bool,
+    stride: usize,
+    scratch: &mut Vec<K>,
+    raw_byte_buf: &mut Vec<u8>,
+) -> PassResult<Vec<(PathBuf, u64)>> {
+    let chunk_target_keys = chunk_target_keys.max(1);
+    scratch.clear();
+    let mut sub_runs: Vec<(PathBuf, u64)> = Vec::new();
+
+    for blk in mem_blocks {
+        let mut off = 0usize;
+        while off < blk.len() {
+            let space = chunk_target_keys.saturating_sub(scratch.len()).max(1);
+            let take = space.min(blk.len() - off);
+            scratch.extend_from_slice(&blk[off..off + take]);
+            off += take;
+            if scratch.len() >= chunk_target_keys {
+                let idx = sub_runs.len();
+                sub_runs.push(flush_sorted_sub_run(
+                    subrun_dir,
+                    file_prefix,
+                    idx,
+                    k_le32,
+                    scratch,
+                )?);
+            }
+        }
+    }
+
+    for ext in disk_exts {
+        let f = spill_files[ext.file_idx as usize]
+            .as_ref()
+            .ok_or_else(|| PassError::Proc(invalid("missing spill read handle for extent")))?;
+        let mut done = 0u64;
+        while done < u64::from(ext.count) {
+            let space = chunk_target_keys.saturating_sub(scratch.len()).max(1) as u64;
+            let cn = (u64::from(ext.count) - done).min(space);
+            read_keys_into(
+                f,
+                ext.offset + done * stride as u64,
+                cn as usize,
+                k_le32,
+                stride,
+                raw_byte_buf,
+                scratch,
+            )?;
+            done += cn;
+            if scratch.len() >= chunk_target_keys {
+                let idx = sub_runs.len();
+                sub_runs.push(flush_sorted_sub_run(
+                    subrun_dir,
+                    file_prefix,
+                    idx,
+                    k_le32,
+                    scratch,
+                )?);
+            }
+        }
+    }
+
+    if !scratch.is_empty() {
+        let idx = sub_runs.len();
+        sub_runs.push(flush_sorted_sub_run(
+            subrun_dir,
+            file_prefix,
+            idx,
+            k_le32,
+            scratch,
+        )?);
+    }
+    Ok(sub_runs)
+}
+
 fn dedup_sub_runs_into_sink<K: KeyRepr>(
     mut runs: Vec<(PathBuf, u64)>,
     tag_prefix: &str,
@@ -1825,10 +1931,10 @@ fn run_binned_fused_v2<K: KeyRepr>(
     // Pass 2: one install with map_init scratch (zero locks during sort/encode), streaming results
     // to a reordering writer thread over a bounded channel, recycling output Vec buffers.
     let pass2_t0 = Instant::now();
-    let num_p2_workers = req.threads.clamp(1, 64).min(g_coarse);
+    let num_p2_workers = req.threads.clamp(1, 16).min(g_coarse);
     let max_bin_scratch_bytes =
         (req.budget_bytes / (num_p2_workers as u64 * 4)).clamp(4 * 1024 * 1024, 32 * 1024 * 1024);
-    let subrun_fan_in = ((128usize.saturating_sub(num_slots)) / num_p2_workers.max(1)).clamp(2, 32);
+    let subrun_fan_in = safe_subrun_fan_in(num_p2_workers);
     let pool2 = rayon::ThreadPoolBuilder::new()
         .num_threads(num_p2_workers)
         .thread_name(|i| format!("rk-bfv2-p2-{i}"))
@@ -2120,58 +2226,18 @@ fn run_binned_fused_v2<K: KeyRepr>(
                                     let max_chunk_keys = (max_bin_scratch_bytes / stride as u64)
                                         .clamp(1024, u32::MAX as u64)
                                         as usize;
-                                    let mut sub_runs: Vec<(PathBuf, u64)> = Vec::new();
-                                    for blk in &mem_blocks {
-                                        for slice_chunk in blk.chunks(max_chunk_keys) {
-                                            if slice_chunk.is_empty() {
-                                                continue;
-                                            }
-                                            fs.gather.clear();
-                                            fs.gather.extend_from_slice(slice_chunk);
-                                            fs.gather.sort_unstable();
-                                            let path = ws.path().join(format!(
-                                                "bfv2_sub_{}_{}.bin",
-                                                g,
-                                                sub_runs.len()
-                                            ));
-                                            write_sorted_keys_to_file(&path, &fs.gather, k_le32)?;
-                                            sub_runs.push((path, fs.gather.len() as u64));
-                                        }
-                                    }
-                                    for ext in disk_exts {
-                                        let f = spill_files[ext.file_idx as usize]
-                                            .as_ref()
-                                            .ok_or_else(|| {
-                                                PassError::Proc(invalid(
-                                                    "missing spill handle oversized",
-                                                ))
-                                            })?;
-                                        let mut done = 0u64;
-                                        while done < u64::from(ext.count) {
-                                            let cn = (u64::from(ext.count) - done)
-                                                .min(max_chunk_keys as u64);
-                                            fs.gather.clear();
-                                            fs.gather.reserve(cn as usize);
-                                            read_keys_into(
-                                                f,
-                                                ext.offset + done * stride as u64,
-                                                cn as usize,
-                                                k_le32,
-                                                stride,
-                                                &mut fs.raw_byte_buf,
-                                                &mut fs.gather,
-                                            )?;
-                                            fs.gather.sort_unstable();
-                                            let path = ws.path().join(format!(
-                                                "bfv2_sub_{}_{}.bin",
-                                                g,
-                                                sub_runs.len()
-                                            ));
-                                            write_sorted_keys_to_file(&path, &fs.gather, k_le32)?;
-                                            sub_runs.push((path, fs.gather.len() as u64));
-                                            done += cn;
-                                        }
-                                    }
+                                    let sub_runs = write_packed_sub_runs::<K>(
+                                        &mem_blocks,
+                                        disk_exts,
+                                        &spill_files,
+                                        ws.path(),
+                                        &format!("bfv2_sub_{g}"),
+                                        max_chunk_keys,
+                                        k_le32,
+                                        stride,
+                                        &mut fs.gather,
+                                        &mut fs.raw_byte_buf,
+                                    )?;
                                     dedup_sub_runs_into_sink::<K>(
                                         sub_runs,
                                         &format!("bfv2_sub_{g}_mrg"),
@@ -2460,7 +2526,9 @@ fn run_slab_pass1<K: KeyRepr>(
 ) -> PassResult<SlabPass1<K>> {
     use rayon::prelude::*;
 
-    let num_slots = req.threads.clamp(1, 64);
+    // Keep each worker's fixed block budget several times above the g_coarse half-open bin
+    // cursors so half-open blocks cannot monopolize the pool and cause spill oscillation.
+    let num_slots = req.threads.clamp(1, 16);
     let spill_bw_cap: usize =
         (req.budget_bytes / (num_slots as u64 * 16)).clamp(16 * 1024, 512 * 1024) as usize;
     let target_input_chunk =
@@ -2850,57 +2918,20 @@ fn process_slab_coarse_bin<K: KeyRepr>(
         return sink.finish_group();
     }
 
-    let _ = scratch;
-    let mut scratch_local: Vec<K> = Vec::new();
     let max_chunk_keys =
         (io.max_bin_scratch_bytes / cfg.stride as u64).clamp(1024, u32::MAX as u64) as usize;
-    let mut sub_runs: Vec<(PathBuf, u64)> = Vec::new();
-
-    for blk in mem_blocks.iter() {
-        for slice_chunk in blk.chunks(max_chunk_keys) {
-            if slice_chunk.is_empty() {
-                continue;
-            }
-            scratch_local.clear();
-            scratch_local.extend_from_slice(slice_chunk);
-            scratch_local.sort_unstable();
-            let path = io
-                .subrun_dir
-                .join(format!("subrun_{worker_tag}_{g}_{}.bin", sub_runs.len()));
-            write_sorted_keys_to_file(&path, &scratch_local, cfg.k_le32)?;
-            sub_runs.push((path, scratch_local.len() as u64));
-        }
-    }
-
-    for ext in disk_exts {
-        let f = io.spill_files[ext.file_idx as usize]
-            .as_ref()
-            .ok_or_else(|| {
-                PassError::Proc(invalid("missing spill read handle for oversized extent"))
-            })?;
-        let mut done = 0u64;
-        while done < u64::from(ext.count) {
-            let chunk_n = (u64::from(ext.count) - done).min(max_chunk_keys as u64);
-            scratch_local.clear();
-            scratch_local.reserve(chunk_n as usize);
-            read_keys_into(
-                f,
-                ext.offset + done * cfg.stride as u64,
-                chunk_n as usize,
-                cfg.k_le32,
-                cfg.stride,
-                raw_byte_buf,
-                &mut scratch_local,
-            )?;
-            scratch_local.sort_unstable();
-            let path = io
-                .subrun_dir
-                .join(format!("subrun_{worker_tag}_{g}_{}.bin", sub_runs.len()));
-            write_sorted_keys_to_file(&path, &scratch_local, cfg.k_le32)?;
-            sub_runs.push((path, scratch_local.len() as u64));
-            done += chunk_n;
-        }
-    }
+    let sub_runs = write_packed_sub_runs::<K>(
+        mem_blocks,
+        disk_exts,
+        io.spill_files,
+        io.subrun_dir,
+        &format!("subrun_{worker_tag}_{g}"),
+        max_chunk_keys,
+        cfg.k_le32,
+        cfg.stride,
+        scratch,
+        raw_byte_buf,
+    )?;
 
     dedup_sub_runs_into_sink::<K>(
         sub_runs,
@@ -2951,7 +2982,7 @@ fn run_slab_external_pass<K: KeyRepr>(
         None
     };
 
-    let num_slots = req.threads.clamp(1, 64);
+    let num_slots = req.threads.clamp(1, 16);
     let pool1 = rayon::ThreadPoolBuilder::new()
         .num_threads(num_slots)
         .thread_name(|i| format!("rk-ext-p1-{i}"))
@@ -2972,7 +3003,7 @@ fn run_slab_external_pass<K: KeyRepr>(
     let pass2_t0 = Instant::now();
     let num_p2_workers = req
         .threads
-        .clamp(1, 64)
+        .clamp(1, 16)
         .min(g_coarse)
         .min(((req.budget_bytes / (16 * 1024 * 1024)) as usize).max(1));
     let max_bin_scratch_bytes =
@@ -2989,7 +3020,7 @@ fn run_slab_external_pass<K: KeyRepr>(
         spill_files: &pass1.spill_files,
         subrun_dir: ws.path(),
         max_bin_scratch_bytes,
-        subrun_fan_in: ((128usize.saturating_sub(num_slots)) / num_p2_workers.max(1)).clamp(2, 32),
+        subrun_fan_in: safe_subrun_fan_in(num_p2_workers),
     };
 
     let mut group_offsets: Vec<u64> = vec![0; g_coarse];
