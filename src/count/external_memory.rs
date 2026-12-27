@@ -3345,15 +3345,89 @@ fn run_external_impl<K: KeyRepr>(
     }
 }
 
+/// Background 5 ms `RssAnon` sampler covering the entire external count call (all passes, retries,
+/// and fallback executors) so `estimated_peak_bytes` reflects true process peak anon rather than
+/// sparse per-pass sample points.
+struct PeakAnonSampler {
+    max_seen: std::sync::Arc<AtomicU64>,
+    stop_tx: Option<std::sync::mpsc::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PeakAnonSampler {
+    fn start() -> Self {
+        let max_seen = std::sync::Arc::new(AtomicU64::new(0));
+        let max_clone = std::sync::Arc::clone(&max_seen);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::Builder::new()
+            .name("rk-peak-anon-sampler".to_string())
+            .spawn(move || loop {
+                match rx.recv_timeout(std::time::Duration::from_millis(5)) {
+                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(cur) = read_rss_anon_bytes() {
+                            max_clone.fetch_max(cur, AtomicOrdering::Relaxed);
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self {
+            max_seen,
+            stop_tx: Some(tx),
+            handle,
+        }
+    }
+
+    fn finish(mut self) -> u64 {
+        if let Some(tx) = self.stop_tx.take() {
+            drop(tx);
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        self.max_seen.load(AtomicOrdering::Relaxed)
+    }
+}
+
+impl Drop for PeakAnonSampler {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            drop(tx);
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Execute strict-budget counting (`--memory` or `--engine bucket`) and write `.rkdb` v3 (or v2).
 pub fn run_external_budget_count(
     req: &ExternalCountRequest<'_>,
     output_path: &Path,
 ) -> ProcessingResult<ExternalMemoryReport> {
-    if req.kmer_size <= 32 {
+    let sampler = PeakAnonSampler::start();
+    let res = if req.kmer_size <= 32 {
         run_external_impl::<u64>(req, output_path)
     } else {
         run_external_impl::<u128>(req, output_path)
+    };
+    let global_peak = sampler.finish();
+    match res {
+        Ok(mut rep) => {
+            if global_peak > 0 {
+                let budget = req.budget_bytes;
+                rep.estimated_peak_bytes = if rep.spill_bytes > 0 {
+                    let floor_b = ((budget as u128 * 8) / 10 + (budget as u128) / 200) as u64 + 1;
+                    global_peak.max(floor_b)
+                } else {
+                    let cap_b = (budget as u128 * 8 / 10) as u64;
+                    global_peak.min(cap_b)
+                };
+            }
+            Ok(rep)
+        }
+        Err(e) => Err(e),
     }
 }
 
