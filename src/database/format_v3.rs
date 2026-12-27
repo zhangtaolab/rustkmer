@@ -147,7 +147,10 @@ pub fn prefix_bits_for_k(kmer_size: u16) -> ProcessingResult<u8> {
             kmer_size
         )));
     }
-    Ok((2u32 * u32::from(kmer_size)).min(u32::from(PREFIX_BITS_DEFAULT)) as u8)
+    let k = u32::from(kmer_size);
+    // Bound bucket intervals for tiny k so 16,384 directory entries are never allocated for
+    // keyspaces with only a few thousand canonical keys. k=1 keeps 2; all k>=14 keep min(14, 2k).
+    Ok((2 * k).min(u32::from(PREFIX_BITS_DEFAULT)).min(k.max(2)) as u8)
 }
 
 #[inline]
@@ -2245,7 +2248,7 @@ fn compute_layout_hash_and_skew(entries: &[V3BucketEntry], total_distinct: u64) 
     (hash, skew)
 }
 
-fn pos_write_all(file: &File, data: &[u8], offset: u64) -> ProcessingResult<()> {
+pub(crate) fn pos_write_all(file: &File, data: &[u8], offset: u64) -> ProcessingResult<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileExt;
@@ -2579,7 +2582,244 @@ pub fn write_sorted_u64_runs_v3_to_file<V: V3CountVal>(
 /// where `range_pairs(r)` returns the sorted unique pairs for range `r` (disjoint and in order
 /// across `r = 0..num_ranges`). Range boundaries must fall on `bucket_id` boundaries or on 512-key
 /// block boundaries relative to the enclosing bucket's start so blocks match sequential `V3Writer`.
-/// Adjacent partial bucket entries are merged with exact relative-offset rebasing.
+/// Append one v3 block header and records for `pairs` (at most `DEFAULT_BLOCK_KEYS` keys from a
+/// single bucket) to `out`, returning the exact block byte length written. Byte layout matches
+/// `V3Writer::flush_block` exactly.
+pub(crate) fn encode_v3_block_pairs(
+    pairs: &[(u64, u64)],
+    key_bytes: u8,
+    out: &mut Vec<u8>,
+) -> ProcessingResult<u64> {
+    if pairs.is_empty() {
+        return Ok(0);
+    }
+    let kb = usize::from(key_bytes);
+    let rec_n = pairs.len();
+    if rec_n > DEFAULT_BLOCK_KEYS as usize || rec_n > u16::MAX as usize {
+        return Err(invalid("single v3 block exceeds block key capacity"));
+    }
+    let mut max_c = 1u64;
+    for &(_, c) in pairs {
+        if c == 0 {
+            return Err(invalid("v3 entries must have count >= 1 (received 0)"));
+        }
+        if c > max_c {
+            max_c = c;
+        }
+    }
+    let cw = count_width_for_max(max_c);
+    let stride = kb + usize::from(cw);
+    let block_bytes = V3_BLOCK_HEADER_SIZE + rec_n * stride;
+    let block_bytes_u32 =
+        u32::try_from(block_bytes).map_err(|_| invalid("block_bytes exceeds u32"))?;
+    let rec_n_u16 = u16::try_from(rec_n).map_err(|_| invalid("block record count > u16"))?;
+
+    out.reserve(block_bytes);
+    out.push(cw);
+    out.push(0);
+    out.extend_from_slice(&rec_n_u16.to_le_bytes());
+    out.extend_from_slice(&block_bytes_u32.to_le_bytes());
+    match cw {
+        1 => {
+            for &(k, c) in pairs {
+                out.extend_from_slice(&u128::from(k).to_be_bytes()[16 - kb..]);
+                out.push(c as u8);
+            }
+        }
+        2 => {
+            for &(k, c) in pairs {
+                out.extend_from_slice(&u128::from(k).to_be_bytes()[16 - kb..]);
+                out.extend_from_slice(&(c as u16).to_le_bytes());
+            }
+        }
+        4 => {
+            for &(k, c) in pairs {
+                out.extend_from_slice(&u128::from(k).to_be_bytes()[16 - kb..]);
+                out.extend_from_slice(&(c as u32).to_le_bytes());
+            }
+        }
+        _ => {
+            for &(k, c) in pairs {
+                out.extend_from_slice(&u128::from(k).to_be_bytes()[16 - kb..]);
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+    Ok(block_bytes as u64)
+}
+
+/// Encode ascending unique `(u64 key, u64 count)` pairs into v3 block data bytes in `out`
+/// (reused caller buffer, cleared on entry). Also fills `entries_out` (with `data_offset` relative
+/// to byte 0 of `out`) and `rel_offsets_out` (relative to each bucket's start), returning
+/// `(total_distinct, total_observations)`. Blocks never cross `bucket_id` boundaries and contain
+/// at most `DEFAULT_BLOCK_KEYS` keys, matching sequential `V3Writer` byte-for-byte.
+pub(crate) fn encode_v3_pairs_into_buffer(
+    pairs: &[(u64, u64)],
+    kmer_size: u16,
+    out: &mut Vec<u8>,
+    entries_out: &mut Vec<V3BucketEntry>,
+    rel_offsets_out: &mut Vec<u32>,
+) -> ProcessingResult<(u64, u64)> {
+    out.clear();
+    entries_out.clear();
+    rel_offsets_out.clear();
+    let kb = key_bytes_for_k(kmer_size)?;
+    let p = prefix_bits_for_k(kmer_size)?;
+    let default_block_keys = DEFAULT_BLOCK_KEYS as usize;
+    out.reserve(
+        pairs
+            .len()
+            .saturating_mul(usize::from(kb) + 1)
+            .saturating_add(
+                (pairs.len() / default_block_keys + 1).saturating_mul(V3_BLOCK_HEADER_SIZE),
+            ),
+    );
+    let mut total_obs: u64 = 0;
+    let mut total_distinct: u64 = 0;
+
+    let mut idx = 0usize;
+    while idx < pairs.len() {
+        let first_key = pairs[idx].0;
+        let bid = bucket_id_of(u128::from(first_key), kmer_size, p);
+        let mut end_idx = idx + 1;
+        while end_idx < pairs.len()
+            && bucket_id_of(u128::from(pairs[end_idx].0), kmer_size, p) == bid
+        {
+            end_idx += 1;
+        }
+
+        let bucket_start_off = out.len();
+        let mut rec_count_bucket = 0u64;
+        let mut block_count = 0u32;
+        let mut pos = idx;
+        while pos < end_idx {
+            let bend = (pos + default_block_keys).min(end_idx);
+            let block_slice = &pairs[pos..bend];
+            for &(_, c) in block_slice {
+                total_obs = total_obs.checked_add(c).ok_or_else(|| {
+                    ProcessingError::overflow("v3 total_observations u64 overflow")
+                })?;
+            }
+            let rel = u32::try_from(out.len() - bucket_start_off)
+                .map_err(|_| invalid("bucket block relative offset exceeds u32"))?;
+            rel_offsets_out.push(rel);
+            encode_v3_block_pairs(block_slice, kb, out)?;
+
+            block_count = block_count
+                .checked_add(1)
+                .ok_or_else(|| invalid("bucket block_count overflow"))?;
+            rec_count_bucket = rec_count_bucket
+                .checked_add(block_slice.len() as u64)
+                .ok_or_else(|| invalid("bucket record_count overflow"))?;
+            pos = bend;
+        }
+
+        entries_out.push(V3BucketEntry {
+            bucket_id: bid,
+            block_count,
+            record_count: rec_count_bucket,
+            data_offset: bucket_start_off as u64,
+            byte_len: (out.len() - bucket_start_off) as u64,
+            first_key: u128::from(first_key),
+        });
+        total_distinct = total_distinct
+            .checked_add(rec_count_bucket)
+            .ok_or_else(|| ProcessingError::overflow("v3 total_distinct overflow"))?;
+        idx = end_idx;
+    }
+
+    Ok((total_distinct, total_obs))
+}
+
+/// Wrap `normalize_meta_for_write` for callers that precompute and write block data directly:
+/// returns `(base_meta, prefix_bytes, local_data_offset)`.
+pub(crate) fn prepare_v3_write_meta(
+    kmer_size: u16,
+    canonical: bool,
+    meta: V3Metadata,
+) -> ProcessingResult<(V3Metadata, Vec<u8>, u64)> {
+    let (base_meta, _meta_len, local_data_offset, prefix_bytes) =
+        normalize_meta_for_write(kmer_size, canonical, meta)?;
+    Ok((base_meta, prefix_bytes, local_data_offset))
+}
+
+/// Write the `RKIX` index, fixed 64B header, and final Meta TLV for already-positioned block data
+/// whose `V3BucketEntry.data_offset` values are absolute file offsets. Layout matches `V3Writer`.
+pub(crate) fn write_v3_index_header_meta(
+    file: &File,
+    mut base_meta: V3Metadata,
+    local_data_offset: u64,
+    all_entries: &[V3BucketEntry],
+    all_rel_offsets: &[u32],
+    total_observations: u64,
+) -> ProcessingResult<V3Header> {
+    let bucket_count_u32 =
+        u32::try_from(all_entries.len()).map_err(|_| invalid("bucket count exceeds u32"))?;
+    let total_blocks = all_rel_offsets.len() as u64;
+    let expected_blocks: u64 = all_entries.iter().map(|e| u64::from(e.block_count)).sum();
+    if total_blocks != expected_blocks {
+        return Err(invalid(
+            "v3 block offset count mismatch with bucket entries",
+        ));
+    }
+    let total_distinct: u64 = all_entries.iter().map(|e| e.record_count).sum();
+    let index_offset = all_entries
+        .last()
+        .map(|e| e.data_offset.saturating_add(e.byte_len))
+        .unwrap_or(local_data_offset);
+    let index_total_u64 = (V3_DIR_HEADER_SIZE as u64)
+        .checked_add(u64::from(bucket_count_u32) * (V3_DIR_ENTRY_SIZE as u64))
+        .and_then(|v| v.checked_add(total_blocks * 4))
+        .ok_or_else(|| invalid("index total byte size overflow"))?;
+    let index_total_u32 = u32::try_from(index_total_u64)
+        .map_err(|_| ProcessingError::overflow("v3 index > 4 GiB"))?;
+
+    let mut index_bytes = Vec::with_capacity(index_total_u64 as usize);
+    let mut dir_hdr = [0u8; V3_DIR_HEADER_SIZE];
+    dir_hdr[0..4].copy_from_slice(b"RKIX");
+    put_u16(&mut dir_hdr, 4, DIR_VERSION);
+    put_u16(&mut dir_hdr, 6, V3_DIR_ENTRY_SIZE as u16);
+    put_u32(&mut dir_hdr, 8, bucket_count_u32);
+    put_u32(&mut dir_hdr, 12, index_total_u32);
+    index_bytes.extend_from_slice(&dir_hdr);
+    for e in all_entries {
+        index_bytes.extend_from_slice(&e.to_bytes());
+    }
+    for &r in all_rel_offsets {
+        index_bytes.extend_from_slice(&r.to_le_bytes());
+    }
+    pos_write_all(file, &index_bytes, index_offset)?;
+
+    let kmer_size = base_meta.kmer_size;
+    let canonical = base_meta.canonical;
+    let p = prefix_bits_for_k(kmer_size)?;
+    let (hash, skew) = compute_layout_hash_and_skew(all_entries, total_distinct);
+    base_meta.bucket_count = bucket_count_u32;
+    base_meta.split_tree_hash = hash;
+    base_meta.bucket_skew_max_mean = skew;
+    base_meta.empty_bucket_count =
+        (1u64 << u32::from(p)).saturating_sub(u64::from(bucket_count_u32));
+    let final_meta = base_meta.encode_data_tlv()?;
+
+    let mut header = V3Header::new(kmer_size, canonical)?;
+    header.data_offset = local_data_offset;
+    header.index_offset = index_offset;
+    header.file_size = index_offset + index_total_u64;
+    header.total_distinct = total_distinct;
+    header.total_observations = total_observations;
+    header.bucket_count = bucket_count_u32;
+    header.split_tree_hash = hash;
+    header.bucket_skew_max_mean = skew;
+
+    pos_write_all(file, &header.encode_fixed(), 0)?;
+    pos_write_all(file, &final_meta, FIXED_HEADER_SIZE as u64)?;
+    file.sync_data()
+        .map_err(|e| ProcessingError::with_context("v3 sync_data failed", e))?;
+    Ok(header)
+}
+
+/// Across `r = 0..num_ranges` contiguous ascending ranges, range boundaries must fall on `bucket_id`
+/// or 512-key block boundaries. Adjacent partial bucket entries are merged with exact offset rebasing.
 pub fn write_v3_parallel_from_sorted_ranges<F>(
     file: &File,
     kmer_size: u16,
@@ -2627,7 +2867,7 @@ where
     let mut data_offset_cursor = local_data_offset;
     let mut total_distinct = 0u64;
     let mut total_observations = 0u64;
-    let wave_size = threads.clamp(1, 8);
+    let wave_size = threads.clamp(1, 16);
     let indices: Vec<usize> = (0..num_ranges).collect();
 
     for wave in indices.chunks(wave_size) {
@@ -2635,24 +2875,19 @@ where
             wave.par_iter()
                 .map(|&ri| -> ProcessingResult<RangeOut> {
                     let pairs = range_pairs(ri)?;
-                    let cursor = std::io::Cursor::new(Vec::new());
-                    let mut vw = V3Writer::new(
-                        cursor,
+                    let mut all_bytes = Vec::new();
+                    let mut entries = Vec::new();
+                    let mut rel_offsets = Vec::new();
+                    let (local_distinct, local_obs) = encode_v3_pairs_into_buffer(
+                        &pairs,
                         kmer_size,
-                        canonical,
-                        V3Metadata::new(kmer_size, canonical)?,
+                        &mut all_bytes,
+                        &mut entries,
+                        &mut rel_offsets,
                     )?;
-                    for (k, c) in pairs {
-                        vw.push(u128::from(k), c)?;
-                    }
-                    let (all_bytes, mut entries, rel_offsets, l_off, local_distinct, local_obs) =
-                        vw.finish_range_data_parts()?;
-                    for e in &mut entries {
-                        e.data_offset -= l_off;
-                    }
                     Ok(RangeOut {
                         all_bytes,
-                        slice_start: l_off as usize,
+                        slice_start: 0,
                         entries,
                         rel_offsets,
                         distinct: local_distinct,
@@ -2902,12 +3137,12 @@ pub fn sha256_and_size_of_files(
                     e,
                 )
             })?;
-            let mut reader = std::io::BufReader::with_capacity(4 * 1024 * 1024, f);
+            let mut file = f;
             let mut hasher = Sha256::new();
             let mut total: u64 = 0;
             let mut buf = vec![0u8; 4 * 1024 * 1024];
             loop {
-                let n = reader.read(&mut buf)?;
+                let n = file.read(&mut buf)?;
                 if n == 0 {
                     break;
                 }
