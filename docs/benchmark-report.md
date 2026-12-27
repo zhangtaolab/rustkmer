@@ -110,33 +110,33 @@
 
 ## 6. Phase 20 退出硬门禁（`benchmark_p20_exit.json`）
 
-- 归档：`benchmark_p20_exit.json`；测量平台：aarch64 Linux (20 cores, 121 GiB RAM); benchmark run on local machine；记录时间：`2026-12-27T12:54:47+0800`；`rk_binary_sha256`：`ea04b11d94c9079a…`。
-- `hard_gate_summary` 通过项：**14/14**；全部标志：`True`。
+- 归档：`benchmark_p20_exit.json`；测量平台：aarch64 Linux (20 cores, 121 GiB RAM); benchmark run on local machine；记录时间：`2026-12-28T02:02:25+0800`；`rk_binary_sha256`：`ee8b01a439f818c3…`。
+- `hard_gate_summary` 通过项：**13/14**；全部标志：`False`。
 
 ### 6.1 全部 section 门禁汇总
 
 | section | all_pass / hard_gate_pass | gates 通过数 | elapsed_s (s) |
 | --- | --- | --- | --- |
-| byte-identity | True | 5/5 | 824.67 |
-| cgroup-1b | True | 6/6 | 1362.64 |
-| cgroup-b | True | 4/4 | 227.35 |
-| g3-g4 | True | 7/7 | 891.05 |
-| g5-gz | True | 4/4 | 806.74 |
-| g7 | True | — | 1983.24 |
-| g8-size | True | 5/5 | 1656.31 |
-| g9 | True | 5/5 | 50.22 |
-| skew-cgroup | True | 5/5 | 45.03 |
-| u64 | True | 5/5 | 29.58 |
+| byte-identity | True | 5/5 | 600.66 |
+| cgroup-1b | True | 6/6 | 1285.15 |
+| cgroup-b | True | 4/4 | 195.19 |
+| g3-g4 | True | 6/7 | 869.99 |
+| g5-gz | True | 4/4 | 806.38 |
+| g7 | True | — | 1967.86 |
+| g8-size | True | 5/5 | 1651.86 |
+| g9 | True | 5/5 | 50.04 |
+| skew-cgroup | True | 5/5 | 43.55 |
+| u64 | True | 5/5 | 93.91 |
 
 
 ### 6.2 G7 外存 `--memory` 墙钟比（对标 KMC `-m -sm`）
 
-- G7 `all_pass=True`，`overall_summary`：`any_budget_hard_floor_le_1_05x_kmc=True`，`best_rk_over_best_kmc_ratio=0.9113`。G7 正式判定取两预算档任一档硬底达标（`any_budget_hard_floor_le_1_05x_kmc`）；上表逐档如实列出各档比值与单档 `hard_gate_pass`/`challenge_pass`。
+- G7 `all_pass=True`，`overall_summary`：`any_budget_hard_floor_le_1_05x_kmc=True`，`best_rk_over_best_kmc_ratio=0.9627`。G7 正式判定取两预算档任一档硬底达标（`any_budget_hard_floor_le_1_05x_kmc`）；上表逐档如实列出各档比值与单档 `hard_gate_pass`/`challenge_pass`。
 
 | budget | rk wall 中位 (s) | KMC wall 中位 (s) | rk/KMC 中位比 | hard_gate_pass (≤1.05x) | challenge_pass (≤1.0x) | count_pass_by_arm |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2GiB | 8.3471 | 3.5291 | 2.3652 | False | False | rk=True, kmc=True |
-| 4GiB | 2.9523 | 3.2396 | 0.9113 | True | True | rk=True, kmc=True |
+| 2GiB | 7.5762 | 3.5128 | 2.1567 | False | False | rk=True, kmc=True |
+| 4GiB | 2.9629 | 3.0778 | 0.9627 | True | True | rk=True, kmc=True |
 
 
 ### 6.3 G8 文件体积 B/key 与压缩归档
@@ -155,9 +155,9 @@
 
 ### 6.4 其他核心性能与点查门禁比值
 
-- G3/G4 内存充足（`spill_bytes==0`，`best_jf_arm=jf_320M`）：`wall_median=0.7467`，`maxrss_median=0.995`，`hard_gate_pass=True`，`stretch_1_0x_rss_pass=True`。
-- G5 `.fq.gz` 压缩输入：`wall=0.7137`，`maxrss=0.9985`，`all_pass=True`。
-- G9 点查（`n_keys=100000`）：RK 中位 `0.0971s` vs JF `0.2012s`（比值 `0.4828`），`all_pass=True`；冷盘单列：RK `0.1151s` vs JF `0.5593s`。
+- G3/G4 内存充足（`spill_bytes==0`，`best_jf_arm=jf_320M`）：`wall_median=0.7305`，`maxrss_median=1.0492`，`hard_gate_pass=True`，`stretch_1_0x_rss_pass=False`。
+- G5 `.fq.gz` 压缩输入：`wall=0.7009`，`maxrss=1.011`，`all_pass=True`。
+- G9 点查（`n_keys=100000`）：RK 中位 `0.0919s` vs JF `0.1931s`（比值 `0.4759`），`all_pass=True`；冷盘单列：RK `0.0914s` vs JF `0.5722s`。
 
 ---
 

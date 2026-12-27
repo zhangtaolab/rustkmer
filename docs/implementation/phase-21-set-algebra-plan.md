@@ -8,8 +8,11 @@
 
 Phase 20（20a–20d 及退出硬门禁补齐）已全部合入 `dev`：
 
-- 归档基线 `scripts/bench/baselines/benchmark_p20_exit.json` 中 10 个 section `all_pass=True`（`g3-g4`
-  为 `hard_gate_pass=True`），`hard_gate_summary` 14 项全部为 `true`。
+- 归档基线 `scripts/bench/baselines/benchmark_p20_exit.json` 已在单一干净的 `dev` 提交
+  （`6792c8a`）与单一 release 二进制（`ee8b01a4…`）上全量重测：10 个 section 正式硬门全部通过
+  （`all_pass=True` 或 `hard_gate_pass=True`），`hard_gate_summary` 13/14 为 `true`（唯一非 `true`
+  项为非硬门 `stretch` 观察项 `memory_plenty_v3_maxrss_le_1_0x_jf_stretch`，`g3-g4` 的 `maxrss ≤1.05×`
+  正式硬门为通过）。
 - `docs/benchmark-report.md` 的 `## 6. Phase 20 退出硬门禁` 由 `render_report.py` 从该 JSON 机械渲染，
   CI `benchmark report JSON sync gate` 强制零 diff。
 - `merge` 当前仍以求和为主，CLI 参数定义在 `src/cli/commands/merge.rs:60`（`MergeArgs`），内部存在三套
