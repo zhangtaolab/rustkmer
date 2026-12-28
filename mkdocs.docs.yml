@@ -151,6 +151,7 @@ site_dir: site
 # nested example trees whose cross-links point outside the documentation set.
 exclude_docs: |
   README.md
+  algebra-semantics-spec.md
   api-reference/rust/**
   examples/python/**
   implementation/**
