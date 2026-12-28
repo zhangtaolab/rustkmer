@@ -1,20 +1,25 @@
 # rustkmer CLI Contract v1
 
 This document specifies the stable command-line interface contract for rustkmer
-(`0.6.0`, Phase 18 `P2-1` / `P2-2` / §3.5). It is verified by automated tests
+(`1.0.0`, updated through Phase 22). It is verified by automated tests
 (`tests/p18_cli_contract_tests.rs`, `tests/profile_reliability_guardrail_tests.rs`,
-`tests/exit_codes_and_atomic_output_tests.rs`, and the `audit contract ratchet` CI job).
+`tests/exit_codes_and_atomic_output_tests.rs`,
+`tests/migration_table_contract_tests.rs`, `tests/interop_jf_kmc_tests.rs`,
+`tests/input_extensions_tests.rs`, and the audit `contract ratchet` CI job).
 
 ## 1. stdout vs stderr contract
 
-- **stdout** carries **command result data only** (query hits, dump sequences, stats
-  tables/JSON when output is stdout). Diagnostics, progress, warnings, summaries,
-  profile statistics and error messages **never go to stdout**.
+- **stdout** carries **command result data only** (query hits, per-read rows, dump
+  sequences, stats/info tables or JSON when output is stdout). Diagnostics,
+  progress, warnings, memory budget summaries, and error messages **never go to
+  stdout**.
 - **stderr** carries human-readable progress/warnings and error messages. When a
   `ProcessingError` carries a machine-readable code, stderr also prints a line:
   `error_code: <CODE>` (e.g. `error_code: OUTPUT_EXISTS`).
+  External memory-budget counting also emits a single-line `RUSTKMER_MEMORY_JSON={...}`
+  summary on stderr.
 - **Broken pipe** (`dump | head`, etc.): exits silently with `rc = 141` (`128 + SIGPIPE`)
-  without printing a spurious backtrace/error block.
+  without printing a spurious backtrace/error block on Unix.
 
 ## 2. Exit code and `error_code` table
 
@@ -22,101 +27,111 @@ This document specifies the stable command-line interface contract for rustkmer
 |---|---|---|
 | `0` | — | Success |
 | `1` | — | Unclassified runtime failure |
-| `2` | `USAGE_ERROR` | CLI usage/argument error (also clap's exit `2` on unknown flag, missing required argument, invalid integer/value or out-of-range `-k`) |
-| `3` | `OUTPUT_EXISTS` | Anti-overwrite protection: output file already exists (where single-file no-clobber applies) or existing **non-empty** `-o` report directory without `--overwrite`, or output path is not a directory |
-| `4` | `INPUT_INVALID` | Invalid input file (missing/unreadable/corrupt/truncated `.rkdb`), incompatible settings (e.g. `--strict-engine` when compact core cannot be used), or `profile` histogram suspected reversed column order (`--hist-format meryl` hint). Also `lineage-audit` content/metadata mismatch interception (`rc=4`) and A/B sample-swap interception |
-| `5` | `OVERFLOW` | Numeric overflow (fail-closed; e.g. `u32` count overflow in `merge`/counting paths — explicit `rc=5` rather than silent wrap/saturate unless documented saturation mode) |
+| `2` | `USAGE_ERROR` | CLI usage/argument error (unknown flag, missing required argument, `-k` outside `1..=64`, conflicting flags, `count -s 10G`, `count --memory < 4MiB` or with `--engine compact`/`--no-sort`, multiple stdin `-`, `query --per-read -f plain`, `--output-format kmc`) |
+| `3` | `OUTPUT_EXISTS` | Anti-overwrite protection: `histogram -o` target file already exists; `fastq-stats`/`lineage-audit` output exists without `--overwrite`; `profile`/`smudgeplot` `-o` directory non-empty without `--overwrite`; `convert --no-clobber` output already exists |
+| `4` | `INPUT_INVALID` | Invalid input file (missing/unreadable sequence file or `@list`, corrupt/truncated `.rkdb`/`.jf`/KMC/compressed input), `--strict-engine` unmet compact capacity floor, `query --file-list` without `--per-read`, incompatible settings, `profile` suspected histogram column-order reversal (`--hist-format meryl` hint), and `lineage-audit` metadata/content mismatch interception |
+| `5` | `OVERFLOW` | Numeric overflow (fail-closed; e.g. `u32` count overflow in `merge`/counting paths) |
 | `6` | `LOW_CONFIDENCE` | `profile`/`smudgeplot` model failed reliability/convergence criteria (`grade` in `{low, degenerate}` or no usable lambda); full diagnostic output is **still written** |
 | `7` | `PARTIAL_FAILURE` | Partial failure with complete diagnostic output written (e.g. `fuzzy-query` batch partial failures without `--allow-partial`) |
-| `8` | `DIAGNOSTIC_REPORT` | Low-confidence diagnostic report written (`--write-low-confidence` passed to `profile` on `low`/`degenerate` grade; produces the **byte-identical** complete report bundle as `rc=6`) |
-| `141` | — | Broken pipe on stdout (Unix SIGPIPE convention; non-error) |
+| `8` | `DIAGNOSTIC_REPORT` | Low-confidence diagnostic report written (`--write-low-confidence` on `profile` `low`/`degenerate` outcome; produces the **byte-identical** report bundle as `rc=6`) |
+| `141` | — | Broken pipe on stdout (Unix `128 + SIGPIPE`) |
 
-### No legacy flag aliases
+### Flag aliases and no-legacy-alias rules
 
-- `profile` has `--write-low-confidence` only (no low-confidence allow flag alias).
-- `merge` keeps `--num-threads` as a deprecated alias of `-t/--threads` (`batch_size` default
-  is uniformly `100000` across all merge paths).
-- `query -L` keeps its historical meaning `--no-load` (disabling pre-load into memory)
-  during transition and prints a **deprecation warning on stderr** telling the user to
-  prefer `--no-load`; its meaning is **never** silently changed to min-count. `--no-load`
-  produces no deprecation warning. `-l/--load` and `-L/--no-load` conflict (`clap` usage error).
+- `profile` has `--write-low-confidence` only (no low-confidence allow alias), and requires explicit `-k` (`--kmer-length`) and `-p` (`--ploidy`).
+- `merge` keeps `--num-threads` as a deprecated alias of `-t/--threads` (`batch_size` default `100000` across all merge paths).
+- `query -L` is a deprecated short alias of `--no-load` (disable pre-loading into memory) and prints a deprecation warning on stderr; its meaning is **never** changed to minimum count (`count -L` IS `--min-count`). `-l/--load` and `-L/--no-load` conflict (clap `rc=2`). `--no-load` produces no warning.
 
-## 3. File and directory overwrite policy
+## 3. File and directory overwrite policy (exact per command)
 
-| Target kind | Default (no `--overwrite`) | With `--overwrite` |
+`--overwrite` is **not** a global flag; only the commands listed with `Yes` below accept it.
+Passing `--overwrite` or `--no-clobber` to a command that does not define it fails with clap `rc=2`.
+
+| Target / command | Default on existing target | `--overwrite` supported? | `--no-clobber` supported? |
+|---|---|---|---|
+| `count -o <db>` | **Overwrites** (`rc=0`) | No (`rc=2` if passed) | No (`rc=2` if passed) |
+| `query -o <file>` | **Overwrites** (`rc=0`) | No (`rc=2` if passed) | No |
+| `convert -o <file>` | **Overwrites** (`rc=0`) | No (`rc=2` if passed) | **Yes** — existing target returns **`rc=3`** |
+| `histogram -o <file>` (`--database` or `-i`/`--file-list`) | **Rejects with `rc=3`** (`OUTPUT_EXISTS`), original file untouched | **No** (`rc=2` if passed) — delete or choose a fresh path | No |
+| `fastq-stats -o`, `lineage-audit -o` (single report files) | **Reject with `rc=3`** | **Yes** (atomic replace, `rc=0`) | No |
+| Report directory (`profile`, `smudgeplot` `-o`) | Missing created; **existing empty dir reusable**; **non-empty dir `rc=3`** with pre-existing files preserved | **Yes** (atomically replaced via sibling temp dir + rename on both success and `rc=6`/`rc=8` report paths) | No |
+
+All report writers render complete output into a temporary sibling location and publish atomically.
+
+## 4. K-mer size and engine constants
+
+- `MIN_K = 1`, `MAX_K = 64`, `COMPACT_MAX_K = 32` are defined once in `src/cli/common_args.rs` and shared by value parsers, help strings and runtime error text (`1..=64`).
+- `count -k 65` or `-k 0` exits `rc=2` (`USAGE_ERROR`) with `1..=64` in stderr.
+- Compact backend (`--engine compact`): native only for `k <= 32` and mapped slots `lsize >= 2k - 32` derived from `--size`. Below the floor it falls back to the sharded engine with a stderr warning; `--strict-engine` converts this into an error exit (`rc=4` preflight).
+- Memory budget (`count --memory <SIZE>`): automatically routes counting to the external budget executor (same path as `--engine bucket`). Minimum budget is `4 MiB` (`4194304` bytes). Incompatible with `--engine compact` and `--no-sort` (`rc=2`), and writes binary sorted RKDB.
+
+## 5. Multi-input, `--file-list`, stdin, and thread flags
+
+- `count -i a -i b` and `count -i a b` are both accepted (`num_args=1..`, `ArgAction::Append`).
+- `merge -i a -i b` and `merge -i a b` are both accepted (`num_args=1..`, `ArgAction::Append`).
+- **Input-spec expansion** (`count`, `histogram`, `fastq-stats`, and `query --per-read`):
+  - **Expansion order**: `--file-list` entries first (in flag order), then `-i` tokens in order. Full frozen rules in `src/io/input_specs.rs` and `docs/migration-from-jellyfish.md` §6.2:
+    1. `--file-list` / `@list` lines: trim whitespace, skip empty and `#`-leading lines; **relative paths resolve relative to the list file's directory**; entries are literal (no recursive `@` or comma split); `-` line means stdin. Missing list file returns **`rc=4`**.
+    2. Each `-i` token: `-` means stdin (at most **one** `-` globally; second occurrence returns **`rc=2`**). A token naming an existing regular file is literal (so filenames with commas or leading `@` work). Otherwise `@<name>` expands list `<name>` (`rc=4` if missing). Otherwise tokens containing `,` split on commas (trimmed, empty segments skipped). Plain tokens pass through.
+  - **stdin `-`** is spooled to an RAII temporary regular file, so every engine, streaming reader and background SHA-256 provenance worker sees identical bytes. For `count --format-version 3` (default v3), `input_digests` store `(size, sha256)` only (sorted, no paths), so stdin carrying file `F`'s bytes produces a v3 `.rkdb` **byte-identical** to `-i F`, and permutations of the same file set via `-i`, comma, `@list`, or `--file-list` are byte-identical.
+  - `count` conflicts `-d`/`--directory` with `--file-list` (`rc=2`).
+  - `histogram` sources (`--database`, `-i`, `--file-list`) are mutually exclusive via clap `ArgGroup("hist-source")` (passing more than one is `rc=2`).
+  - `fastq-stats -i` and `histogram -i` also accept `.zst` and magic-sniffed misnamed files.
+- **Compression and sequence format sniffing**: `gzip` (`1f 8b`), `bzip2` (`BZh`), `xz` (`fd 37 7a`), and `zstd` (`28 b5 2f fd` plus skippable magic `0x50..=0x5F 2a 4d 18`) are sniffed by magic bytes (with extension fallback only for unrecognized magic). Multi-member gzip/bzip2/xz and multi-frame zstd are supported; zstd skippable frames are skipped. Sequence record type (FASTA `>` vs FASTQ `@`) is sniffed from decompressed content bytes, never trusted solely from extension. `.zst` **output** compression is not provided in 1.0.
+- `-t, --threads`: shared thread flag on `count`/`merge` (`0` = auto). `profile -t` is `--topology` (`profile` threads is `--threads`). `merge --batch-size` default `100000`.
+
+## 6. Database container interop flags (`--db-format` vs `--output-format`)
+
+| Flag | Where accepted | Values & semantics |
 |---|---|---|
-| Report directory (`profile`, `smudgeplot`) | Missing path created; **existing empty directory reusable**; **existing non-empty directory `rc=3` `OUTPUT_EXISTS`** with pre-existing files preserved | Atomically replaced (sibling temp dir + rename); applies on success **and** on `rc=6`/`rc=8` failure diagnostics |
-| Single output file (`histogram`, `fastq-stats`, `lineage-audit` JSON, etc.) | Existing file rejected with `rc=3` (or `OUTPUT_EXISTS`) | Explicit `--overwrite` required to atomically replace existing report file (`lineage-audit`, `fastq-stats`) |
+| `--db-format` (input database container) | `convert`, `query`, `histogram`, `stats`, `dump`, `info` | `auto` (default: sniff `.rkdb` v2/v3, `.jf` `binary/sorted`, or KMC `.kmc_pre/.kmc_suf` by header/magic), `rkdb`, `jf`, `kmc` (require specific format). `count` does **not** have `--db-format`. |
+| `--output-format` (`convert` output container) | `convert` only | `auto` (default: `.jf` extension → `.jf`, otherwise `.rkdb`), `rkdb`, `jf` (Jellyfish `binary/sorted` file compatible with `jellyfish dump/histo/query`). **`kmc` is not a valid value** (`rc=2`); KMC writing is not in 1.0 (convert to `.rkdb`/text and use `kmc_tools`). |
 
-All report writers render complete output into a temporary sibling location and
-publish atomically only after rendering succeeds. `rc=6` and `rc=8` therefore never
-leave a half-written report directory, and `rc=3` never modifies pre-existing content.
+Positional vs option conventions:
+- `dump`, `query`, `info`, `stats` take the database as **positional `<DATABASE>`**.
+- `histogram` takes a database via **`--database <db>`** (positional `<db>` is rejected with `rc=2`); sequence input uses `-i` or `--file-list`.
+- `convert` uses **`-i/--input` and `-o/--output`** (no positional database argument).
+- `query` uses positional `<DATABASE>` and takes k-mers positionally, sequence input via `-s/--sequence`, or interactive mode via `-i/--interactive`.
 
-## 4. K-mer size and engine constants (`P2-1`)
+## 7. Short-option quick-reference table (per subcommand)
 
-- `MIN_K = 1`, `MAX_K = 64`, `COMPACT_MAX_K = 32` are defined once in
-  `src/cli/common_args.rs` and shared by clap value parsers, `--help` strings and runtime
-  validation error text. Display range string is `1..=64` (`between 1 and 64` also present
-  in runtime error text).
-- `count -k 65` (or `-k 0`) fails (`rc=2` usage/value parse error) with range text `1..=64`
-  consistent with `count --help` (`K-mer size` `1..=64`).
-- Compact backend (`--engine compact`): supported natively only for `k <= 32` and mapped
-  slots `lsize >= 2k - 32` (`--size` hint). Below that floor `count` falls back to the sharded
-  engine and **always prints a stderr fallback warning** naming the requested engine, actual
-  engine, `lsize` and minimum `--size` required; `--strict-engine` turns fallback into an
-  error exit instead.
-
-## 5. Multi-input and thread flags
-
-- `count -i a -i b` and `count -i a b`: both accepted (`num_args=1..`, `ArgAction::Append`).
-- `merge -i a -i b` and `merge -i a b`: both accepted (`num_args=1..`, `ArgAction::Append`),
-  backed by a single `MergeArgs` definition (`src/cli/commands/merge.rs`).
-- `-t, --threads`: shared parallel thread flag (`count`, `merge`, etc.; `0` = auto all CPU
-  cores). `profile -t` is **topology** (see table below — `profile` threads flag is
-  long-only `--threads`). `merge --num-threads` is a deprecated alias of `-t/--threads`.
-- `merge --batch-size` default is `100000` (consistent across all merge strategies).
-
-## 6. Short-option quick-reference table (per subcommand)
-
-Never assume a short option means the same thing across subcommands. This table is
-generated from `rustkmer <subcommand> --help`:
+Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 
 | Subcommand | Short options (`-s` → `--long`) |
 |---|---|
-| `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select`, `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` |
-| `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load`, `-L/--no-load` (deprecated short; stderr warning), `-f/--format`, `-h/--help` |
-| `histogram` | `-i/--input`, `-k/--kmer-length`, `-C/--canonical`, `-o/--output`, `-h/--help` (`histogram --database <db>` uses long `--database`, mutually exclusive with `-i`) |
-| `fastq-stats` | `-i/--input`, `-k/--kmer-length`, `-o/--output`, `-h/--help` |
-| `lineage-audit` | `-o/--output`, `-h/--help` (long flags `--fastq-stats`, `--database`, `--histogram`, `--expected-reads`, `--expected-bases`, etc.) |
-| `profile` | `-i/--input`, `-o/--output-dir`, `-k/--kmer-length`, `-p/--ploidy`, `-t/--topology`, `-h/--help` (`--threads`, `--lambda`, `--write-low-confidence`, `--strict-bio`, `--hist-format`, `--overwrite` are long-only) |
-| `smudgeplot` | `-o/--output-dir`, `-L/--lower-count` (min canonical count threshold, requires `--database`), `-h/--help` |
-| `dump` | `-o/--output`, `-h/--help` |
+| `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select` (boolean interactive select — **not** size), `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--size`, `--memory`, `--file-list`, `--engine`, `--strict-engine`, `--db-format` is not on `count`) |
+| `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load`, `-L/--no-load` (deprecated short, stderr warning), `-f/--format`, `-h/--help` (`--per-read`, `--per-read-min-count`, `--file-list`, `--db-format` are long-only) |
+| `histogram` | `-i/--input`, `-k/--kmer-length`, `-C/--canonical`, `-o/--output`, `-h/--help` (`--database`, `--db-format`, `--file-list` are long-only; `--database` and `-i` and `--file-list` are mutually exclusive) |
+| `fastq-stats` | `-i/--input`, `-k/--kmer-length`, `-o/--output`, `-h/--help` (`--file-list` and `--overwrite` are long-only) |
+| `lineage-audit` | `-o/--output`, `-h/--help` (`--fastq-stats`, `--database`, `--histogram`, `--expected-reads`, `--expected-bases`, `--overwrite` are long-only; reads `.rkdb`) |
+| `profile` | `-i/--input`, `-o/--output-dir`, `-k/--kmer-length` (required), `-p/--ploidy` (required), `-t/--topology`, `-h/--help` (`--threads`, `--lambda`, `--write-low-confidence`, `--strict-bio`, `--hist-format`, `--overwrite` are long-only) |
+| `smudgeplot` | `-o/--output-dir`, `-L/--lower-count` (min canonical count, requires `--database`), `-h/--help` |
+| `dump` | `-o/--output`, `-f/--format` (`text` default, or `fasta`), `-h/--help` (`--db-format` is long-only) |
+| `convert` | `-i/--input`, `-o/--output`, `-h/--help` (`--format-version`, `--compress`, `--decompress`, `--no-clobber`, `--db-format`, `--output-format` are long-only) |
+| `stats` | `-f/--format`, `-o/--output`, `-p/--progress`, `-h/--help` (`--db-format` is long-only) |
+| `info` | `-h/--help` (`--format text\|json`, `--json`, `--db-format` are all long-only) |
 | `fuzzy-query` | `-m/--mutations`, `-M/--max-variants`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` |
 | `fuzzy-query-batch` | `-s/--sequence`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` |
 | `merge` | `-i/--input`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-t/--threads` (alias `--num-threads`), `-h/--help` |
-| `stats` | `-f/--format`, `-o/--output`, `-p/--progress`, `-h/--help` |
 | `prefix-query` | `-p/--pattern`, `-x/--prefix`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-L/--min-count`, `-U/--max-count`, `-h/--help` |
 
-### High-collision short options to double-check
+### High-collision short options
 
 | Short flag | Meaning varies by command |
 |---|---|
 | `-L` | `count`/`prefix-query`: `--min-count`; `query`: `--no-load` (deprecated short, stderr warning); `smudgeplot`: `--lower-count` |
 | `-t` | `count`/`merge`: `--threads`; `profile`: `--topology` |
-| `-p` | `profile`: `--ploidy`; `stats`/`prefix-query`: `--progress`/`--pattern` |
-| `-i` | `count`/`merge`/`histogram`/`fastq-stats`/`profile`: `--input`; `query`: `--interactive` (database is positional!) |
-| `-s` | `count`: `--select`; `query`: `--sequence`; `fuzzy-query-batch`: `--sequence` |
+| `-p` | `profile`: `--ploidy`; `stats`: `--progress`; `prefix-query`: `--pattern` |
+| `-i` | `count`/`merge`/`histogram`/`fastq-stats`/`profile`/`convert`: `--input`; `query`: `--interactive` |
+| `-s` | `count`: `--select` (boolean); `query`: `--sequence` |
 | `-b` | `query`: `--batch` (file); `fuzzy-query`/`fuzzy-query-batch`: `--batch-size` |
-| `-f` | `query`/`prefix-query`/`stats`: `--format` |
+| `-f` | `query`/`prefix-query`/`stats`/`dump`/`fuzzy-*`: `--format` (allowed values differ per command — `query --per-read` allows only `tsv/json/csv`, `dump` allows only `text/fasta`) |
 
-## 7. `profile` and `query` notes for scripts
+## 8. `query --per-read` and `profile` script notes
 
-- Prefer positional/long unambiguous flags in scripts (`--no-load`, `--threads`, `--format`).
-- `profile` exit codes: `0` for `grade` in `{high, medium}`; `6` for `low`/`degenerate`/fit
-  failure (complete report written); `8` when `--write-low-confidence` is given; `3` when
-  `-o` non-empty without `--overwrite` (checked before fitting). Never parse human prose
-  to infer grade; read `report.json["grade"]` and `report.json["schema_version"]`.
-- `query` supports `-f/--format {tsv,plain,json,csv}` and `--invalid-key-policy {zero,error,skip}`
-  plus `--unique-keys`. JSON output is serialized with `serde_json` (valid escaping on all
-  platforms including Windows paths). `-s` sequence mode writes `valid_windows=` and
-  `skipped_windows=` diagnostics to stderr and skips `N`-containing windows.
+- `query --per-read`:
+  - Inputs: `-s` (including `-` stdin, compressed or plain FASTA/FASTQ), or a single positional sequence file (when no k-mer argument), or `--file-list` (requires `--per-read`, else `rc=4`). Comma lists are not k-mer lists in `--per-read` sequence paths unless intended as filenames — use `--file-list` for multiple read files.
+  - Output: `read_id, total_valid_windows, matched_windows, matched_fraction, mean_count` in `tsv` (with header), `json` (array), or `csv`. `-f plain` returns `rc=2`.
+  - Only ACGT-only length-`k` windows are valid (`N` windows skipped); `matched` threshold is `--per-read-min-count` (default `1`); when `total_valid_windows == 0` both `matched_fraction` and `mean_count` are `0.0`.
+- Standard `query` supports `-f/--format {tsv,plain,json,csv}` and `--invalid-key-policy {zero,error,skip}` plus `--unique-keys`. JSON output is serialized with `serde_json`. `-s` sequence mode writes `valid_windows=` and `skipped_windows=` diagnostics to stderr and skips `N`-containing windows.
+- `profile` exit codes: `0` for `grade` in `{high, medium}`; `6` for `low`/`degenerate`/fit failure (complete report written); `8` when `--write-low-confidence` is given; `3` when `-o` non-empty without `--overwrite` (checked before fitting). Read `report.json["grade"]` and `report.json["schema_version"]` rather than parsing human prose.

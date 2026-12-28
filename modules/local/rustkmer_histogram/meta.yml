@@ -1,0 +1,33 @@
+name: RUSTKMER_HISTOGRAM
+description: Compute a two-column Jellyfish-compatible coverage/frequency histogram from an RKDB, .jf, or KMC database.
+keywords:
+  - k-mer
+  - histogram
+  - jellyfish
+  - rustkmer
+tools:
+  - rustkmer:
+      description: Fast, memory-budgeted k-mer counter and analysis toolkit in pure Rust
+      homepage: https://github.com/zhangtaolab/rustkmer
+      license: ["MIT"]
+input:
+  - meta:
+      type: map
+      description: Groovy Map containing sample metadata (must contain `id` unless `ext.prefix` is set)
+  - db:
+      type: file
+      description: Input k-mer database (.rkdb, .jf, or KMC prefix — sniffed via --db-format auto)
+output:
+  - meta:
+      type: map
+      description: Sample metadata propagated from input
+  - hist:
+      type: file
+      description: Two-column coverage<TAB>frequency histogram (rk-jf)
+      pattern: "*.hist"
+  - versions:
+      type: file
+      description: File containing software versions
+      pattern: "versions.yml"
+authors:
+  - "@zhangtaolab"

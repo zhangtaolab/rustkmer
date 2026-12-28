@@ -16,6 +16,13 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Added / Fixed — Phase 22c 迁移文档契约（A2 逐参数测试断言）与仓库内 Nextflow / Snakemake 生态工作流（A4）
+
+- **迁移文档与 CLI 契约修正并逐行绑定 CLI 测试（A2）**：修正 `docs/migration-from-jellyfish.md` 与 `docs/cli-contract.md` 中与实际 CLI 不符的过时表述（例如：`count --memory` 已支持严格预算外存计数且自动选择外存执行器、最小预算 4 MiB；`count -s` 是布尔 `--select` 而非 JF 槽数 `-s`，`-s 10G` 在 RK 报 `rc=2`；各子命令覆盖/`--no-clobber`/`--overwrite` 支持矩阵的精确差异——`histogram` 无 `--overwrite` 默认 `rc=3` 而 `count`/`query`/`convert` 默认覆盖且 `convert` 独有 `--no-clobber`；`profile` 的 `-k` 与 `-p` 均为必填；`info`/`convert`/`histogram` 的参数形式），并补齐 `.jf` 双向互导与 KMC 读取转换（`--db-format` 输入格式 vs `--output-format` 输出格式、6 个支持 `--db-format` 的子命令清单与 KMC 写出替代路径）、magic 优先嗅探与 zstd 多帧支持、`@list`/`--file-list`/逗号/stdin `-` 精确解析规则与 v3 字节一致条件、`query --per-read` 列契约、`dump --format fasta` 非无损说明。
+- **A2 逐参数 CLI 测试**：新增 `tests/migration_table_contract_tests.rs`（14 个测试，离线跨平台），迁移文档每个参数差异表行均映射到对应测试函数（§12 提供完整映射表），断言真实二进制退出码、stderr/stdout、键值与字节级一致性。
+- **仓库内 Nextflow 模块与测试流水线（A4）**：新增 `modules/local/` 下 3 个 nf-core 风格本地 DSL2 模块（`rustkmer_count`、`rustkmer_histogram`、`rustkmer_query_per_read`，含 `meta.yml`、`versions.yml` 输出、`ext.rustkmer_bin` 覆盖、兼容 Nextflow 26 严格语法）及可直接运行的 `examples/nextflow/main.nf` 测试流水线与 `nextflow.config`、README。
+- **Snakemake / Nextflow 端到端实测**：现有 `examples/snakemake/Snakefile` 在 Snakemake 9.27.2 实跑通过，新 Nextflow 流水线在 Nextflow 26.10.9（JDK 17）实跑通过；新增 `scripts/bench/tests/test_p22_workflow_wrappers.py`（纯标准库静态契约在任何 CI 环境运行，端到端与 Python 独立 canonical `Counter` 直方图对拍在本地工具可用时实跑，负控验证非法 `k` 配置拦截与 `lineage-audit` 异源样本错配 `rc=4`）。
+
 ### Added — Phase 22b 输入 magic/zstd 扩展、列表与 stdin 输入、`query --per-read` 与 FASTA 导出
 
 - **纯 Rust zstd 多帧解码与 magic 优先嗅探**：新增维护活跃的纯 Rust `ruzstd = "0.9.1"`（`KillingSpark/zstd-rs`，MIT；非 dev 依赖仅纯 Rust `twox-hash`，零 C 依赖）与自研多帧包装器 `ZstdMultiFrameReader`（`src/io/zstd.rs`），支持拼接多帧、Skippable frame 跳过，限制最大窗口 64 MiB 防解压内存炸弹，对尾部垃圾、截断和坏 magic 明确报错。`DefaultCompressedFileReader`/`SequenceStream` 对 gzip/bz2/xz/zstd 全部按 magic 字节优先嗅探（覆盖伪装成 `.fq`/`.fa`/`.gz`/`.zst` 扩展名的文件），`count` 的序列格式判定改为解压后按内容首行首字节（`>`/`@`）嗅探，不再按扩展名强制拒绝；明文并行快速路径排除全部压缩 magic（含 zstd 与 skippable frame）。`.zst` 压缩写出不在 1.0 提供。
