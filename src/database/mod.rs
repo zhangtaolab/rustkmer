@@ -6,6 +6,8 @@
 pub mod format;
 pub mod format_v3;
 pub mod index;
+pub mod jf_format;
+pub mod kmc_format;
 pub mod memory;
 pub mod merge_config;
 pub mod merge_error;
@@ -35,4 +37,6 @@ pub use reader::{DatabaseReader, ReaderEntry, ReaderLoadMode, ReaderPrefixResult
 pub use streaming_merge::{
     DatabaseStreamIterator, ExternalMerger, StreamingMergeIterator, TempFileManager,
 };
-pub use text_reader::{detect_database_file_kind, DatabaseFileKind, TextDbReader};
+pub use text_reader::{
+    detect_database_file_kind, resolve_db_kind, DatabaseFileKind, DbFormatArg, TextDbReader,
+};

@@ -75,9 +75,17 @@ struct V3PreadMeta {
 }
 
 enum ReaderBackend {
-    V2 { _file: File, mmap: Option<Mmap> },
+    V2 {
+        _file: File,
+        mmap: Option<Mmap>,
+    },
     V3Mmap(Box<V3FileReader>),
-    V3Pread { file: File, meta: V3PreadMeta },
+    V3Pread {
+        file: File,
+        meta: V3PreadMeta,
+    },
+    /// Pre-sorted unique `(key, count)` records backing external `.jf`/`.kmc` handles.
+    SortedPairs(Vec<(u128, u64)>),
 }
 
 /// Unified read-only database handle over a `.rkdb` v2 or uncompressed v3 file.
@@ -230,7 +238,34 @@ impl DatabaseReader {
             DatabaseFileKind::Text => Err(invalid(
                 "DatabaseReader supports binary RKDB v2/v3 databases; use TextDbReader for text databases",
             )),
+            DatabaseFileKind::Jellyfish => {
+                let (jh, pairs) = crate::database::jf_format::read_jf_pairs(path)?;
+                Self::open_sorted_external(pairs, jh.k as u8, jh.canonical, jh.file_size)
+            }
+            DatabaseFileKind::Kmc => {
+                let (kh, pairs) = crate::database::kmc_format::read_kmc_pairs(path)?;
+                Self::open_sorted_external(pairs, kh.k as u8, kh.canonical, 0)
+            }
         }
+    }
+
+    fn open_sorted_external(
+        pairs: Vec<(u128, u64)>,
+        k: u8,
+        canonical: bool,
+        file_size: u64,
+    ) -> ProcessingResult<Self> {
+        let mut header = DatabaseHeader::new(k, pairs.len() as u64, canonical);
+        header.version = 2;
+        header.sorted = true;
+        Ok(Self {
+            header,
+            file_size,
+            backend: ReaderBackend::SortedPairs(pairs),
+            preloaded_bytes: None,
+            preloaded_base_offset: 0,
+            stats: IndexStatsAtomic::default(),
+        })
     }
 
     fn open_v3(path: &Path, mode: ReaderLoadMode) -> ProcessingResult<Self> {
@@ -503,6 +538,15 @@ impl DatabaseReader {
             )));
         }
         match &self.backend {
+            ReaderBackend::SortedPairs(p) => {
+                let rec = p
+                    .get(index as usize)
+                    .ok_or_else(|| invalid("sorted external entry out of bounds"))?;
+                Ok(ReaderEntry {
+                    kmer: rec.0,
+                    count: rec.1,
+                })
+            }
             ReaderBackend::V2 { _file, mmap } => {
                 let off_in_data = index
                     .checked_mul(V2_RECORD_BYTES as u64)
@@ -605,6 +649,17 @@ impl DatabaseReader {
             return Ok(());
         }
         match &self.backend {
+            ReaderBackend::SortedPairs(p) => {
+                let lo = to_usize_v3(start)?;
+                let hi = to_usize_v3(end)?;
+                for &(k, c) in p
+                    .get(lo..hi)
+                    .ok_or_else(|| invalid("sorted external range out of bounds"))?
+                {
+                    visit(k, c)?;
+                }
+                Ok(())
+            }
             ReaderBackend::V2 { _file, mmap } => {
                 if let Some(pb) = &self.preloaded_bytes {
                     for idx in start..end {
@@ -861,6 +916,13 @@ impl DatabaseReader {
 
     /// Exact lookup by already-encoded key on the database's storage strand. Returns exact `u64`.
     pub fn query_encoded(&self, target: u128) -> ProcessingResult<Option<u64>> {
+        if let ReaderBackend::SortedPairs(p) = &self.backend {
+            self.stats.inc_probe_calls();
+            return Ok(p
+                .binary_search_by_key(&target, |e| e.0)
+                .ok()
+                .map(|i| p[i].1));
+        }
         if self.header.version == 3 {
             return match &self.backend {
                 ReaderBackend::V3Mmap(vr) => {
@@ -874,7 +936,9 @@ impl DatabaseReader {
                 ReaderBackend::V3Pread { file, meta } => {
                     self.pread_v3_point_probe(file, meta, target)
                 }
-                ReaderBackend::V2 { .. } => Err(invalid("v3 reader backend header mismatch")),
+                ReaderBackend::V2 { .. } | ReaderBackend::SortedPairs(_) => {
+                    Err(invalid("v3 reader backend header mismatch"))
+                }
             };
         }
 

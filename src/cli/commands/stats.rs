@@ -21,6 +21,7 @@ pub fn execute_stats(args: &Args) -> anyhow::Result<()> {
         progress,
         split_output,
         freq_output,
+        db_format,
     } = &args.command
     {
         // Parse output format
@@ -46,7 +47,7 @@ pub fn execute_stats(args: &Args) -> anyhow::Result<()> {
 
         // Execute statistics calculation
         let start_time = Instant::now();
-        let stats = match calculate_statistics(database.as_str(), config.clone()) {
+        let stats = match calculate_statistics(database.as_str(), config.clone(), *db_format) {
             Ok(s) => s,
             Err(StatsError::InvalidFormat { reason }) => {
                 return Err(
@@ -77,6 +78,7 @@ pub fn execute_stats(args: &Args) -> anyhow::Result<()> {
 fn calculate_statistics(
     database_path: &str,
     config: StatsConfiguration,
+    db_format: crate::database::DbFormatArg,
 ) -> Result<crate::database::stats::DatabaseStatistics> {
     use std::fs::File;
     use std::io::{BufReader, Seek, SeekFrom};
@@ -86,15 +88,41 @@ fn calculate_statistics(
 
     // Validate database file exists
     let path = PathBuf::from(database_path);
-    if !path.exists() {
+    if !path.exists() && !crate::database::kmc_format::kmc_files_exist(&path) {
         return Err(StatsError::DatabaseNotFound { path });
     }
 
-    match crate::database::detect_database_file_kind(&path).map_err(|e| {
+    let kind = crate::database::resolve_db_kind(&path, db_format).map_err(|e| {
         StatsError::InvalidFormat {
             reason: e.to_string(),
         }
-    })? {
+    })?;
+    if matches!(
+        kind,
+        crate::database::DatabaseFileKind::Jellyfish | crate::database::DatabaseFileKind::Kmc
+    ) {
+        let info = crate::database::pairs_io::read_db_summary_info_with_format(&path, db_format)
+            .map_err(|e| StatsError::InvalidFormat {
+                reason: e.to_string(),
+            })?;
+        let pairs = crate::database::pairs_io::read_db_pairs_u64_with_format(&path, db_format)
+            .map_err(|e| StatsError::InvalidFormat {
+                reason: e.to_string(),
+            })?;
+        let mut processor = crate::database::stats::StreamingStatsProcessor::new(config.clone());
+        for &(_, count) in &pairs {
+            processor.add_count(count)?;
+        }
+        return Ok(processor.finalize(
+            path,
+            info.kmer_size,
+            info.canonical,
+            true,
+            start_time.elapsed(),
+        ));
+    }
+
+    match kind {
         crate::database::DatabaseFileKind::Text => {
             let reader = crate::database::TextDbReader::from_file(&path).map_err(|e| {
                 StatsError::InvalidFormat {
@@ -151,7 +179,9 @@ fn calculate_statistics(
             }
             return Ok(processor.finalize(path, k_size, is_canon, is_sorted, start_time.elapsed()));
         }
-        crate::database::DatabaseFileKind::Binary => {}
+        crate::database::DatabaseFileKind::Binary
+        | crate::database::DatabaseFileKind::Jellyfish
+        | crate::database::DatabaseFileKind::Kmc => {}
     }
 
     // Open database file

@@ -9,8 +9,12 @@ use crate::database::format_v3::{
     write_gzip_archive_from_file, write_v3_sorted_to_file, write_v3_sorted_to_file_with_policy,
     V3FileReader, V3Metadata, CODEC_GZIP,
 };
-use crate::database::pairs_io::{read_db_pairs_u64, read_db_summary_info};
-use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind};
+use crate::database::jf_format::write_jf_file;
+use crate::database::pairs_io::{
+    read_db_pairs_u64, read_db_pairs_u64_with_format, read_db_summary_info,
+    read_db_summary_info_with_format,
+};
+use crate::database::text_reader::{resolve_db_kind, DatabaseFileKind, DbFormatArg};
 use crate::error::{ProcessingError, ProcessingResult};
 use crate::io::atomic::{AtomicFileWriter, OverwritePolicy};
 
@@ -39,6 +43,14 @@ pub struct ConvertArgs {
     /// Refuse to overwrite an existing output path (exit code 3)
     #[arg(long = "no-clobber")]
     pub no_clobber: bool,
+
+    /// Input database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+    #[arg(long = "db-format", value_enum, default_value = "auto")]
+    pub db_format: DbFormatArg,
+
+    /// Output container format: auto (by .jf extension or rkdb default), rkdb, or jf. Jellyfish output writes binary/sorted .jf readable by `jellyfish dump/histo/query`. KMC output is not supported (export rkdb/text and convert with kmc_tools).
+    #[arg(long = "output-format", default_value = "auto", value_parser = ["auto", "rkdb", "jf"])]
+    pub output_format: String,
 }
 
 fn write_v2_sorted(
@@ -72,13 +84,44 @@ fn write_v2_sorted(
 }
 
 pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
-    if !args.input.exists() {
+    if !args.input.exists() && !crate::database::kmc_format::kmc_files_exist(&args.input) {
         return Err(ProcessingError::invalid_input(format!(
             "Input database does not exist: {}",
             args.input.display()
         )));
     }
-    let kind = detect_database_file_kind(&args.input)?;
+    let kind = resolve_db_kind(&args.input, args.db_format)?;
+    let policy = if args.no_clobber {
+        OverwritePolicy::NoClobber
+    } else {
+        OverwritePolicy::AllowOverwrite
+    };
+    let out_jf = match args.output_format.as_str() {
+        "jf" => true,
+        "rkdb" => false,
+        _ => args
+            .output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jf")),
+    };
+
+    if out_jf {
+        if args.compress || args.decompress || args.format_version.is_some() {
+            return Err(ProcessingError::usage(
+                "Jellyfish .jf output cannot be combined with --compress, --decompress, or --format-version",
+            ));
+        }
+        let info = read_db_summary_info_with_format(&args.input, args.db_format)?;
+        let pairs = read_db_pairs_u64_with_format(&args.input, args.db_format)?;
+        write_jf_file(
+            &args.output,
+            u16::from(info.kmer_size),
+            info.canonical,
+            &pairs,
+            policy,
+        )?;
+        return Ok(());
+    }
 
     if args.decompress {
         if args.format_version == Some(2) {
@@ -130,7 +173,11 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
         pairs.sort_unstable_by_key(|p| p.0);
         let mut meta = V3Metadata::new(u16::from(info.kmer_size), info.canonical)?;
         meta.producer = "convert".to_string();
-        meta.input_digests = sha256_and_size_of_files(std::slice::from_ref(&args.input))?;
+        meta.input_digests = if kind == DatabaseFileKind::Kmc {
+            Vec::new()
+        } else {
+            sha256_and_size_of_files(std::slice::from_ref(&args.input))?
+        };
         write_v3_sorted_to_file(
             &tmp_v3,
             u16::from(info.kmer_size),
@@ -143,11 +190,6 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
     }
 
     let target_v = args.format_version.unwrap_or(3);
-    let policy = if args.no_clobber {
-        OverwritePolicy::NoClobber
-    } else {
-        OverwritePolicy::AllowOverwrite
-    };
 
     // Materialize uncompressed v3 input location (decompressing to temp if input is a gzip archive).
     let mut tmp_holder: Option<tempfile::TempDir> = None;
@@ -174,10 +216,7 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
     let _keep_temp_alive = &tmp_holder;
 
     if target_v == 3 {
-        if matches!(
-            detect_database_file_kind(&effective_input)?,
-            DatabaseFileKind::BinaryV3
-        ) {
+        if kind == DatabaseFileKind::BinaryV3 {
             // Uncompressed v3 -> v3 fixed point: preserve source metadata byte-for-byte.
             let reader = V3FileReader::open(&effective_input)?;
             let h = reader.header().clone();
@@ -198,7 +237,11 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
             pairs.dedup_by_key(|p| p.0);
             let mut meta = V3Metadata::new(u16::from(info.kmer_size), info.canonical)?;
             meta.producer = "convert".to_string();
-            meta.input_digests = sha256_and_size_of_files(std::slice::from_ref(&args.input))?;
+            meta.input_digests = if kind == DatabaseFileKind::Kmc {
+                Vec::new()
+            } else {
+                sha256_and_size_of_files(std::slice::from_ref(&args.input))?
+            };
             write_v3_sorted_to_file_with_policy(
                 &args.output,
                 u16::from(info.kmer_size),

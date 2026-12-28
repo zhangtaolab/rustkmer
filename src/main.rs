@@ -115,6 +115,7 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
             format: _,
             invalid_key_policy: _,
             unique_keys: _,
+            db_format: _,
         } => {
             rustkmer::cli::commands::query::execute_query(&args)?;
         }

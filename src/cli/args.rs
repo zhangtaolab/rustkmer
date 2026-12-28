@@ -67,6 +67,10 @@ pub struct HistogramArgs {
     /// Output two-column `coverage<TAB>frequency` histogram file (existing files are rejected with exit code 3)
     #[arg(short = 'o', long)]
     pub output: std::path::PathBuf,
+
+    /// Database container format for --database (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+    #[arg(long = "db-format", value_enum, default_value = "auto")]
+    pub db_format: crate::database::DbFormatArg,
 }
 
 #[derive(ClapArgs, Debug, Clone)]
@@ -501,9 +505,13 @@ pub enum Commands {
         /// In -s sequence mode, output each distinct valid k-mer at most once
         #[arg(long = "unique-keys")]
         unique_keys: bool,
+
+        /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+        #[arg(long = "db-format", value_enum, default_value = "auto")]
+        db_format: crate::database::DbFormatArg,
     },
 
-    /// Dump k-mer database to text format
+    /// Dump k-mer database to text or FASTA format
     Dump {
         /// Database file
         database: String,
@@ -511,6 +519,10 @@ pub enum Commands {
         /// Output file
         #[arg(short, long)]
         output: Option<String>,
+
+        /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+        #[arg(long = "db-format", value_enum, default_value = "auto")]
+        db_format: crate::database::DbFormatArg,
     },
 
     /// Fuzzy query with wildcard support and mutation tolerance
@@ -663,6 +675,10 @@ pub enum Commands {
         /// Output file for frequency distribution (required when --split-output is used)
         #[arg(long, required_if_eq("split_output", "true"))]
         freq_output: Option<String>,
+
+        /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+        #[arg(long = "db-format", value_enum, default_value = "auto")]
+        db_format: crate::database::DbFormatArg,
     },
 
     /// Efficient prefix-based k-mer query for sorted databases

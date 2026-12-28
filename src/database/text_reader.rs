@@ -40,6 +40,47 @@ pub enum DatabaseFileKind {
     BinaryV3,
     /// Text count table starting with a valid `# rustkmer-text v1 ...` header.
     Text,
+    /// Jellyfish `.jf` database (`binary/sorted`), sniffed from 9-digit ASCII header length + `{`.
+    Jellyfish,
+    /// KMC `.kmc_pre`/`.kmc_suf` database, sniffed from `KMCP` marker.
+    Kmc,
+}
+
+/// User-facing `--db-format` selector for database commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum DbFormatArg {
+    /// Auto-detect database container format from content bytes (magic/header sniffing)
+    #[value(name = "auto")]
+    Auto,
+    /// Require RKDB v2 or v3 container
+    #[value(name = "rkdb")]
+    Rkdb,
+    /// Require Jellyfish `.jf` (`binary/sorted`) container
+    #[value(name = "jf", alias = "jellyfish")]
+    Jf,
+    /// Require KMC `.kmc_pre`/`.kmc_suf` container (prefix, .kmc_pre, or .kmc_suf path)
+    #[value(name = "kmc")]
+    Kmc,
+}
+
+/// Detect database kind and enforce an optional explicit `--db-format` constraint.
+pub fn resolve_db_kind(path: &Path, hint: DbFormatArg) -> ProcessingResult<DatabaseFileKind> {
+    let kind = detect_database_file_kind(path)?;
+    let ok = match hint {
+        DbFormatArg::Auto => true,
+        DbFormatArg::Rkdb => matches!(kind, DatabaseFileKind::Binary | DatabaseFileKind::BinaryV3),
+        DbFormatArg::Jf => kind == DatabaseFileKind::Jellyfish,
+        DbFormatArg::Kmc => kind == DatabaseFileKind::Kmc,
+    };
+    if !ok {
+        return Err(ProcessingError::invalid_input(format!(
+            "Database {} has detected format {:?}, which does not match requested --db-format {:?}",
+            path.display(),
+            kind,
+            hint
+        )));
+    }
+    Ok(kind)
 }
 
 fn invalid_format(path: &Path) -> ProcessingError {
@@ -49,13 +90,26 @@ fn invalid_format(path: &Path) -> ProcessingError {
     ))
 }
 
-/// Detect database file kind strictly from content bytes (never extension).
+/// Detect database file kind from content bytes (magic/header sniffing, never bare extension).
 pub fn detect_database_file_kind(path: &Path) -> ProcessingResult<DatabaseFileKind> {
+    if !path.is_file() && crate::database::kmc_format::kmc_files_exist(path) {
+        let (pre, _) = crate::database::kmc_format::resolve_kmc_paths(path)?;
+        let mut pf = File::open(&pre).map_err(|e| {
+            ProcessingError::with_context(format!("Cannot open database {}", pre.display()), e)
+        })?;
+        let mut m = [0u8; 4];
+        let pn = pf.read(&mut m).unwrap_or(0);
+        if pn == 4 && m == *b"KMCP" {
+            return Ok(DatabaseFileKind::Kmc);
+        }
+        return Err(invalid_format(path));
+    }
+
     let file = File::open(path).map_err(|e| {
         ProcessingError::with_context(format!("Cannot open database {}", path.display()), e)
     })?;
     let mut reader = BufReader::new(file);
-    let mut head = [0u8; 8];
+    let mut head = [0u8; 16];
     let n = reader
         .read(&mut head)
         .map_err(|e| ProcessingError::with_context("Cannot read database header", e))?;
@@ -64,6 +118,13 @@ pub fn detect_database_file_kind(path: &Path) -> ProcessingResult<DatabaseFileKi
             return Ok(DatabaseFileKind::BinaryV3);
         }
         return Ok(DatabaseFileKind::Binary);
+    }
+    if n >= 4 && head[0..4] == *b"KMCP" {
+        crate::database::kmc_format::resolve_kmc_paths(path)?;
+        return Ok(DatabaseFileKind::Kmc);
+    }
+    if crate::database::jf_format::is_jf_magic(&head[..n]) {
+        return Ok(DatabaseFileKind::Jellyfish);
     }
 
     // Non-RKDB: must begin with a strictly valid text header line.

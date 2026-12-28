@@ -1,0 +1,75 @@
+{
+  "tools": {
+    "jellyfish": "jellyfish 2.3.1",
+    "kmc": "3.2.4"
+  },
+  "source_fasta": "reads_fixture.fa",
+  "jf": [
+    {
+      "file": "jf_k21_c.jf",
+      "k": 21,
+      "canonical": true,
+      "counter_bytes": 4,
+      "distinct": 3200,
+      "truth": "jf_k21_c.truth.tsv"
+    },
+    {
+      "file": "jf_k21_nc.jf",
+      "k": 21,
+      "canonical": false,
+      "counter_bytes": 4,
+      "distinct": 3680,
+      "truth": "jf_k21_nc.truth.tsv"
+    },
+    {
+      "file": "jf_k31_c_cw2.jf",
+      "k": 31,
+      "canonical": true,
+      "counter_bytes": 2,
+      "distinct": 2800,
+      "truth": "jf_k31_c_cw2.truth.tsv"
+    }
+  ],
+  "kmc": [
+    {
+      "prefix": "kmc_k21_c",
+      "k": 21,
+      "canonical": true,
+      "kmc_version": "0x200",
+      "distinct": 3200,
+      "truth": "kmc_k21_c.truth.tsv"
+    },
+    {
+      "prefix": "kmc_k21_b",
+      "k": 21,
+      "canonical": false,
+      "kmc_version": "0x200",
+      "distinct": 3680,
+      "truth": "kmc_k21_b.truth.tsv"
+    },
+    {
+      "prefix": "kmc_k31_c",
+      "k": 31,
+      "canonical": true,
+      "kmc_version": "0x200",
+      "distinct": 2800,
+      "truth": "kmc_k31_c.truth.tsv"
+    },
+    {
+      "prefix": "kmc_k21_ci2",
+      "k": 21,
+      "canonical": true,
+      "kmc_version": "0x200",
+      "distinct": 800,
+      "truth": "kmc_k21_ci2.truth.tsv"
+    },
+    {
+      "prefix": "kmc_k21_kmc1",
+      "k": 21,
+      "canonical": true,
+      "kmc_version": "0",
+      "distinct": 3200,
+      "truth": "kmc_k21_kmc1.truth.tsv"
+    }
+  ]
+}

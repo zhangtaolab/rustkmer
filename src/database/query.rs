@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{BufReader, Seek, SeekFrom};
 
 use super::format::{DatabaseHeader, KmerEntry, RKDatabase};
-use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind, TextDbReader};
+use crate::database::text_reader::{resolve_db_kind, DatabaseFileKind, DbFormatArg, TextDbReader};
 use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::kmer::canonical::canonical_kmer_u128;
 use crate::kmer::encoding::encode_kmer_bytes_u128;
@@ -315,17 +315,45 @@ pub enum UnifiedQueryReader {
     Binary(DatabaseQuery),
     BinaryV3(Box<crate::database::format_v3::V3FileReader>),
     Text(TextDbReader),
+    /// Sorted unique in-memory key/count index for external `.jf` and `.kmc` containers.
+    SortedExternal {
+        info: DatabaseHeader,
+        pairs: Vec<(u128, u64)>,
+    },
 }
 
 impl UnifiedQueryReader {
     pub fn open(path: &str, preload: bool) -> ProcessingResult<Self> {
+        Self::open_with_format(path, preload, DbFormatArg::Auto)
+    }
+
+    pub fn open_with_format(
+        path: &str,
+        preload: bool,
+        db_format: DbFormatArg,
+    ) -> ProcessingResult<Self> {
         let p = std::path::Path::new(path);
-        match detect_database_file_kind(p)? {
+        match resolve_db_kind(p, db_format)? {
             DatabaseFileKind::Binary => Ok(Self::Binary(DatabaseQuery::open(p, preload)?)),
             DatabaseFileKind::BinaryV3 => Ok(Self::BinaryV3(Box::new(
                 crate::database::format_v3::V3FileReader::open(p)?,
             ))),
             DatabaseFileKind::Text => Ok(Self::Text(TextDbReader::from_file(p)?)),
+            DatabaseFileKind::Jellyfish => {
+                let (jh, pairs) = crate::database::jf_format::read_jf_pairs(p)?;
+                let mut info = DatabaseHeader::new(jh.k as u8, pairs.len() as u64, jh.canonical);
+                info.version = 2;
+                info.sorted = true;
+                info.file_size = jh.file_size;
+                Ok(Self::SortedExternal { info, pairs })
+            }
+            DatabaseFileKind::Kmc => {
+                let (kh, pairs) = crate::database::kmc_format::read_kmc_pairs(p)?;
+                let mut info = DatabaseHeader::new(kh.k as u8, pairs.len() as u64, kh.canonical);
+                info.version = 2;
+                info.sorted = true;
+                Ok(Self::SortedExternal { info, pairs })
+            }
         }
     }
 
@@ -334,6 +362,7 @@ impl UnifiedQueryReader {
             Self::Binary(q) => q.get_info(),
             Self::BinaryV3(r) => r.info_header(),
             Self::Text(r) => r.get_info(),
+            Self::SortedExternal { info, .. } => info,
         }
     }
 
@@ -342,6 +371,25 @@ impl UnifiedQueryReader {
             Self::Binary(q) => q.query_kmer(kmer).map(|opt| opt.map(u64::from)),
             Self::BinaryV3(r) => r.probe_str(kmer),
             Self::Text(r) => r.query_kmer(kmer).map(|opt| opt.map(u64::from)),
+            Self::SortedExternal { info, pairs } => {
+                let k = info.kmer_size as usize;
+                if kmer.len() != k {
+                    return Ok(None);
+                }
+                let encoded = match encode_kmer_bytes_u128(kmer.as_bytes()) {
+                    Ok(e) => e,
+                    Err(_) => return Ok(None),
+                };
+                let encoded = if info.canonical {
+                    canonical_kmer_u128(encoded, k)?
+                } else {
+                    encoded
+                };
+                Ok(pairs
+                    .binary_search_by_key(&encoded, |e| e.0)
+                    .ok()
+                    .map(|idx| pairs[idx].1))
+            }
         }
     }
 
@@ -361,6 +409,14 @@ impl UnifiedQueryReader {
             Self::Text(r) => r
                 .query_multiple(kmers)
                 .map(|v| v.into_iter().map(|(k, c)| (k, u64::from(c))).collect()),
+            Self::SortedExternal { .. } => {
+                let mut out = Vec::with_capacity(kmers.len());
+                for k in kmers {
+                    let cnt = self.query_kmer(k)?.unwrap_or(0);
+                    out.push((k.clone(), cnt));
+                }
+                Ok(out)
+            }
         }
     }
 }
