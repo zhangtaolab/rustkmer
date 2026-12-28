@@ -21,6 +21,7 @@
 #[cfg(panic = "abort")]
 compile_error!("rustkmer requires panic=unwind for atomic cleanup and PyO3 exception safety");
 
+pub mod algebra;
 pub mod cli;
 pub mod config;
 pub mod core;

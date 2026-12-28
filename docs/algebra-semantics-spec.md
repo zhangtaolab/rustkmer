@@ -165,7 +165,11 @@
 ## 5. `similarity` 相似度统计（不写出 `.rkdb`）
 
 `similarity` 接收**恰好 2 个**子表达式输入 `A, B` 和一个指标名 `metric`，计算并输出统计文本（默认 stdout 或
-`-o <stats_file>`）与可选 `--json` JSON 报告，**不创建 `.rkdb` 键值数据库**（写出目标若按 `.rkdb` 处理报 `rc=2`）。
+`-o <stats_file>`）与可选 `--json <report.json>` JSON 报告，**不创建 `.rkdb` 键值数据库**（`algebra` 的 `-o` 以 `.rkdb`
+为后缀时报 `rc=2`）。21b 锁定的 CLI 语法为文本调用 `similarity(metric, A, B)`（`metric` 写裸标识符或引号字符串，
+如 `similarity(jaccard, a.rkdb, b.rkdb)`），对应 JSON AST 节点为
+`{"op": "similarity", "metric": "<metric 标识>", "args": [A, B]}`。统计文本行格式为
+`<metric>: <num>/<den> (<float .12f>)\n`，JSON 报告含字段 `spec_id`、`metric`、`num`（十进制字符串）、`den`（十进制字符串）、`value`（浮点）。
 
 记 `K_A`、`K_B` 为两输入在场键集合，`c_A(x)`、`c_B(x)` 为对应 count（缺失记 0 仅用于 min/max 求和）：
 
@@ -243,9 +247,11 @@ meryl 对所有命令行解析/输入校验错误统一 `exit(1)`；rustkmer 使
   （默认省略等价于 `false`）。
 - **一元参数节点**（6 比较 + 6 算术）：`{"op": "<op_name>", "param": <u64 整数>, "args": [<node>]}`；
   仅 `decrease` 可额外携带 `"clamp_min": true`。
+- **`similarity` 节点**：`{"op": "similarity", "metric": "<metric 标识>", "args": [A, B]}`（恰好 2 个参数，无 `param`/`clamp_min`）。
 - 严格字段校验：除上述允许键外出现任何多余键（如给 `subtract` 传 `param`、给集合算子传 `clamp_min`、叶节点同时带
   `"db"` 和 `"op"`、`clamp_min` 非布尔值）一律判 `rc=2 USAGE_ERROR`。JSON 布尔值不得冒充整数 `param`（在 Rust
   `serde_json::Value` 或类型化反序列化中用 `as_u64()` 检查并排除 `is_boolean()`，在 Python 用 `isinstance(x, bool)` 排除）。
+  `clamp_min: false` 与省略等价，序列化输出时统一省略 `false`。别名 `union-sum` 在解析后规范化为 `sum` 节点，序列化输出 `"sum"`。
 
 ### 7.2 CLI 文本 AST 语法（`algebra` 与 `filter` 子命令）
 
@@ -270,7 +276,9 @@ path_literal:= bare_path | quoted_string | count '(' seq_path ')'
 2. 二元形式的一元算子参数位置固定为 **`op(param, child_expr)`**（如 `greater-than(5, sum(a.rkdb, b.rkdb))`），
    与 golden AST 的 `{"op": ..., "param": 5, "args": [child]}` 一一对应。
 3. 路径字面量：不含空白、括号、逗号、竖线、引号的 bare token 视为数据库路径；含特殊字符或空格的路径用单引号或双引号
-   包裹（支持 `\'`、`\"`、`\\` 转义）。`count(path)` 作为内联计数叶（路径规则同上）。
+   包裹：**单引号 `'...'` 内反斜杠 `\` 为纯字面量（不做转义，直接读到下一个 `'` 结束，POSIX/SQL 约定，Windows 原生路径如
+   `'D:\work\reads.fq'` 无需任何转义）**；**双引号 `"..."` 内支持 `\"` 与 `\\` 两种转义，其它未知 `\x` 返回 `rc=2`**。
+   `count(path)` 作为内联计数叶（路径规则同上）。
 4. **静态参数顺序**：一元参数节点在文本语法中也接受 `op(child_expr, param)` 吗？**不接受**——只接受 `op(param, child)`
    与管道形式 `child | op(param)`，避免双位置解析歧义。
 5. 嵌套深度：根节点深度为 `1`，叶节点深度为其所在层数；任意节点深度 `> 128` → `rc=2 USAGE_ERROR`。
@@ -280,13 +288,20 @@ path_literal:= bare_path | quoted_string | count '(' seq_path ')'
 
 ### 7.3 CLI 入口形态与元数覆盖
 
-- `rustkmer algebra '<expr>' -o out.rkdb [--format-version 2|3] [-t N]`：执行 §7 任意合法表达式并写出 `.rkdb`（`similarity`
-  根节点改用统计输出参数且禁止写 `.rkdb`）。
-- `rustkmer filter '<expr>' -i in.rkdb -o out.rkdb`：单输入便捷入口，`'<expr>'` 如 `greater-than(5)`（一元参数节点允许省略子参数，表示作用于 `-i` 输入）或 `increase(3)`；其等价完整 AST 为 `{"op": "<op>", "param": X, "args": [{"db": "<-i 路径>"}]}`。
-- `rustkmer merge --op <name> -i in1.rkdb in2.rkdb ... -o out.rkdb [--clamp-min]`：
+- `rustkmer algebra '<expr>' -o out.rkdb [--format-version 2|3] [-k K] [-C|--canonical | --no-canonical] [-t N] [--no-clobber] [-q]`：
+  执行 §7 任意合法表达式并写出 `.rkdb`。`-o` 对非 `similarity` 根节点必填。内联 `count(path)` 叶的 `k` 与 canonical 由 `-k` / `-C` / `--no-canonical`
+  指定，未显式给出时继承 `db` 叶的对应值（无 `db` 叶时 canonical 默认 `false` 与 `count` CLI 一致；无 `db` 叶且缺 `-k` 时返回 `rc=2`）。
+  内联计数在内存完成（`CountEngine` 计算后排序为有序 `u64` 对，不落中间 `.rkdb` 文件），按规范化后的路径缓存，同一规范路径在整次执行中只计数一次。
+  `similarity` 根节点改用 `-o <stats.txt>`（可选，省略则写 stdout）与 `--json <report.json>`（可选），禁止写 `.rkdb`（`-o` 后缀为 `.rkdb` 报 `rc=2`）。
+- `rustkmer filter '<expr>' -i in.rkdb -o out.rkdb [--format-version 2|3] [--no-clobber] [-q]`：单输入阈值/算术便捷入口。
+  `'<expr>'` 是一到多个一元算子管道阶段（如 `greater-than(5)` 或 `decrease(2) | at-least(3)`），等价于把 `-i` 输入作为左值依次执行管道
+  `in | greater-than(5)`。出现非一元阶段或一元阶段缺参数一律 `rc=2 USAGE_ERROR`。
+- `rustkmer merge --op <name> -i in1.rkdb in2.rkdb ... -o out.rkdb [--param X] [--clamp-min] [--format-version 2|3] [--no-clobber]`：
   - `--op` 为 23 个规范算子名或别名 `union-sum` 之一（`similarity` 与 `label-*` 不走 `merge --op`）。
-  - 一元参数算子通过 `merge --op greater-than --threshold 5`（或位置/选项参数，21b 冻结 CLI flag 名：`--value`/`--threshold` 二选一定为 **`--param`**？冻结：**`merge --op` 的一元参数选项统一叫 `--param <u64>`**，避免 `--threshold` 与 `--value` 混用）。
-  - `merge --op` 下 N 元算子允许 `N = 1`（遵循 §4.1），仍要求至少 `1` 个输入。
+  - 一元参数算子（6 比较 + 6 算术）选项统一为 **`--param <u64>`**（严格十进制无符号整数，负数/浮点/`>u64::MAX`/缺参均 `rc=2`）；
+    一元算子在 `merge --op` 下要求恰好 1 个 `-i` 输入（否则 `rc=2`）。
+  - N 元算子禁止携带 `--param`；`--clamp-min` 仅允许 `--op subtract` 或 `--op decrease`。
+  - `merge --op` 下 N 元算子允许 `N = 1`（遵循 §4.1），要求 `1 ≤ N ≤ 256` 个 `-i` 输入；不带 `--op` 的默认 `merge` 在 21b 保持原有路由与至少 2 输入校验完全不变（21c 再收敛）。
 
 ## 8. 求值阶段与错误优先级（确定性）
 
@@ -310,7 +325,8 @@ path_literal:= bare_path | quoted_string | count '(' seq_path ')'
 - `merge --op` 的输出格式 `--format-version {2,3}` 未显式给出时：若任一输入数据库为 v3（或内联叶规整为 v3），按现有
   v3 路径写出精确 `u64`；否则默认写 v2。
 - 以 **v2** 格式写出时，若任一输出键 count `> u32::MAX`（`4,294,967,295`），必须报 **`rc=5 OVERFLOW`** 且不产生输出文件；
-  以 **v3** 格式写出时完整保存精确 `u64` 计数（`u64 > 5e9` 精确往返）。
+  以 **v3** 格式写出时完整保存精确 `u64` 计数（`u64 > 5e9` 精确往返）。若 v3 输出所有键 count 之和超过
+  `u64::MAX`（v3 头部 `total_observations: u64` 格式字段上限），同样报 **`rc=5 OVERFLOW`** 并原子丢弃临时文件、不留输出文件。
 - `merge` 默认（不带 `--op`，在 21c 切换到统一执行器后）的键值结果必须与 Phase 20 之前参考合并结果一致（`--op sum` 等价于默认合并数学）。
 
 ## 10. Golden JSON 文件结构与自洽契约

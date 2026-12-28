@@ -615,6 +615,12 @@ pub enum Commands {
     /// Merge multiple RKDB databases
     Merge(crate::cli::commands::merge::MergeArgs),
 
+    /// Evaluate a set-algebra expression tree over RKDB databases (and inline count(...) leaves)
+    Algebra(crate::cli::commands::algebra::AlgebraArgs),
+
+    /// Filter or transform one RKDB database with unary threshold/arithmetic stages
+    Filter(crate::cli::commands::filter::FilterArgs),
+
     /// Convert between RKDB v2 and v3, or compress/decompress v3 archives
     Convert(crate::cli::commands::convert::ConvertArgs),
 

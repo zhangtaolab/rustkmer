@@ -142,10 +142,41 @@ pub struct MergeArgs {
     /// Output RKDB binary format version for merged result (default: v2; v3 writes canonical sorted v3 with exact u64 counts)
     #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
     pub format_version: Option<u16>,
+
+    /// Set-algebra operator for Phase 21 streaming merge (23 SPEC operators or alias `union-sum`).
+    /// When omitted, legacy default merge routes are unchanged (Phase 21b does not switch default merge).
+    #[arg(long = "op", value_name = "OP")]
+    pub op: Option<String>,
+
+    /// Unary operator parameter X/N (required when --op is a unary comparison/arithmetic operator)
+    #[arg(long = "param", value_name = "U64")]
+    pub param: Option<String>,
+
+    /// Clamp subtract/decrease results <= 0 to count 1 instead of dropping the key
+    #[arg(long = "clamp-min")]
+    pub clamp_min: bool,
+
+    /// Refuse to overwrite an existing output file (exit code 3 OUTPUT_EXISTS)
+    #[arg(long = "no-clobber")]
+    pub no_clobber: bool,
 }
 
 /// Execute merge command
 pub fn execute_merge(args: &MergeArgs) -> Result<()> {
+    if args.op.is_some() || args.param.is_some() || args.clamp_min || args.no_clobber {
+        match args.op.as_deref() {
+            Some(op_name) => {
+                return crate::cli::commands::algebra::execute_merge_with_op(args, op_name);
+            }
+            None => {
+                return Err(crate::error::ProcessingError::usage(
+                    "--param, --clamp-min and --no-clobber on merge require --op <operator>",
+                )
+                .into());
+            }
+        }
+    }
+
     let start_time = Instant::now();
 
     // Validate input
@@ -808,6 +839,10 @@ mod tests {
             num_threads: 0,
             merge_mode: "auto".to_string(),
             format_version: None,
+            op: None,
+            param: None,
+            clamp_min: false,
+            no_clobber: false,
         };
 
         // Execute merge

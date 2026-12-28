@@ -96,9 +96,9 @@ Phase 21 的目标是把这些集合与算术语义收敛到**单一 k 路流式
      `tests/fixtures/algebra/p21a_meryl_golden.json`（271 meryl 案例 + 32 spec-only u64 案例 + 24 JF 对拍 similarity 案例），
      由 `scripts/bench/p21a_meryl_golden.py` 生成并支持 `--check` 字节级复现。
    - 已冻结 `docs/algebra-semantics-spec.md`（每个 `*` 项附 meryl 实测证据、受控分歧白名单、AST 语法与求值顺序）。
-2. **21b：AST 解析器 + 单算子纯函数内核 + 流式 k 路执行器（不切换默认 `merge`）**
-   - 按 `docs/algebra-semantics-spec.md` §7 实现 `src/algebra/*`（AST JSON 与 golden 同构；静态校验 → 叶兼容 → 流式求值三阶段顺序），配套 Rust 单测（AST 深度 128/129、除零/溢出、空库/单库边界、`0` 与“不存在”区分）。
-   - 接入 `merge --op`（一元参数选项 `--param <u64>`，`--clamp-min`）、新子命令 `algebra` 和 `filter`；测试用 Python oracle 在 `tests/` 里生成 ≥1,000 随机嵌套 AST 对拍。
+2. **21b（已交付实现与测试）：AST 解析器 + 单算子纯函数内核 + 流式 k 路执行器（不切换默认 `merge`）**
+   - 已按 `docs/algebra-semantics-spec.md` §7 实现 `src/algebra/{expr,kernel,exec}.rs`（AST JSON 与 golden 同构；静态校验 → 叶兼容 → 流式求值三阶段顺序），流式游标使用 `BinaryHeap` k 路归并 + 只读 `mmap` 叶（零驻留文件句柄，N=256 在 `ulimit -n 64` 下通过），内联 `count(path)` 在内存规整并按路径缓存。
+   - 已接入 `merge --op`（一元参数选项 `--param <u64>`，`--clamp-min`）、新子命令 `algebra`（含内联 `count(...)` 与根节点 `similarity`）和 `filter`；Rust 测试覆盖全部 golden 327+24 案例与 1,500 随机 AST，`scripts/bench/p21b_random_ast_oracle.py` 用 Python SPEC 求值器对真实 CLI 对拍默认 1,200 随机 AST。
 3. **21c：`merge` 默认路由收敛与旧代码清理 + meryl/JF 全量对拍**
    - 默认 `merge` 切到统一执行器，删除旧三套重复合并实现与死分支，跑通 `merge` 相关全部集成测试、黄金测试与审计棘轮。
 4. **21d：标签 bitset、相似度与 G10 容器性能门禁 + 文档/CHANGELOG**
