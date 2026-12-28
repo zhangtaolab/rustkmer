@@ -414,6 +414,13 @@ def render_p21_section(path: Path) -> list[str]:
     return lines
 
 
+def _fmt_fastk_ver(raw) -> str:
+    s = _s(raw)
+    if s.startswith("Usage:"):
+        return "FastK（CLI 无 `--version` 参数，探测输出 Usage 首行；版本以采集环境 pin 记录为准）"
+    return f"FastK `{s}`"
+
+
 def render_p22_a4_section(base: Path) -> list[str]:
     paths = [
         (p := base / f"p22_a4_modes_{arch}.json")
@@ -462,7 +469,7 @@ def render_p22_a4_section(base: Path) -> list[str]:
             f"### 8.{idx} `{arch}` 分表（原生 `{_s(host.get('machine'))}`，threads=`{_s(params.get('threads'))}`）",
             "",
             f"- 输入：`{_s(d.get('input', {}).get('n_reads'))}` 条 `{_s(d.get('input', {}).get('read_len'))}` bp reads（基因组长度 `{_s(d.get('input', {}).get('genome_bp'))}` bp，seed=`{_s(d.get('input', {}).get('seed'))}`），`k={_s(params.get('k'))}`，canonical=`{_s(params.get('canonical'))}`，ABBA `blocks={_s(params.get('blocks'))}`（每臂 `n={_s(params.get('n_reps_per_arm'))}`）。",
-            f"- 工具版本：RK `{_s(tools.get('rustkmer'))}`；JF `{_s(tools.get('jellyfish'))}`；KMC `{_s(tools.get('kmc'))}`；meryl `{_s(tools.get('meryl'))}`；FastK `{_s(tools.get('fastk'))}`。",
+            f"- 工具版本：RK `{_s(tools.get('rustkmer'))}`；JF `{_s(tools.get('jellyfish'))}`；KMC `{_s(tools.get('kmc'))}`；meryl `{_s(tools.get('meryl'))}`；{_fmt_fastk_ver(tools.get('fastk'))}。",
             f"- **`count_pass_all`（全臂 distinct 与总观测数相等 + ≥4,000 抽样键精确核对）：`{_s(d.get('count_pass_all'))}`**；最优 JF 臂：`{_s(best_jf)}`。",
             "",
         ]

@@ -216,7 +216,7 @@ def extract_official_smudge(stderr_text: str, out_prefix: Path) -> dict:
     if not smudges:
         m2 = re.search(r"Detected smudges / sizes[^\n]*\n\t([^\n]+)\n\t([^\n]+)", stderr_text)
         if m2:
-            smudges = [s.strip().strip("'\"") for s in m2.group(1).strip("[]").split(",")]
+            smudges = [s.strip().strip("'\"") for s in m2.group(1).strip("[]").split(",") if s.strip().strip("'\"")]
             try:
                 sizes = [float(x) for x in m2.group(2).strip("[]").split(",")]
             except ValueError:
@@ -244,16 +244,45 @@ def classify_profile_consistency(rk: dict, gs: dict) -> tuple[str, float | None]
     return "divergent", round(rel, 4)
 
 
+def _cleanup_containers_for_hosts(host_paths: list[Path]) -> list[str]:
+    targets = {str(p.resolve()).rstrip("/") for p in host_paths}
+    killed = []
+    p = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True)
+    for cid in p.stdout.split():
+        ins = subprocess.run(["docker", "inspect", cid], capture_output=True, text=True)
+        if ins.returncode != 0:
+            continue
+        d = json.loads(ins.stdout)[0]
+        srcs = [(m.get("Source") or "").rstrip("/") for m in d.get("Mounts", [])]
+        if any(s in targets for s in srcs):
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+            killed.append(cid[:12])
+    return killed
+
+
 def docker_run(image: str, volumes: list[tuple[Path, str, str]], argv: list[str], timeout: int = 900) -> subprocess.CompletedProcess:
     cmd = ["docker", "run", "--rm", "--platform", "linux/amd64"]
+    host_paths = []
     for host, cont, mode in volumes:
         cmd += ["-v", f"{host}:{cont}{':' + mode if mode else ''}"]
+        host_paths.append(Path(host))
     cmd.append(image)
     cmd += argv
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    try:
+        cp = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        cp.timed_out = False
+        return cp
+    except subprocess.TimeoutExpired as te:
+        killed = _cleanup_containers_for_hosts(host_paths)
+        err = (te.stderr or b"").decode("utf-8", errors="replace") if isinstance(te.stderr, bytes) else str(te.stderr or "")
+        err += f"\n[TIMEOUT] docker run exceeded {timeout}s; cleaned orphan containers: {killed}\n"
+        out = (te.stdout or b"").decode("utf-8", errors="replace") if isinstance(te.stdout, bytes) else str(te.stdout or "")
+        cp = subprocess.CompletedProcess(cmd, returncode=-9, stdout=out, stderr=err)
+        cp.timed_out = True
+        return cp
 
 
-def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | None, extra_hist: tuple[str, Path] | None = None) -> dict:
+def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | None, extra_hist: tuple[str, Path] | None = None, resume: bool = False) -> dict:
     slug = summary["slug"] if summary else extra_hist[0]
     sdir_out = work_root / slug
     sdir_out.mkdir(parents=True, exist_ok=True)
@@ -301,14 +330,19 @@ def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | N
         gs_dir_host = sdir_out / "genomescope_out"
         gs_dir_host.mkdir(exist_ok=True)
         gs_cont_out = "/work_gs/out"
-        p_gs = docker_run(
-            GENOMESCOPE_IMAGE,
-            [(Path(hist_path).resolve().parent, "/work_hist", "ro"), (gs_dir_host.resolve(), "/work_gs", "")],
-            ["genomescope2", "-i", f"/work_hist/{Path(hist_path).name}", "-o", gs_cont_out, "-p", str(model_p), "-k", "21"],
-            timeout=1200,
-        )
-        (sdir_out / "genomescope.stdout.txt").write_text(p_gs.stdout)
-        (sdir_out / "genomescope.stderr.txt").write_text(p_gs.stderr)
+        can_reuse_gs = resume and bool(list(gs_dir_host.rglob("summary.txt"))) and (sdir_out / "genomescope.stderr.txt").is_file()
+        if can_reuse_gs:
+            p_gs = subprocess.CompletedProcess(["cached"], 0, stdout=(sdir_out / "genomescope.stdout.txt").read_text(errors="replace") if (sdir_out / "genomescope.stdout.txt").is_file() else "", stderr=(sdir_out / "genomescope.stderr.txt").read_text(errors="replace"))
+            p_gs.timed_out = False
+        else:
+            p_gs = docker_run(
+                GENOMESCOPE_IMAGE,
+                [(Path(hist_path).resolve().parent, "/work_hist", "ro"), (gs_dir_host.resolve(), "/work_gs", "")],
+                ["genomescope2", "-i", f"/work_hist/{Path(hist_path).name}", "-o", gs_cont_out, "-p", str(model_p), "-k", "21"],
+                timeout=1200,
+            )
+            (sdir_out / "genomescope.stdout.txt").write_text(p_gs.stdout)
+            (sdir_out / "genomescope.stderr.txt").write_text(p_gs.stderr)
         # GenomeScope writes to `-o` path; find summary.txt inside gs_dir_host (recursively)
         gs_summary_files = list(gs_dir_host.rglob("summary.txt"))
         gs_parsed = {}
@@ -316,15 +350,22 @@ def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | N
             mtxt_p = gs_summary_files[0].parent / "model.txt"
             mtxt = mtxt_p.read_text(errors="replace") if mtxt_p.is_file() else ""
             gs_parsed = extract_gs_summary(gs_summary_files[0].read_text(errors="replace"), mtxt)
-        res["profile"]["genomescope"] = {"rc": p_gs.returncode, "parsed": gs_parsed, "stderr_tail": p_gs.stderr[-500:]}
+        gs_timed_out = bool(getattr(p_gs, "timed_out", False)) or (p_gs.returncode == -9 and "TIMEOUT" in (p_gs.stderr or ""))
+        res["profile"]["genomescope"] = {"rc": p_gs.returncode, "timed_out": gs_timed_out, "status": "timeout" if gs_timed_out else ("ok" if gs_parsed.get("haploid_length_bp") else "error"), "parsed": gs_parsed, "stderr_tail": p_gs.stderr[-500:]}
 
         rk_prof_dir = sdir_out / "rk_profile"
-        p_rk = subprocess.run(
-            [str(rk_bin), "profile", "-i", str(hist_path), "-o", str(rk_prof_dir), "-k", "21", "-p", str(model_p), "--write-low-confidence", "--overwrite", "--threads", "4"],
-            capture_output=True, text=True, timeout=1200,
-        )
-        (sdir_out / "rk_profile.stdout.txt").write_text(p_rk.stdout)
-        (sdir_out / "rk_profile.stderr.txt").write_text(p_rk.stderr)
+        if resume and (rk_prof_dir / "report.json").is_file():
+            p_rk = subprocess.CompletedProcess(["cached"], 0, stdout="", stderr="")
+        else:
+            try:
+                p_rk = subprocess.run(
+                    [str(rk_bin), "profile", "-i", str(hist_path), "-o", str(rk_prof_dir), "-k", "21", "-p", str(model_p), "--write-low-confidence", "--overwrite", "--threads", "4"],
+                    capture_output=True, text=True, timeout=1200,
+                )
+            except subprocess.TimeoutExpired:
+                p_rk = subprocess.CompletedProcess(["rk_profile"], -9, stdout="", stderr="timeout after 1200s")
+            (sdir_out / "rk_profile.stdout.txt").write_text(p_rk.stdout)
+            (sdir_out / "rk_profile.stderr.txt").write_text(p_rk.stderr)
         rkj = {}
         if (rk_prof_dir / "report.json").is_file():
             rkj = extract_rk_profile(json.loads((rk_prof_dir / "report.json").read_text()))
@@ -349,23 +390,33 @@ def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | N
         out_prefix_host = sm_cont_dir / f"{slug}_sm"
         # Official default grid is 6..50; pass explicit wide grid 6..150 via -cov_min/-cov_max if supported by task parser.
         # Verify parser options from smudgeplot.py: add_argument('-cov_min') is defined in add_cov_arguments — use short single-dash form.
-        p_sm = docker_run(
-            SMUDGEPLOT_IMAGE,
-            [(Path(smu_path).resolve().parent, "/sm_in", "ro"), (sm_cont_dir, "/sm_work", "")],
-            ["smudgeplot.py", "all", f"/sm_in/{Path(smu_path).name}", "-o", out_prefix_cont, "-cov_min", "6", "-cov_max", "150"],
-            timeout=1200,
-        )
-        (sdir_out / "smudgeplot.stderr.txt").write_text(p_sm.stderr)
-        (sdir_out / "smudgeplot.stdout.txt").write_text(p_sm.stdout)
+        can_reuse_sm = resume and (sdir_out / "smudgeplot.stderr.txt").is_file() and ("Done!" in (sdir_out / "smudgeplot.stderr.txt").read_text(errors="replace")) and Path(str(out_prefix_host) + "_smudge_sizes.txt").exists()
+        if can_reuse_sm:
+            p_sm = subprocess.CompletedProcess(["cached"], 0, stdout=(sdir_out / "smudgeplot.stdout.txt").read_text(errors="replace") if (sdir_out / "smudgeplot.stdout.txt").is_file() else "", stderr=(sdir_out / "smudgeplot.stderr.txt").read_text(errors="replace"))
+        else:
+            p_sm = docker_run(
+                SMUDGEPLOT_IMAGE,
+                [(Path(smu_path).resolve().parent, "/sm_in", "ro"), (sm_cont_dir, "/sm_work", "")],
+                ["smudgeplot.py", "all", f"/sm_in/{Path(smu_path).name}", "-o", out_prefix_cont, "-cov_min", "6", "-cov_max", "150"],
+                timeout=1200,
+            )
+            (sdir_out / "smudgeplot.stderr.txt").write_text(p_sm.stderr)
+            (sdir_out / "smudgeplot.stdout.txt").write_text(p_sm.stdout)
         sm_parsed = extract_official_smudge(p_sm.stderr, out_prefix_host)
         res["smudgeplot"]["official"] = {"rc": p_sm.returncode, **sm_parsed}
 
         rk_smu_dir = sdir_out / "rk_smudgeplot"
-        p_rksm = subprocess.run(
-            [str(rk_bin), "smudgeplot", "--smu", str(smu_path), "--input-format", "smu3", "-o", str(rk_smu_dir), "--min-coverage", "6", "--max-coverage", "150", "--overwrite"],
-            capture_output=True, text=True, timeout=1200,
-        )
-        (sdir_out / "rk_smudgeplot.stderr.txt").write_text(p_rksm.stderr)
+        if resume and (rk_smu_dir / "report.json").is_file():
+            p_rksm = subprocess.CompletedProcess(["cached"], 0, stdout="", stderr="")
+        else:
+            try:
+                p_rksm = subprocess.run(
+                    [str(rk_bin), "smudgeplot", "--smu", str(smu_path), "--input-format", "smu3", "-o", str(rk_smu_dir), "--min-coverage", "6", "--max-coverage", "150", "--overwrite"],
+                    capture_output=True, text=True, timeout=1200,
+                )
+            except subprocess.TimeoutExpired:
+                p_rksm = subprocess.CompletedProcess(["rk_smudgeplot"], -9, stdout="", stderr="timeout after 1200s")
+            (sdir_out / "rk_smudgeplot.stderr.txt").write_text(p_rksm.stderr)
         rksm_j = {}
         if (rk_smu_dir / "report.json").is_file():
             rksm_j = json.loads((rk_smu_dir / "report.json").read_text())
@@ -392,7 +443,12 @@ def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | N
                 res["smudgeplot"]["consistency_label"] = "divergent_lambda"
             res["smudgeplot"]["lambda_rel_diff"] = round(lrel, 4)
         else:
-            res["smudgeplot"]["consistency_label"] = "incomplete_or_failed"
+            off_obj = res["smudgeplot"]["official"]
+            if off_obj.get("rc") == 0 and sm_parsed.get("inferred_lambda_cov") == 0 and not sm_parsed.get("smudges"):
+                res["smudgeplot"]["consistency_label"] = "official_no_estimate"
+                res["notes"].append("官方 Smudgeplot 拒绝对该覆盖对推断覆盖（`Inferred coverage: 0` 且无 smudge 结构，通常为误差 k-mer 比例过高触发官方 `not trusting coverage inference`），如实归为 `official_no_estimate`。")
+            else:
+                res["smudgeplot"]["consistency_label"] = "incomplete_or_failed"
             res["smudgeplot"]["lambda_rel_diff"] = None
     return res
 
@@ -427,6 +483,7 @@ def render_markdown(data: dict) -> str:
         f"- `partially_consistent`（部分一致）：长度相对差异在 `{int(LEN_CLOSE_REL * 100)}%–{int(LEN_MOD_REL * 100)}%` 区间；低置信 (`grade=low`) 或模型阶数截断的差异另在逐物种说明中单独解释，不修改分级阈值；",
         f"- `divergent`（分歧）：长度相对差异 `> {int(LEN_MOD_REL * 100)}%`，或一方未给出有效长度估计 / 拟合失败。",
         "- Smudgeplot 侧按推断单倍体覆盖 `lambda` 相对差分为 `consistent_lambda`（≤25%）、`partially_consistent_lambda`（≤60%）、`divergent_lambda`（>60%）及 `incomplete_or_failed`（解析缺失/失败）。",
+        "- **官方工具特殊退出状态的透明单列规则**：若官方 `smudgeplot.py` 正常退出（rc=0）但主动拒判（`Inferred coverage: 0` 且 smudge 列表为空，如官方打印 `Too many errors observed ... not trusting coverage inference`），归类为 `official_no_estimate`（官方模型主动拒判，不强行与 RK 数值比差，原因如实公开）；若官方 `genomescope2` 在 1200 秒上限超时未返回结果，按预注册“一方未给出有效长度估计”规则归入 `divergent` 并在 JSON/正文记录 `timed_out` 原因，绝不隐藏工具失败或重跑换种子。",
         "",
         "## 3. 数据集与物种覆盖总览",
         "",
@@ -656,7 +713,12 @@ def reparse_from_work(work_root: Path, inputs_root: Path, extra_tuples: list[tup
                 res["smudgeplot"]["consistency_label"] = lbl
                 res["smudgeplot"]["lambda_rel_diff"] = round(lrel, 4)
             else:
-                res["smudgeplot"]["consistency_label"] = "incomplete_or_failed"
+                off_obj = res["smudgeplot"]["official"]
+                if off_obj.get("rc") == 0 and sm_parsed.get("inferred_lambda_cov") == 0 and not sm_parsed.get("smudges"):
+                    res["smudgeplot"]["consistency_label"] = "official_no_estimate"
+                    res["notes"].append("官方 Smudgeplot 拒绝对该覆盖对推断覆盖（`Inferred coverage: 0` 且无 smudge 结构，通常为误差 k-mer 比例过高触发官方 `not trusting coverage inference`），如实归为 `official_no_estimate`。")
+                else:
+                    res["smudgeplot"]["consistency_label"] = "incomplete_or_failed"
                 res["smudgeplot"]["lambda_rel_diff"] = None
         results.append(res)
     return results
@@ -670,6 +732,8 @@ def main() -> int:
     ap.add_argument("--json-out", type=Path, default=Path("scripts/bench/baselines/p22_species_consistency.json"))
     ap.add_argument("--md-out", type=Path, default=Path("docs/species-consistency-report.md"))
     ap.add_argument("--extra-hist", action="append", default=[], help="slug=path[:ploidy] extra public histogram only")
+    ap.add_argument("--resume", action="store_true", help="Reuse already-completed tool output artifacts per step; run only missing steps")
+    ap.add_argument("--only-slugs", default="", help="Comma-separated subset of species slugs to process in this invocation (merged by slug into --json-out)")
     ap.add_argument("--render-only", action="store_true", help="Re-render markdown from existing --json-out without running tools")
     ap.add_argument("--reparse-work-dir", action="store_true", help="Re-parse already-produced raw tool outputs in --work-dir offline (no Docker/RK execution) and write --json-out/--md-out")
     args = ap.parse_args()
@@ -735,33 +799,52 @@ def main() -> int:
                 pass
         extra_tuples.append((slug, Path(rest).resolve(), ploidy))
 
-    results = []
+    prior: dict[str, dict] = {}
+    if args.json_out.is_file():
+        try:
+            old_data = json.loads(args.json_out.read_text(encoding="utf-8"))
+            prior = {s["slug"]: s for s in old_data.get("species", [])}
+        except Exception:
+            prior = {}
+
+    only_set = {s.strip() for s in args.only_slugs.split(",") if s.strip()}
+    args.json_out.parent.mkdir(parents=True, exist_ok=True)
+    args.md_out.parent.mkdir(parents=True, exist_ok=True)
+
+    def flush_incremental():
+        merged_list = [prior[k] for k in sorted(prior.keys())]
+        data = {
+            "schema_version": 1,
+            "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "rk_version": rk_version,
+            "rk_binary_sha256": _sha256(args.rk_bin.resolve()),
+            "images": {"genomescope": GENOMESCOPE_IMAGE, "smudgeplot": SMUDGEPLOT_IMAGE},
+            "thresholds_preregistered": {"length_close_rel": LEN_CLOSE_REL, "length_mod_rel": LEN_MOD_REL},
+            "species_count": len(merged_list),
+            "species": merged_list,
+        }
+        args.json_out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        args.md_out.write_text(render_markdown(data), encoding="utf-8")
+
     for _, _, sdir in entries:
         summary = json.loads((sdir / "summary.json").read_text(encoding="utf-8"))
-        print(f"[species-consistency] running {summary['slug']} ...", flush=True)
-        r = run_one_species(args.rk_bin.resolve(), sdir, args.work_dir, summary)
-        results.append(r)
-        print(f"  -> profile={r['profile'].get('consistency_label')} smudge={r['smudgeplot'].get('consistency_label')}", flush=True)
+        if only_set and summary["slug"] not in only_set:
+            continue
+        print(f"[species-consistency] running {summary['slug']} (resume={args.resume}) ...", flush=True)
+        r = run_one_species(args.rk_bin.resolve(), sdir, args.work_dir, summary, resume=args.resume)
+        prior[r["slug"]] = r
+        flush_incremental()
+        print(f"  -> profile={r['profile'].get('consistency_label')} smudge={r['smudgeplot'].get('consistency_label')} (saved {len(prior)} species)", flush=True)
     for slug, p, ploidy in extra_tuples:
+        if only_set and slug not in only_set:
+            continue
         print(f"[species-consistency] running extra hist {slug} ...", flush=True)
         r = run_one_species(args.rk_bin.resolve(), p.parent, args.work_dir, None, extra_hist=(slug, p, ploidy))
-        results.append(r)
+        prior[r["slug"]] = r
+        flush_incremental()
 
-    data = {
-        "schema_version": 1,
-        "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "rk_version": rk_version,
-        "rk_binary_sha256": _sha256(args.rk_bin.resolve()),
-        "images": {"genomescope": GENOMESCOPE_IMAGE, "smudgeplot": SMUDGEPLOT_IMAGE},
-        "thresholds_preregistered": {"length_close_rel": LEN_CLOSE_REL, "length_mod_rel": LEN_MOD_REL},
-        "species_count": len(results),
-        "species": results,
-    }
-    args.json_out.parent.mkdir(parents=True, exist_ok=True)
-    args.json_out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    args.md_out.parent.mkdir(parents=True, exist_ok=True)
-    args.md_out.write_text(render_markdown(data), encoding="utf-8")
-    print(f"[species-consistency] wrote {args.json_out} and {args.md_out} (species={len(results)})", flush=True)
+    flush_incremental()
+    print(f"[species-consistency] wrote {args.json_out} and {args.md_out} (species={len(prior)})", flush=True)
     return 0
 
 

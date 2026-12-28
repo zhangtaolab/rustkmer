@@ -78,6 +78,23 @@ class SpeciesConsistencyParsingTests(unittest.TestCase):
         self.assertEqual(r["dominant_smudge"], "AB")
         self.assertAlmostEqual(r["dominant_smudge_fraction"], 0.65)
 
+    def test_extract_official_smudge_handles_official_refusal_empty_list(self):
+        import tempfile
+        stderr = (
+            "Running smudgeplot v0.4.0dev\n"
+            "Too many errors observed: 0.9669, not trusting coverage inference\n"
+            "Inferred coverage: 0\n"
+            "Detected smudges / sizes (/tmp/x_smudge_sizes.txt):\n\t[]\n\t[]\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            pref = Path(td) / "x"
+            Path(str(pref) + "_smudge_sizes.txt").write_text("")
+            r = self.m.extract_official_smudge(stderr, pref)
+        self.assertEqual(r["inferred_lambda_cov"], 0.0)
+        self.assertEqual(r["smudges"], [])
+        self.assertEqual(r["smudge_sizes"], [])
+        self.assertIsNone(r["dominant_smudge"])
+
     def test_preregistered_consistency_grading(self):
         m = self.m
         self.assertEqual(m.classify_profile_consistency({"haploid_length_bp": 110.0}, {"haploid_length_bp": 100.0})[0], "consistent")
