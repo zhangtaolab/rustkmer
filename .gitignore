@@ -63,6 +63,7 @@ yarn-error.log*
 # any tampering or byte drift at test time.
 !tests/fixtures/golden_*.rkdb
 !tests/fixtures/legacy_v2_offset42.rkdb
+!tests/fixtures/interop/*.jf
 
 # Benchmark harness time-output fixtures (plan 04-01) — real captured
 # /usr/bin/time bytes pinned by unit tests; committed despite blanket *.txt.
