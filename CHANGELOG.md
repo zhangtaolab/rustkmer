@@ -19,7 +19,7 @@ All notable changes to `rustkmer` are documented in this file.
 ### Added — Phase 21b set-algebra AST, streaming k-way engine and CLI (`merge --op` / `algebra` / `filter`)
 
 - **`src/algebra/`（纯 Rust，无新 crate，不改任何 `Cargo.lock`）**：实现 `rustkmer-algebra-semantics-v1` 冻结规范。
-  - `expr.rs`：`Expr` / `NaryOp`（11 个 + `union-sum` 别名）/ `UnaryOp`（12 个）/ `SimilarityMetric`，严格 JSON AST 双向编码（与 golden Schema 同构，拒绝多余键、布尔/浮点/负数 `param` 等，`rc=2`）、预序静态校验器（深度 ≤128、N 元 `1..=256`、除数非零、`clamp_min` 仅限 `subtract`/`decrease`），以及支持函数式调用、引号转义路径与 `|` 管道糖（左插首参数）的文本解析器与 `filter` 单输入解析器。
+  - `expr.rs`：`Expr` / `NaryOp`（11 个 + `union-sum` 别名）/ `UnaryOp`（12 个）/ `SimilarityMetric`，严格 JSON AST 双向编码（与 golden Schema 同构，拒绝多余键、布尔/浮点/负数 `param` 等，`rc=2`）、预序静态校验器（深度 ≤128、N 元 `1..=256`、除数非零、`clamp_min` 仅限 `subtract`/`decrease`），以及支持函数式调用、单引号纯字面量/双引号转义路径（跨平台含 Windows 反斜杠路径）与 `|` 管道糖（左插首参数）的文本解析器与 `filter` 单输入解析器。
   - `kernel.rs`：23 个集合/比较/算术纯函数内核（精确 `u64` checked 算术，溢出 `rc=5`；结果 `0` 丢键；`subtract`/`decrease` 可选 `--clamp-min` 截 1；`divide-round` 非溢出半进位）与精确约分 `u128` 有理数 `similarity`。
   - `exec.rs`：基于 `BinaryHeap` 的流式 k 路归并游标树；v2/v3 叶使用只读 `mmap` 映射后立即关闭文件句柄（**每叶驻留 0 个打开的文件描述符**，实测在 `ulimit -n 64` 下合并 256 个输入 `.rkdb` 正常完成），无序 v2/文本叶回退到内存有序去重缓冲；内联 `count(path)` 叶走 `CountEngine` 在内存规整并按规范化路径缓存（不落中间 `.rkdb`）；严格 Stage 1 静态 → Stage 2 叶兼容 → Stage 3 流式求值三阶段错误优先级，通过 `AtomicFileWriter` 原子提交（v2 超 `u32::MAX` 或 `total_observations` 溢出 `rc=5` 且无半截文件、既有目标字节不变）。
 - **CLI 入口**（21b 不改默认 `merge` 路由，默认 `merge` 留待 21c 收敛）：

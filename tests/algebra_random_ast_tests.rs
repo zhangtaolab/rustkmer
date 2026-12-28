@@ -531,10 +531,19 @@ fn without_clamp(e: &Expr) -> Expr {
     }
 }
 
+fn quote_raw_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    assert!(
+        !s.contains('\''),
+        "test temp path must not contain single quote"
+    );
+    format!("'{s}'")
+}
+
 fn ast_to_text(e: &Expr) -> String {
     match e {
-        Expr::Db(p) => format!("'{}'", p.to_string_lossy().replace('\\', "\\\\")),
-        Expr::Count(p) => format!("count('{}')", p.to_string_lossy().replace('\\', "\\\\")),
+        Expr::Db(p) => quote_raw_path(p),
+        Expr::Count(p) => format!("count({})", quote_raw_path(p)),
         Expr::Nary { op, args, .. } => {
             let inner: Vec<String> = args.iter().map(ast_to_text).collect();
             format!("{}({})", op.as_str(), inner.join(", "))

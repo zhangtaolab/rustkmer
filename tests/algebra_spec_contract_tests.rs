@@ -706,7 +706,7 @@ fn text_grammar_pipes_quotes_params_and_depth() {
         )
     );
 
-    // Quoted paths with special characters and escapes.
+    // Quoted paths: single quotes are raw literal (Windows backslashes preserved), double quotes support \" and \\.
     let weird = parse_expr(r#"sum('my file, (x)|y.rkdb', "q\"z.rkdb")"#).unwrap();
     assert_eq!(
         weird,
@@ -714,6 +714,25 @@ fn text_grammar_pipes_quotes_params_and_depth() {
             NaryOp::Sum,
             vec![Expr::db("my file, (x)|y.rkdb"), Expr::db("q\"z.rkdb")]
         )
+    );
+    let winp = parse_expr(r"count('D:\Users\me\reads file.fq')").unwrap();
+    assert_eq!(
+        winp,
+        Expr::Count(std::path::PathBuf::from(r"D:\Users\me\reads file.fq"))
+    );
+    let win_db2 = parse_expr("sum('C:\\a\\b.rkdb', \"D:\\\\c\\\\d.rkdb\")").unwrap();
+    assert_eq!(
+        win_db2,
+        Expr::nary(
+            NaryOp::Sum,
+            vec![Expr::db(r"C:\a\b.rkdb"), Expr::db(r"D:\c\d.rkdb")]
+        )
+    );
+    assert_eq!(
+        parse_expr(r#"greater-than("\q", a)"#)
+            .unwrap_err()
+            .exit_code(),
+        Some(2)
     );
 
     // Alias union-sum normalizes to Sum.
@@ -917,7 +936,7 @@ fn cli_merge_op_filter_algebra_exit_codes_and_atomicity() {
     );
     let out_alg = tmp.path().join("alg_out.rkdb");
     let expr_txt = format!(
-        "subtract(sum('{}', '{}'), count({})) | at-least(1)",
+        "subtract(sum('{}', '{}'), count('{}')) | at-least(1)",
         pa.display(),
         pb.display(),
         fa.display()
@@ -944,8 +963,8 @@ fn cli_merge_op_filter_algebra_exit_codes_and_atomicity() {
     );
 
     // Repeated count() leaves equal multiply(2, count()).
-    let e_twice = format!("sum(count({p}), count({p}))", p = fa.display());
-    let e_mult = format!("multiply(2, count({p}))", p = fa.display());
+    let e_twice = format!("sum(count('{p}'), count('{p}'))", p = fa.display());
+    let e_mult = format!("multiply(2, count('{p}'))", p = fa.display());
     let o1 = tmp.path().join("twice.rkdb");
     let o2 = tmp.path().join("mult.rkdb");
     for (e, o) in [(&e_twice, &o1), (&e_mult, &o2)] {

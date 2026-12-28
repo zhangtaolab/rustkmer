@@ -184,12 +184,16 @@ class RkRunner:
         return parse_dump(dump_txt.read_text(encoding="utf-8"))
 
 
+def sq_literal(raw: str) -> str:
+    assert "'" not in raw, f"path contains single quote: {raw}"
+    return "'" + raw + "'"
+
+
 def to_text_expr(node: dict, path_map: dict[str, str], rng: random.Random) -> str:
     if "db" in node:
-        return "'" + path_map[node["db"]].replace("\\", "\\\\").replace("'", "\\'") + "'"
+        return sq_literal(path_map[node["db"]])
     if "count" in node:
-        p = node["count"].replace("\\", "\\\\").replace("'", "\\'")
-        return f"count('{p}')"
+        return f"count({sq_literal(node['count'])})"
     op = node["op"]
     args = node.get("args", [])
     if op in ("less-than", "greater-than", "equal-to", "not-equal-to", "at-least", "at-most",

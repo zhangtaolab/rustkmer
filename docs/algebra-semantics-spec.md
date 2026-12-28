@@ -276,7 +276,9 @@ path_literal:= bare_path | quoted_string | count '(' seq_path ')'
 2. 二元形式的一元算子参数位置固定为 **`op(param, child_expr)`**（如 `greater-than(5, sum(a.rkdb, b.rkdb))`），
    与 golden AST 的 `{"op": ..., "param": 5, "args": [child]}` 一一对应。
 3. 路径字面量：不含空白、括号、逗号、竖线、引号的 bare token 视为数据库路径；含特殊字符或空格的路径用单引号或双引号
-   包裹（支持 `\'`、`\"`、`\\` 转义）。`count(path)` 作为内联计数叶（路径规则同上）。
+   包裹：**单引号 `'...'` 内反斜杠 `\` 为纯字面量（不做转义，直接读到下一个 `'` 结束，POSIX/SQL 约定，Windows 原生路径如
+   `'D:\work\reads.fq'` 无需任何转义）**；**双引号 `"..."` 内支持 `\"` 与 `\\` 两种转义，其它未知 `\x` 返回 `rc=2`**。
+   `count(path)` 作为内联计数叶（路径规则同上）。
 4. **静态参数顺序**：一元参数节点在文本语法中也接受 `op(child_expr, param)` 吗？**不接受**——只接受 `op(param, child)`
    与管道形式 `child | op(param)`，避免双位置解析歧义。
 5. 嵌套深度：根节点深度为 `1`，叶节点深度为其所在层数；任意节点深度 `> 128` → `rc=2 USAGE_ERROR`。

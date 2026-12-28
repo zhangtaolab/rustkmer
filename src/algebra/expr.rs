@@ -649,26 +649,15 @@ fn tokenize(text: &str) -> ProcessingResult<Vec<Token>> {
                 out.push(Token::Pipe);
                 i += 1;
             }
-            '\'' | '"' => {
-                let quote = c;
-                i += 1;
+            '\'' => {
+                // Single-quoted literals treat backslash literally (POSIX/SQL convention):
+                // native Windows paths like 'D:\work\reads.fq' need zero escaping.
                 let mut buf = String::new();
                 let mut closed = false;
+                i += 1;
                 while i < n {
                     let ch = chars[i];
-                    if ch == '\\' {
-                        if i + 1 >= n {
-                            return Err(usage("unterminated escape sequence in string literal"));
-                        }
-                        let next = chars[i + 1];
-                        if next == '\\' || next == '\'' || next == '"' {
-                            buf.push(next);
-                            i += 2;
-                            continue;
-                        }
-                        return Err(usage(format!("unsupported escape '\\{}'", next)));
-                    }
-                    if ch == quote {
+                    if ch == '\'' {
                         closed = true;
                         i += 1;
                         break;
@@ -677,7 +666,39 @@ fn tokenize(text: &str) -> ProcessingResult<Vec<Token>> {
                     i += 1;
                 }
                 if !closed {
-                    return Err(usage("unterminated quoted string in expression"));
+                    return Err(usage("unterminated single-quoted string in expression"));
+                }
+                out.push(Token::Quoted(buf));
+            }
+            '"' => {
+                // Double-quoted strings support \" and \\ escapes only.
+                let mut buf = String::new();
+                let mut closed = false;
+                i += 1;
+                while i < n {
+                    let ch = chars[i];
+                    if ch == '\\' {
+                        if i + 1 >= n {
+                            return Err(usage("unterminated escape sequence in string literal"));
+                        }
+                        let next = chars[i + 1];
+                        if next == '\\' || next == '"' {
+                            buf.push(next);
+                            i += 2;
+                            continue;
+                        }
+                        return Err(usage(format!("unsupported escape '\\{}'", next)));
+                    }
+                    if ch == '"' {
+                        closed = true;
+                        i += 1;
+                        break;
+                    }
+                    buf.push(ch);
+                    i += 1;
+                }
+                if !closed {
+                    return Err(usage("unterminated double-quoted string in expression"));
                 }
                 out.push(Token::Quoted(buf));
             }
