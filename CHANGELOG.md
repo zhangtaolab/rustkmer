@@ -16,6 +16,20 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Changed — Phase 21c default `merge` convergence and meryl/JF full differential gate
+
+- **默认 `merge` 收敛到统一流式执行器**：不带 `--op` 的默认 `merge`（包括 `--merge-mode auto|memory|streaming`）统一路由到 `src/algebra` 流式 k 路 `Op::Sum` 执行器，与 `merge --op sum` 合并数学（键集合与精确 `u64` count）完全一致；删除 CLI 层 `execute_merge_u64_path` 中的 `BTreeMap` 全量物化重复合并数学（约 120 行）。
+- **兼容契约保持**：
+  - 默认 `merge` 不带 `--format-version` 时仍写 v2（与 Phase 20 CLI 默认和审计 `gate_bin_v2` 钉版契约一致），`--format-version 3` 写精确 `u64`（`5e9` 等 `>u32` 计数无损）；v2 输出超 `u32::MAX` 仍原子报 `rc=5 OVERFLOW`。
+  - 默认 `merge` 的 v2 输出与 Phase 20 前参考合并结果**逐字节相等**（`tests/merge_unified_default_tests.rs` 实测断言）；混 canonical/k 拒绝、恢复建议文本、`--check-compatibility`、`--max-memory` 合法性校验全部保留。
+  - 显式 `--use-prefix-cache` 在全 v2 输入 + v2 输出时保留历史“混合 canonical 自动 canonicalize 求和”分支（不可修改的上游审计契约 `POS_MERGE_MC_PREFIX_CACHE_EXACT` 强制要求）；在 v3 输入或 v3 输出时也走统一执行器（要求 canonical 一致）。
+  - 库级 `RKDatabase::merge_databases*`（`MergeConfig` 准入控制与路由选择）保留给 PyO3 `PyDatabase.merge` 及库级调用方（被 `MERGE-04` 绑定契约测试和 40 个库级集成测试显式锁定，属活跃 API 而非死代码）。
+- **真实 meryl 1.4.2 + Jellyfish 全量对拍门禁**（新增 `scripts/bench/p21c_meryl_jf_merge_gate.py` 与 stdlib unittest）：
+  - 默认 `merge` 在三种 `--merge-mode` × v2/v3 格式下与 meryl `union-sum` 逐键一致（30 项）；
+  - 全部 21 个 meryl 共享算子的 `merge --op`（72 项）、`filter` CLI（36 项）与嵌套 `algebra` 组合（24 项）与 meryl `print` 100% 一致；
+  - **三方一致（rustkmer == meryl == Jellyfish）**：实测锁定 JF `merge` 默认 = sum、`merge --min`（`-m`）= `intersect-min`（交集内取 min）、`merge --max`（`-M`）= `union-max`（并集内忽略缺失取 max），三方逐项匹配（9 项）；
+  - JF `merge -L/-U` 阈值后过滤与 `algebra` 管道过滤一致；JF `merge -j` 与 `similarity(jaccard/weighted-jaccard)` 误差 `≤1e-5`；FASTQ → 各自 `count` → 各自 `merge` 端到端结果 100% 一致。本地实测 **184 项比较全部一致**。
+
 ### Added — Phase 21b set-algebra AST, streaming k-way engine and CLI (`merge --op` / `algebra` / `filter`)
 
 - **`src/algebra/`（纯 Rust，无新 crate，不改任何 `Cargo.lock`）**：实现 `rustkmer-algebra-semantics-v1` 冻结规范。

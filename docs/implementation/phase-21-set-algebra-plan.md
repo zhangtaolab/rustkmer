@@ -84,10 +84,14 @@ Phase 21 的目标是把这些集合与算术语义收敛到**单一 k 路流式
 
 - 把每个算子对同一 key 的一组计数 `counts: &[u64]`（含 `present: &[bool]` 区分“库中不存在”与“计数为 0”）收敛为
   单一纯函数 `apply_node(node, group: &GroupAccum) -> Option<u64>`，Python oracle 与 meryl golden 直接对拍该函数输出。
-- `merge` 默认路径（无 `--op`）改路由到 `Op::Sum` 的统一执行器；`--merge-mode` / `--use-prefix-cache` 保留参数接受
-  但映射到统一流式路径（废弃私有合并数学前先跑全量 `merge` 测试 + 黄金 SHA + `POS_MERGE_*` 与 5e9 合并测试确认等价，
-  再删除 `format.rs`、`streaming_merge.rs`、`prefix_cache_merge.rs` 中重复的死代码）。切换时须注意 `u64` 计数宽度：
-  v2 写出若 count > `u32::MAX` 需保持现有显式溢出/格式报错契约，v3 写出精确落 `u64`。
+- `merge` 默认路径（无 `--op`，非显式 v2 `--use-prefix-cache`）改路由到 `Op::Sum` 的统一流式执行器；`--merge-mode`（`auto|memory|streaming`）
+  保留参数接受并映射到统一流式路径，删除 CLI 侧 `execute_merge_u64_path` 中的 `BTreeMap` 全量物化重复合并数学。
+  实施中核实到两处由**不可修改的上游审计/绑定契约显式锁定**的边界必须保留而非强删：
+  1. `POS_MERGE_MC_PREFIX_CACHE_EXACT`（位于禁止修改的 `scripts/audit_gate/upstream/reproduce_addendum_bugs.py`）要求
+     `merge --use-prefix-cache` 在混合 canonical 输入上 canonicalize 求和；因此 `--use-prefix-cache` 在全 v2 输入 + v2 输出时保留该兼容路由。
+  2. 库级 `RKDatabase::merge_databases*` 路由（`MergeConfig` 准入控制、`ExternalMerger` chunk 文件落盘证明、`temp_dir` 不触碰证明）
+     被 PyO3 `test_database_merge.py`（`MERGE-04`）及 40 个库级集成测试显式锁定，属活跃公共 API 契约而非死代码，故保留不删；
+     被清理的是 CLI 层的重复合并数学。`u64` 计数宽度契约不变：v2 写出超 `u32::MAX` 报 `rc=5`，v3 精确 `u64`。
 
 ## 4. 分子 PR 实施顺序（每步本地测试全绿后再开 PR）
 
@@ -99,8 +103,11 @@ Phase 21 的目标是把这些集合与算术语义收敛到**单一 k 路流式
 2. **21b（已交付实现与测试）：AST 解析器 + 单算子纯函数内核 + 流式 k 路执行器（不切换默认 `merge`）**
    - 已按 `docs/algebra-semantics-spec.md` §7 实现 `src/algebra/{expr,kernel,exec}.rs`（AST JSON 与 golden 同构；静态校验 → 叶兼容 → 流式求值三阶段顺序），流式游标使用 `BinaryHeap` k 路归并 + 只读 `mmap` 叶（零驻留文件句柄，N=256 在 `ulimit -n 64` 下通过），内联 `count(path)` 在内存规整并按路径缓存。
    - 已接入 `merge --op`（一元参数选项 `--param <u64>`，`--clamp-min`）、新子命令 `algebra`（含内联 `count(...)` 与根节点 `similarity`）和 `filter`；Rust 测试覆盖全部 golden 327+24 案例与 1,500 随机 AST，`scripts/bench/p21b_random_ast_oracle.py` 用 Python SPEC 求值器对真实 CLI 对拍默认 1,200 随机 AST。
-3. **21c：`merge` 默认路由收敛与旧代码清理 + meryl/JF 全量对拍**
-   - 默认 `merge` 切到统一执行器，删除旧三套重复合并实现与死分支，跑通 `merge` 相关全部集成测试、黄金测试与审计棘轮。
+3. **21c（已交付实现与测试）：`merge` 默认路由收敛与 CLI 重复数学清理 + meryl/JF 全量对拍**
+   - 默认 `merge`（含 `--merge-mode memory|streaming`）切到统一流式 `Op::Sum` 执行器并删除 CLI `execute_merge_u64_path` 重复数学；
+     显式 `--use-prefix-cache` v2 兼容 canonicalize 分支与库级 `MergeConfig` 路由按上游审计和 PyO3 契约保留（见 §3.2）。
+   - 已跑通全部 `tests/merge_*.rs`、`rkdb_v3_*`、`exit_codes_and_atomic_output_tests`、黄金测试、PyO3 277 项 pytest 与审计棘轮；
+     新增 `tests/merge_unified_default_tests.rs` 和 `scripts/bench/p21c_meryl_jf_merge_gate.py`（真实 meryl 1.4.2 与 Jellyfish 对拍，含三方一致、`-L/-U`、`-j` 与 FASTQ 端到端）。
 4. **21d：标签 bitset、相似度与 G10 容器性能门禁 + 文档/CHANGELOG**
    - 完成 `--labels`/`label-*`/`popcount`、`similarity`（JSON/文本输出）与 JF `-j` 数值对拍。
    - 新增 `scripts/bench/p21_algebra_gates.py`（n≥5 ABBA，10/50 库 `sum`/`intersect`/`difference`，wall `≤0.7×` meryl、

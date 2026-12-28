@@ -327,7 +327,15 @@ path_literal:= bare_path | quoted_string | count '(' seq_path ')'
 - 以 **v2** 格式写出时，若任一输出键 count `> u32::MAX`（`4,294,967,295`），必须报 **`rc=5 OVERFLOW`** 且不产生输出文件；
   以 **v3** 格式写出时完整保存精确 `u64` 计数（`u64 > 5e9` 精确往返）。若 v3 输出所有键 count 之和超过
   `u64::MAX`（v3 头部 `total_observations: u64` 格式字段上限），同样报 **`rc=5 OVERFLOW`** 并原子丢弃临时文件、不留输出文件。
-- `merge` 默认（不带 `--op`，在 21c 切换到统一执行器后）的键值结果必须与 Phase 20 之前参考合并结果一致（`--op sum` 等价于默认合并数学）。
+- **`merge` 默认收敛（21c 已实施）**：不带 `--op` 且未走下方显式兼容分支的 `merge`（包括 `--merge-mode auto|memory|streaming`）
+  统一路由到流式 `Op::Sum`（`src/algebra`）执行器，与 `merge --op sum` 的**合并数学（键集合与精确 `u64` count）完全一致**，
+  v2 输出与 Phase 20 前参考合并字节级一致，v2 输出默认仍为 `--format-version` 或 `2`（保持 Phase 20 CLI 默认与 `gate_bin_v2` 钉版契约），
+  `--format-version 3` 输出精确 `u64`（`5e9` 等 `>u32` 计数无损）。
+  - `--merge-mode` 与 `--max-memory`（合法性校验）、`--temp-dir` 参数继续接受；统一流式路径使用 `AtomicFileWriter` 在目标同目录原子暂存。
+  - 唯一保留的显式兼容分支：`merge --use-prefix-cache` 在**全 v2 输入且 v2 输出**时保留其历史混合 canonical 自动 canonicalize 后求和路由
+    （该行为被不可修改的审计上游契约 `POS_MERGE_MC_PREFIX_CACHE_EXACT` 以及集成测试显式锁定）；`--use-prefix-cache` 在 v3 输入或
+    v3 输出时也走统一流式 `Op::Sum` 执行器（要求输入 canonical 一致，混 canonical 按 `INPUT_INVALID` 拒绝）。
+  - 库级 `RKDatabase::merge_databases*`（`MergeConfig` 准入控制与路由选择）供 PyO3 `PyDatabase.merge`（`MERGE-04` 契约测试锁定路由副作用）使用，不在 21c 改动。
 
 ## 10. Golden JSON 文件结构与自洽契约
 
