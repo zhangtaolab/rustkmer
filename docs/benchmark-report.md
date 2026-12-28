@@ -185,6 +185,23 @@
 | 复合 AST (`algebra`) vs 4 步分步 `merge`/`filter` | wall 中位：复合 1.705s / 分步 5.245s（加速 3.0762×） | 键值 100% 相同：True（distinct=38856715） | True |
 | 50 库 `popcount(40, sum(...))` 标签位集抽验 | 匹配核心键数：37107526；抽样逐位核验 `200` 键 | 与逐库 `rustkmer query` 标签不一致数：0 | True |
 
+## 8. Phase 22 A4 跨架构与双内存模式并列报告（x86_64 / aarch64 分表）
+
+本节由 `scripts/bench/render_report.py` 从 `scripts/bench/baselines/p22_a4_modes_<arch>.json` 机械生成；基准脚本为 `scripts/bench/p22_a4_modes_bench.py`（两端各自在原生 CPU 上执行，同一随机种子确定性生成输入 FASTQ、统一 ABBA 顺序和计数正确性准入门 `count_pass`）。
+
+工具与模式适用场景并列说明（`estimate` 估算模式按规划推迟至 1.2 补入）：
+
+| 工具 / 模式 | 适用场景与参数口径 |
+| --- | --- |
+| RK 内存充足（默认 `countengine`） | 内存预算充足（≥ 物理可用 RAM 一半以上）时的最快精确计数；输出 RKDB v3，支持后续 query/代数/互导 |
+| RK `--memory <B>`（严格预算外存桶模式） | 内存受限主机或严格 cgroup 限制环境；给定硬预算（最小 4 MiB），递归叶分治保持峰值 RSS 受控；自动路由外存预算执行器并强制排序 |
+| Jellyfish 2.3.x | 经典 k-mer 计数基线；需显式 `-s` 槽数网格寻优，`-s` 为哈希槽数预分配而非内存上限；`-m` 指定 k |
+| KMC 3.2.4 | 大基因组快速磁盘/内存计数；参数 `-ci1 -cs1000000` 保留 singleton 且避免 30,732 截断，磁盘外存参数 `-sm` |
+| meryl 1.4.2 | Merqury 生态与计数/集合代数；`memory=<GB>` 控制预算，`count` 为 canonical（内部代表元字母序为 ACTG，脚本已归一到标准 ASCII canonical 比对） |
+| FastK 1.2 | FastK 生态与 Smudgeplot 上游 k-mer 表/覆盖对提取；`-k` 指定 k 长 |
+
+*当前已归档架构：无；待补齐原生测量归档：['x86_64', 'aarch64']（绝不使用 QEMU 模拟计时填充原生架构数据）。*
+
 ---
 
 ## 附录：Phase-12 合并验证机械报告（原文保留）

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -413,6 +414,99 @@ def render_p21_section(path: Path) -> list[str]:
     return lines
 
 
+def render_p22_a4_section(base: Path) -> list[str]:
+    paths = [
+        (p := base / f"p22_a4_modes_{arch}.json")
+        for arch in ("x86_64", "aarch64")
+    ]
+    existing = [(arch, p) for arch, p in zip(("x86_64", "aarch64"), paths) if p.exists()]
+    lines = ["## 8. Phase 22 A4 跨架构与双内存模式并列报告（x86_64 / aarch64 分表）", ""]
+    lines += [
+        "本节由 `scripts/bench/render_report.py` 从 `scripts/bench/baselines/p22_a4_modes_<arch>.json` 机械生成；"
+        "基准脚本为 `scripts/bench/p22_a4_modes_bench.py`（两端各自在原生 CPU 上执行，同一随机种子确定性生成输入 FASTQ、统一 ABBA 顺序和计数正确性准入门 `count_pass`）。",
+        "",
+        "工具与模式适用场景并列说明（`estimate` 估算模式按规划推迟至 1.2 补入）：",
+        "",
+    ]
+    lines += _table(
+        ["工具 / 模式", "适用场景与参数口径"],
+        [
+            ["RK 内存充足（默认 `countengine`）", "内存预算充足（≥ 物理可用 RAM 一半以上）时的最快精确计数；输出 RKDB v3，支持后续 query/代数/互导"],
+            ["RK `--memory <B>`（严格预算外存桶模式）", "内存受限主机或严格 cgroup 限制环境；给定硬预算（最小 4 MiB），递归叶分治保持峰值 RSS 受控；自动路由外存预算执行器并强制排序"],
+            ["Jellyfish 2.3.x", "经典 k-mer 计数基线；需显式 `-s` 槽数网格寻优，`-s` 为哈希槽数预分配而非内存上限；`-m` 指定 k"],
+            ["KMC 3.2.4", "大基因组快速磁盘/内存计数；参数 `-ci1 -cs1000000` 保留 singleton 且避免 30,732 截断，磁盘外存参数 `-sm`"],
+            ["meryl 1.4.2", "Merqury 生态与计数/集合代数；`memory=<GB>` 控制预算，`count` 为 canonical（内部代表元字母序为 ACTG，脚本已归一到标准 ASCII canonical 比对）"],
+            ["FastK 1.2", "FastK 生态与 Smudgeplot 上游 k-mer 表/覆盖对提取；`-k` 指定 k 长"],
+        ],
+    )
+    if len(existing) < 2:
+        present = [arch for arch, _ in existing]
+        missing = [arch for arch in ("x86_64", "aarch64") if arch not in present]
+        lines += [f"*当前已归档架构：{present if present else '无'}；待补齐原生测量归档：{missing}（绝不使用 QEMU 模拟计时填充原生架构数据）。*", ""]
+
+    shas = {arch: json.loads(p.read_text()).get("input", {}).get("sha256") for arch, p in existing}
+    if len(shas) == 2:
+        same = shas["x86_64"] == shas["aarch64"] and shas["x86_64"]
+        lines += [
+            f"- 跨架构输入 SHA-256：x86_64 `{_s(shas['x86_64'])[:16]}…`，aarch64 `{_s(shas['aarch64'])[:16]}…`；两端输入字节完全一致：`{_s(bool(same))}`。",
+            "",
+        ]
+
+    for idx, (arch, p) in enumerate(existing, start=1):
+        d = json.loads(p.read_text())
+        host = d.get("host", {})
+        params = d.get("params", {})
+        tools = d.get("tools", {})
+        best_jf = d.get("best_jf_arm")
+        lines += [
+            f"### 8.{idx} `{arch}` 分表（原生 `{_s(host.get('machine'))}`，threads=`{_s(params.get('threads'))}`）",
+            "",
+            f"- 输入：`{_s(d.get('input', {}).get('n_reads'))}` 条 `{_s(d.get('input', {}).get('read_len'))}` bp reads（基因组长度 `{_s(d.get('input', {}).get('genome_bp'))}` bp，seed=`{_s(d.get('input', {}).get('seed'))}`），`k={_s(params.get('k'))}`，canonical=`{_s(params.get('canonical'))}`，ABBA `blocks={_s(params.get('blocks'))}`（每臂 `n={_s(params.get('n_reps_per_arm'))}`）。",
+            f"- 工具版本：RK `{_s(tools.get('rustkmer'))}`；JF `{_s(tools.get('jellyfish'))}`；KMC `{_s(tools.get('kmc'))}`；meryl `{_s(tools.get('meryl'))}`；FastK `{_s(tools.get('fastk'))}`。",
+            f"- **`count_pass_all`（全臂 distinct 与总观测数相等 + ≥4,000 抽样键精确核对）：`{_s(d.get('count_pass_all'))}`**；最优 JF 臂：`{_s(best_jf)}`。",
+            "",
+        ]
+        arms = d.get("arms", {})
+        rk_base = (arms.get("rk_in_memory") or {}).get("wall_median_s")
+        rk_base_rss = (arms.get("rk_in_memory") or {}).get("maxrss_median_gib")
+
+        def order_key(name: str) -> tuple[int, str]:
+            if name == "rk_in_memory":
+                return (0, name)
+            if name.startswith("rk_memory_"):
+                return (1, name)
+            return (2, name)
+
+        rows = []
+        for name in sorted(arms, key=order_key):
+            s = arms[name]
+            if name == "rk_in_memory":
+                kind_label = "RK 内存充足"
+            elif name.startswith("rk_memory_"):
+                b = next((x for x in (params.get("memory_budgets_rk") or []) if re.sub(r"[^A-Za-z0-9]", "", x) == name[len("rk_memory_"):]), name[len("rk_memory_"):])
+                kind_label = f"RK `--memory {b}` 严格预算"
+            else:
+                kind_label = "对标工具"
+            wr = (s.get("wall_median_s") / rk_base) if (s.get("wall_median_s") is not None and rk_base) else None
+            rr = (s.get("maxrss_median_gib") / rk_base_rss) if (s.get("maxrss_median_gib") is not None and rk_base_rss) else None
+            rows.append([
+                name,
+                kind_label,
+                s.get("n"),
+                s.get("wall_median_s"),
+                f"{_s(s.get('wall_min_s'))}–{_s(s.get('wall_max_s'))}",
+                s.get("maxrss_median_gib"),
+                round(wr, 3) if wr is not None else "n/a",
+                round(rr, 3) if rr is not None else "n/a",
+                s.get("count_pass"),
+            ])
+        lines += _table(
+            ["臂", "模式类别", "n", "wall 中位 (s)", "wall min–max (s)", "maxrss 中位 (GiB)", "wall 比 vs RK 内存充足", "RSS 比 vs RK 内存充足", "count_pass"],
+            rows,
+        )
+    return lines
+
+
 def render_text(baselines_dir: Path | None = None) -> str:
     base = Path(baselines_dir) if baselines_dir is not None else DEFAULT_BASELINES
     mt_paths = sorted((base / "multi_tool").glob("*.json")) if (base / "multi_tool").exists() else []
@@ -430,6 +524,7 @@ def render_text(baselines_dir: Path | None = None) -> str:
     lines += render_baseline_summary(base / "benchmark_soa_table_n6.json", "5. SoA 紧凑表基线（benchmark_soa_table_n6.json）")
     lines += render_p20_exit_section(base / "benchmark_p20_exit.json")
     lines += render_p21_section(base / "p21_algebra_g10.json")
+    lines += render_p22_a4_section(base)
 
     mech = base / "phase12_merge_mechanical_report.md"
     if mech.exists():

@@ -99,7 +99,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/ci/build_pyrustkmer_alias.py --version 0.6.0 --out-dir release_alias
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          python3 scripts/ci/build_pyrustkmer_alias.py --version "$VERSION" --out-dir release_alias
           WHEEL="$(ls pyo3/target/wheels/rustkmer-*.whl | head -1)"
           python3 scripts/ci/test_alias_upgrade.py --rustkmer-wheel "$WHEEL" --work-dir "${{ runner.temp }}/alias_preflight"
 
@@ -183,7 +184,13 @@ jobs:
           lines = [
               f"## rustkmer {v}",
               "",
-              "Pure-Rust k-mer counting, querying and genome profiling (M1 `0.6.0`).",
+              "Pure-Rust k-mer counting, querying, algebra, interoperability and genome profiling (M2).",
+              "",
+              "### Highlights in this release",
+              "- Bidirectional Jellyfish `.jf` interop and KMC `.kmc_pre/.kmc_suf` reading (`convert`, `--db-format auto` on query/histogram/stats/dump/info).",
+              "- Pure-Rust zstd multi-frame reading, magic-first gzip/bz2/xz/zst sniffing, `@list`/`--file-list`/comma/stdin inputs, "
+              "`query --per-read`, and `dump --format fasta` (sequence-level export).",
+              "- Local workflow wrappers ready out of the box: `examples/snakemake/` and nf-core-style `modules/local/` + `examples/nextflow/`.",
               "",
               "### Artifacts",
               "- Static musl single-file Linux binaries: `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` "
@@ -199,8 +206,14 @@ jobs:
               "default `profile` without `--lambda`) recovers haploid length `~154.97 Mbp` with `grade=high` "
               "and finite CI; 50/50 pre-registered held-out synthetic diploid truth cases and 8/8 polyploid extension "
               "cases pass (`scripts/verify_profile_truth_gate.py`).",
-              "- Additional public real datasets toward target >=3 within the 10-workday timebox are tracked in "
-              "<https://github.com/zhangtaolab/rustkmer/issues/29> for `0.6.1` follow-up.",
+              "- Multi-species consistency and methodology notes: `docs/methodology-and-benchmarks.md` and "
+              "`docs/species-consistency-report.md` (archived in the repository and attached to the Zenodo release snapshot when available).",
+              "",
+              "### Packaging and archival follow-up status (non-blocking post-release checks)",
+              "- Bioconda recipe (`packaging/bioconda/meta.yaml`) is rendered against the release source tarball; upstream "
+              "`bioconda-recipes` PR review follows release publication (own-channel four-platform fallback tracked per plan A1).",
+              "- Zenodo DOI verification and snapshot archiving run as an independent non-blocking post-release job "
+              "(`zenodo-post-archive`); a maintainer can re-run `scripts/ci/zenodo_post_release.py supplement` with `ZENODO_TOKEN` if needed.",
           ]
           open("release_notes.md", "w", encoding="utf-8").write("\n".join(lines) + "\n")
           PY
@@ -483,7 +496,7 @@ jobs:
       - name: Authenticate to crates.io via OIDC
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
-      - name: cargo publish 0.6.0
+      - name: cargo publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
@@ -520,3 +533,63 @@ jobs:
           rattler-build --version
       - name: rattler-build build and run recipe tests (rustkmer --version)
         run: rattler-build build --recipe recipe/meta.yaml -c conda-forge --output-dir "${{ runner.temp }}/rb_out"
+
+  zenodo-post-archive:
+    name: Zenodo DOI post-release verification & snapshot archive (non-blocking)
+    # Plan Phase 22 (A3): DOI minting is an asynchronous consequence of the GitHub Release + Zenodo webhook,
+    # never a pre-release blocking gate. Runs only after github-release succeeds and never blocks publishing.
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    needs: [github-release]
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify release & concept DOIs and archive snapshot docs (non-blocking)
+        id: verify
+        continue-on-error: true
+        env:
+          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 scripts/ci/zenodo_post_release.py verify \
+            --version "$VERSION" \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${{ github.repository }}" \
+            --commit "${{ github.sha }}" \
+            --timeout-minutes 30 \
+            --poll-interval-s 60 \
+            --report-json zenodo_post_release_report.json
+
+      - name: Trigger supplementary deposit retry on verification failure
+        if: steps.verify.outcome != 'success'
+        continue-on-error: true
+        env:
+          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 scripts/ci/zenodo_post_release.py supplement \
+            --version "$VERSION" \
+            --tag "${GITHUB_REF_NAME}" \
+            --repo "${{ github.repository }}" \
+            --report-json zenodo_supplement_report.json || true
+          echo "::warning::Zenodo post-release DOI/snapshot check required supplementary retry; release is already published and NOT blocked. Maintainer can re-run 'python3 scripts/ci/zenodo_post_release.py supplement --version $VERSION --repo ${{ github.repository }}' with ZENODO_TOKEN if needed."
+
+      - name: Upload Zenodo verification reports as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zenodo-post-release-report-${{ github.ref_name }}
+          path: |
+            zenodo_post_release_report.json
+            zenodo_supplement_report.json
+          if-no-files-found: warn
