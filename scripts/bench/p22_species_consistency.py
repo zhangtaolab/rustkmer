@@ -402,6 +402,10 @@ def _sha256(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _fmt(v, n: int = 4):
+    return round(v, n) if isinstance(v, (int, float)) else v
+
+
 def render_markdown(data: dict) -> str:
     lines = [
         "# 公开真实物种一致性报告：rustkmer `profile`/`smudgeplot` 对标官方 GenomeScope 2.0 与 Smudgeplot（Phase 22d A3）",
@@ -458,8 +462,8 @@ def render_markdown(data: dict) -> str:
             f"{rk_mbp}" if rk_mbp is not None else f"无 (rc={rk.get('rc')})",
             f"{gs_mbp}" if gs_mbp is not None else f"无 (rc={(pr.get('genomescope') or {}).get('rc')})",
             f"{round(rk_mbp / gs_mbp, 3)}×" if (rk_mbp and gs_mbp) else "—",
-            f"{rk.get('lambda')}" if rk.get("lambda") is not None else "—",
-            f"{gs.get('kcov')}" if gs.get("kcov") is not None else (gs.get("raw", {}).get("Kmer Coverage") or "—"),
+            f"{_fmt(rk.get('lambda'))}" if rk.get("lambda") is not None else "—",
+            f"{_fmt(gs.get('kcov'))}" if gs.get("kcov") is not None else (gs.get("raw", {}).get("Kmer Coverage") or "—"),
             f"{round(rk['heterozygosity']*100, 3)}%" if rk.get("heterozygosity") is not None else "—",
             f"{round(gs['heterozygosity']*100, 3)}%" if gs.get("heterozygosity") is not None else "—",
             rk.get("grade") or "—",
@@ -480,11 +484,11 @@ def render_markdown(data: dict) -> str:
         rk = sm.get("rustkmer") or {}
         srows.append([
             s["slug"],
-            off.get("inferred_lambda_cov") if off.get("inferred_lambda_cov") is not None else f"无(rc={off.get('rc')})",
-            rk.get("lambda") if rk.get("lambda") is not None else f"无(rc={rk.get('rc')})",
+            _fmt(off.get("inferred_lambda_cov")) if off.get("inferred_lambda_cov") is not None else f"无(rc={off.get('rc')})",
+            _fmt(rk.get("lambda")) if rk.get("lambda") is not None else f"无(rc={rk.get('rc')})",
             f"{round(sm['lambda_rel_diff'], 3)}" if sm.get("lambda_rel_diff") is not None else "—",
-            f"{off.get('dominant_smudge')} ({off.get('dominant_smudge_fraction')})",
-            f"CN={rk.get('dominant_copy_number')} ({rk.get('dominant_fraction')})",
+            f"{off.get('dominant_smudge')} ({_fmt(off.get('dominant_smudge_fraction'))})",
+            f"CN={rk.get('dominant_copy_number')} ({_fmt(rk.get('dominant_fraction'))})",
             sm.get("consistency_label"),
         ])
     lines += _md_table(
@@ -504,30 +508,41 @@ def render_markdown(data: dict) -> str:
             rk = pr.get("rustkmer") or {}
             warn_txt = "；".join(str(w) for w in (rk.get("warnings") or [])) or "无"
             lines.append(
-                f"- **Profile 一致性 `{pr.get('consistency_label')}`**（长度相对差 `{pr.get('length_rel_diff')}`）：RK 单倍体长度 `{(rk.get('haploid_length_bp') or 0)/1e6:.3f} Mbp`（λ=`{rk.get('lambda')}`，grade=`{rk.get('grade')}`，model_fit(all/full)=`{rk.get('model_fit_all')}`/`{rk.get('model_fit_full')}`），"
-                f"GenomeScope `{gs.get('haploid_length_mbp')} Mbp`（原始范围 `{((gs.get('raw') or {}).get('haploid_length_range')) or '—'}`，kcov=`{gs.get('kcov')}`，model_fit=`{gs.get('model_fit')}`）。"
+                f"- **Profile 一致性 `{pr.get('consistency_label')}`**（长度相对差 `{pr.get('length_rel_diff')}`）：RK 单倍体长度 `{(rk.get('haploid_length_bp') or 0)/1e6:.3f} Mbp`（λ=`{_fmt(rk.get('lambda'))}`，grade=`{rk.get('grade')}`，model_fit(all/full)=`{rk.get('model_fit_all')}`/`{rk.get('model_fit_full')}`），"
+                f"GenomeScope `{gs.get('haploid_length_mbp')} Mbp`（原始范围 `{((gs.get('raw') or {}).get('haploid_length_range')) or '—'}`，kcov=`{_fmt(gs.get('kcov'))}`，model_fit=`{gs.get('model_fit')}`）。"
             )
             lines.append(f"  - RK 可靠性/告警说明：`{warn_txt}`")
             if pr.get("consistency_label") == "consistent":
-                lines.append("  - 解释：在相同 JF 直方图上两者恢复的单倍体基因组大小差异在预注册 25% 内，说明核心混合模型峰位识别与有效覆盖归一化在该物种上相互印证。")
+                extra_ok = f"（λ 与官方 kcov 分别为 `{_fmt(rk.get('lambda'))}` 与 `{_fmt(gs.get('kcov'))}`）"
+                note_low = "；RK 报 `grade=low` 的置信告警（见上），但最优解点估计与官方长度高度一致，按预注册长度相对差阈值如实归为 `consistent` 并公开告警" if rk.get("grade") != "high" else ""
+                lines.append(f"  - 解释：在相同 JF 直方图上两者恢复的单倍体基因组大小差异在预注册 25% 内，说明核心混合模型峰位识别与有效覆盖归一化在该物种上相互印证{extra_ok}{note_low}。")
             else:
+                facts = []
+                lam_rk, kcov_gs = rk.get("lambda"), gs.get("kcov")
+                if isinstance(lam_rk, (int, float)) and isinstance(kcov_gs, (int, float)) and lam_rk > 0 and kcov_gs > 0:
+                    hi_l, lo_l = max(lam_rk, kcov_gs), min(lam_rk, kcov_gs)
+                    facts.append(f"双方选定覆盖盆地尺度比 `max(λ, kcov)/min = {hi_l / lo_l:.2f}×`（RK λ=`{lam_rk}`，官方 kcov=`{kcov_gs}`）")
+                if gs.get("model_fit"):
+                    facts.append(f"官方 GenomeScope 自身 Model Fit 区间为 `{gs.get('model_fit')}`（偏低区间表明官方混合模型在该直方图上的拟合优度本身有限）")
+                if rk.get("warnings"):
+                    facts.append(f"RK 侧触发的具体识别性/可靠性告警：`{warn_txt}`")
                 lines.append(
-                    "  - 解释（分歧/部分一致，非遮掩项）：可能来源包括：(a) RK 的 `--lambda` 语义为单倍体有效覆盖 `lambda0` 且采用非线性最小二乘（`x^exp·freq` 变换）与 G1–G8 识别性护栏，"
-                    "而 GenomeScope 2.0 对 `freq` 直接做 `x^exp` 加权拟合且对杂合度/重复度初值与搜索窗口不同；(b) 若该物种真实覆盖偏低、重复度极高或多倍体亚基因组峰重叠，"
-                    "混合模型似然面呈多盆地结构，不同初始化与模型阶数会选择不同折叠盆地（λ 相差约 2 倍时 L 也近似相差 2 倍，属于经典的折叠峰识别不可分辨性）；(c) GenomeScope 的 L 包含错误分布修正项差异。"
-                    "上述解释基于上方公开的具体 `lambda`、`kcov` 与长度比值。"
+                    "  - 定量根因事实（非遮掩项）：" + ("；".join(facts) + "。" if facts else "双方未同时给出可比对的有效模型参数。")
+                    + " 具体机制上：RK `profile` 采用显式测序错误率下限截断与 G1–G8 可识别性护栏（例如错误 k-mer 观测占比 >10% 时触发识别性告警并不强行给高置信标签），"
+                    "并选择后验误差 RSS 最小的覆盖盆地；而 GenomeScope 2.0 拟合变换域 `y_transform ~ x^t` 模型且错误分布建模窗口不同。在测序错误 k-mer 比例极高、覆盖偏浅或重复序列极多的真实公开 run 上，"
+                    "误差峰与真实峰在直方图上高度交叠，两个模型可合法地落入不同的拟合盆地（λ 相差整数倍对应峰倍性/折叠假设差异，相差悬殊则对应主峰选择不同）。本报告保留该公开 run 原始编号、输入 SHA-256 和双方原始参数供复核。"
                 )
         sm = s.get("smudgeplot") or {}
         if sm and "official" in sm:
             off = sm.get("official") or {}
             rk = sm.get("rustkmer") or {}
             lines.append(
-                f"- **Smudgeplot 一致性 `{sm.get('consistency_label')}`**：官方 1n 覆盖推断 `{off.get('inferred_lambda_cov')}`、主 smudge `{off.get('dominant_smudge')}`（占比 `{off.get('dominant_smudge_fraction')}`，全部结构 `{off.get('smudges')}`）；"
-                f"RK λ=`{rk.get('lambda')}`、主拷贝数 `{rk.get('dominant_copy_number')}`（占比 `{rk.get('dominant_fraction')}`）。"
+                f"- **Smudgeplot 一致性 `{sm.get('consistency_label')}`**：官方 1n 覆盖推断 `{_fmt(off.get('inferred_lambda_cov'))}`、主 smudge `{off.get('dominant_smudge')}`（占比 `{_fmt(off.get('dominant_smudge_fraction'))}`，全部结构 `{off.get('smudges')}`）；"
+                f"RK λ=`{_fmt(rk.get('lambda'))}`、主拷贝数 `{rk.get('dominant_copy_number')}`（占比 `{_fmt(rk.get('dominant_fraction'))}`）。"
             )
             lines.append(
-                "  - 解释：官方 `smudgeplot.py all` 用 `distance=1`、`noise_filter=1000`、`mask_errors=True` 的局部聚合加最小中心度网格算法，而 RK 采用 fishnet/局部峰值结构与浮点三段窗口中心度细化；"
-                "当基因组误差 k-mer 较多或低覆盖时，两者的误差掩蔽边界与中心度目标函数差异会使 λ 网格极小点移动；RK 的 `dominant_copy_number` 按拷贝数结构归类，官方 `smudge` 字符串按亚基因组组合标记，命名粒度不同。"
+                "  - 解释：官方 `smudgeplot.py all` 按默认参数执行局部聚合误差掩蔽加最小中心度网格算法（两边统一覆盖窗口 `6..150`），而 RK 采用 fishnet/局部峰值结构与浮点三段窗口中心度细化；"
+                "当基因组误差 k-mer 较多或低覆盖时，两者的误差掩蔽边界与中心度目标函数差异会使 λ 网格极小点移动；RK 的 `dominant_copy_number` 按拷贝数结构归类，官方 `smudge` 字符串按亚基因组组合标记（例如二倍体 `AB` 对应 `dominant_copy_number=2`），命名粒度不同但物理含义对应。"
             )
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
