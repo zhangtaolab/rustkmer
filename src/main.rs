@@ -102,21 +102,7 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
         rustkmer::cli::args::Commands::Count { .. } => {
             rustkmer::cli::commands::count::execute_count(&args)?;
         }
-        rustkmer::cli::args::Commands::Query {
-            database: _,
-            kmers: _,
-            sequence: _,
-            batch: _,
-            output: _,
-            interactive: _,
-            load: _,
-            no_load: _,
-            only_present: _,
-            format: _,
-            invalid_key_policy: _,
-            unique_keys: _,
-            db_format: _,
-        } => {
+        rustkmer::cli::args::Commands::Query { .. } => {
             rustkmer::cli::commands::query::execute_query(&args)?;
         }
         rustkmer::cli::args::Commands::Stats { .. } => {

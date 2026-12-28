@@ -17,6 +17,7 @@ pub enum CompressionType {
     Gzip,
     Bzip2,
     Xz,
+    Zstd,
 }
 
 impl CompressionType {
@@ -28,6 +29,7 @@ impl CompressionType {
                     "gz" => return CompressionType::Gzip,
                     "bz2" => return CompressionType::Bzip2,
                     "xz" => return CompressionType::Xz,
+                    "zst" | "zstd" => return CompressionType::Zstd,
                     _ => {}
                 }
             }
@@ -42,6 +44,7 @@ impl CompressionType {
             CompressionType::Gzip => "gzip",
             CompressionType::Bzip2 => "bzip2",
             CompressionType::Xz => "xz",
+            CompressionType::Zstd => "zstd",
         }
     }
 }
@@ -72,6 +75,16 @@ impl CompressedFileReader for DefaultCompressedFileReader {
             Some(CompressionType::Bzip2)
         } else if head.starts_with(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) {
             Some(CompressionType::Xz)
+        } else if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            Some(CompressionType::Zstd)
+        } else if head.len() >= 4
+            && (0x50..=0x5F).contains(&head[0])
+            && head[1] == 0x2a
+            && head[2] == 0x4d
+            && head[3] == 0x18
+        {
+            // Zstandard skippable frame magic (0x184D2A50..=0x184D2A5F) at stream start.
+            Some(CompressionType::Zstd)
         } else {
             None
         };
@@ -95,6 +108,12 @@ impl CompressedFileReader for DefaultCompressedFileReader {
             CompressionType::Xz => {
                 // Pure Rust XzReader (lzma-rust2): allow_multiple_streams=true.
                 let decoder = lzma_rust2::XzReader::new(base, true);
+                Box::new(io::BufReader::new(decoder))
+            }
+            CompressionType::Zstd => {
+                // Pure Rust ruzstd multi-frame reader (supports concatenated frames and
+                // skippable frames, rejects trailing garbage and truncated streams).
+                let decoder = crate::io::zstd::ZstdMultiFrameReader::new(base);
                 Box::new(io::BufReader::new(decoder))
             }
         };

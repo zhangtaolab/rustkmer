@@ -149,8 +149,23 @@ impl Stats {
 
 /// Execute the FASTQ audit command.
 pub fn execute_fastq_stats(args: FastqStatsArgs) -> Result<()> {
+    let raw_in: Vec<String> = args
+        .input
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let list_in: Vec<String> = args
+        .file_list
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let input_exp = crate::io::input_specs::expand_inputs(&raw_in, &list_in)
+        .map_err(|e| anyhow!(e.to_string()))?;
+    let input_files = &input_exp.paths;
+    let _stdin_keep = &input_exp.stdin_guard;
+
     validate_output(&args.output, args.overwrite)?;
-    for input in &args.input {
+    for input in input_files {
         let metadata = fs::metadata(input)
             .with_context(|| format!("Failed to inspect FASTQ input {}", input.display()))?;
         if !metadata.is_file() {
@@ -166,11 +181,11 @@ pub fn execute_fastq_stats(args: FastqStatsArgs) -> Result<()> {
     };
     let mut sampler =
         KmvSampler::new(kmer_length, KMV_SAMPLE_CAPACITY).map_err(|e| anyhow!(e.to_string()))?;
-    let mut per_file = Vec::with_capacity(args.input.len());
-    let mut file_hashes = Vec::with_capacity(args.input.len());
+    let mut per_file = Vec::with_capacity(input_files.len());
+    let mut file_hashes = Vec::with_capacity(input_files.len());
     let mut totals = Stats::default();
 
-    for input in &args.input {
+    for input in input_files {
         let input_file_sha256 = crate::report::sha256_file(input)?;
         let stats = read_stats(input, kmer_length, &mut sampler, mask)?;
         totals.add_file(&stats)?;

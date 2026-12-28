@@ -20,21 +20,27 @@ pub fn execute_dump(args: &Args) -> ProcessingResult<()> {
             database,
             output,
             db_format,
-        } => dump_database(database, output.as_deref(), *db_format),
+            format,
+        } => dump_database(database, output.as_deref(), *db_format, format),
         _ => Err(KmerError::ProcessingError("Invalid command for execute_dump".to_string()).into()),
     }
 }
 
-/// Dump database contents to text format
+/// Dump database contents to text or FASTA format.
 fn dump_database(
     database_path: &str,
     output_path: Option<&str>,
     db_format: crate::database::DbFormatArg,
+    out_format: &str,
 ) -> ProcessingResult<()> {
     let path = Path::new(database_path);
 
     if !path.exists() && !crate::database::kmc_format::kmc_files_exist(path) {
         return Err(KmerError::FileNotFound(database_path.to_string()).into());
+    }
+
+    if out_format == "fasta" {
+        return dump_fasta_database(path, output_path, db_format);
     }
 
     let format = crate::database::resolve_db_kind(path, db_format)?;
@@ -242,6 +248,63 @@ fn dump_external_database(
     Ok(())
 }
 
+/// Export k-mers as Jellyfish-compatible FASTA records (`>count` followed by the k-mer sequence).
+///
+/// Sequence-level export for alignment/inspection: re-ingesting this FASTA as reads does not
+/// reconstruct original k-mer multiplicities. For lossless count round-trips use `convert`.
+fn dump_fasta_database(
+    path: &Path,
+    output_path: Option<&str>,
+    db_format: crate::database::DbFormatArg,
+) -> ProcessingResult<()> {
+    // Validate and read all records up front so invalid/truncated inputs never emit partial FASTA.
+    let info = crate::database::pairs_io::read_db_summary_info_with_format(path, db_format)?;
+    let pairs = crate::database::pairs_io::read_db_pairs_u64_with_format(path, db_format)?;
+    let k = usize::from(info.kmer_size);
+
+    let write_body = |writer: &mut dyn Write| -> ProcessingResult<()> {
+        let mut buf = Vec::with_capacity(256 * 1024);
+        for &(key, count) in &pairs {
+            let seq = crate::kmer::encoding::decode_kmer_u128(key, k);
+            buf.extend_from_slice(format!(">{}\n{}\n", count, seq).as_bytes());
+            if buf.len() >= 256 * 1024 {
+                writer
+                    .write_all(&buf)
+                    .map_err(|e| ProcessingError::with_context("Failed to write FASTA dump", e))?;
+                buf.clear();
+            }
+        }
+        if !buf.is_empty() {
+            writer
+                .write_all(&buf)
+                .map_err(|e| ProcessingError::with_context("Failed to write FASTA dump", e))?;
+        }
+        Ok(())
+    };
+
+    if let Some(out) = output_path {
+        let mut atomic = crate::io::atomic::AtomicFileWriter::with_capacity(
+            Path::new(out),
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+            4 * 1024 * 1024,
+        )?;
+        write_body(&mut atomic)?;
+        atomic.commit()?;
+    } else {
+        let stdout = std::io::stdout();
+        let mut lock = BufWriter::new(stdout.lock());
+        write_body(&mut lock)?;
+        lock.flush()
+            .map_err(|e| ProcessingError::with_context("Failed to flush FASTA stdout", e))?;
+    }
+
+    eprintln!(
+        "Successfully dumped {} k-mers as FASTA (count in header; sequence-level export)",
+        pairs.len()
+    );
+    Ok(())
+}
+
 /// Dump a v3 database after full structural validation so corrupt inputs never emit partial rows.
 fn dump_v3_database(path: &Path, output_path: Option<&str>) -> ProcessingResult<()> {
     let reader = crate::database::format_v3::V3FileReader::open(path)?;
@@ -335,6 +398,7 @@ mod tests {
             good.to_str().unwrap(),
             Some(out.to_str().unwrap()),
             crate::database::DbFormatArg::Auto,
+            "text",
         )
         .unwrap();
         let dumped = std::fs::read_to_string(&out).unwrap();
@@ -352,6 +416,7 @@ mod tests {
             bad.to_str().unwrap(),
             Some(bad_out.to_str().unwrap()),
             crate::database::DbFormatArg::Auto,
+            "text",
         )
         .is_err());
         assert!(

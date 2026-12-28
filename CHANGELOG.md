@@ -16,6 +16,15 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Added — Phase 22b 输入 magic/zstd 扩展、列表与 stdin 输入、`query --per-read` 与 FASTA 导出
+
+- **纯 Rust zstd 多帧解码与 magic 优先嗅探**：新增维护活跃的纯 Rust `ruzstd = "0.9.1"`（`KillingSpark/zstd-rs`，MIT；非 dev 依赖仅纯 Rust `twox-hash`，零 C 依赖）与自研多帧包装器 `ZstdMultiFrameReader`（`src/io/zstd.rs`），支持拼接多帧、Skippable frame 跳过，限制最大窗口 64 MiB 防解压内存炸弹，对尾部垃圾、截断和坏 magic 明确报错。`DefaultCompressedFileReader`/`SequenceStream` 对 gzip/bz2/xz/zstd 全部按 magic 字节优先嗅探（覆盖伪装成 `.fq`/`.fa`/`.gz`/`.zst` 扩展名的文件），`count` 的序列格式判定改为解压后按内容首行首字节（`>`/`@`）嗅探，不再按扩展名强制拒绝；明文并行快速路径排除全部压缩 magic（含 zstd 与 skippable frame）。`.zst` 压缩写出不在 1.0 提供。
+- **统一输入列表与 stdin `-`**：新增 `src/io/input_specs.rs`，统一支持 `@list.txt` 与显式 `--file-list`（支持 `#` 注释与空行，list 内相对路径相对于 list 文件所在目录解析，list 内条目为字面值）、逗号分隔 `-i`（若整体指向已存在字面文件则优先不拆，兼容含逗号文件名）和 stdin `-`（全局至多一次，重复报 `rc=2`）。stdin 原始字节流式写入 RAII 临时普通文件后复用全部计数路径，其 `.rkdb` v3 `input_digests`（仅 `size`+`sha256`）与直接读该原始文件逐字节一致。接入 `count`（含 `countengine`、`bucket`/`--memory` 外存与 `compact`）、`histogram -i`、`fastq-stats -i`。
+- **`query --per-read` 与 `dump --format fasta`**：
+  - `query --per-read` 支持 `-s`（含 `-` stdin）、单个位置序列文件或 `--file-list`，输出 `read_id, total_valid_windows, matched_windows, matched_fraction, mean_count`（支持 `tsv`（带表头）/`json`/`csv`，`-f plain` 明确报 `rc=2`）；`--per-read-min-count` 指定命中阈值（默认 1）。有效窗口严格为全 A/C/G/T（大小写不敏感），含 `N` 或长度 `<k` 的窗口跳过，`total_valid_windows == 0` 时 `matched_fraction` 与 `mean_count` 均为 `0.0`。
+  - `dump --format fasta` 导出 Jellyfish `dump` 默认兼容格式（`>count` 换行 `sequence`），help 明确写明其为序列级导出、对 `count` 计数回读**非无损**（无损往返请用 `convert`）。
+- **测试与门禁**：离线 fixtures `tests/fixtures/input_formats/`（Python 3.14 标准库 `compression.zstd` 等生成多成员/多帧/skippable/伪装扩展名样本）与 `tests/input_extensions_tests.rs` 全部离线可跑；正式门禁脚本 `scripts/bench/p22_input_gates.py` 用独立 Python 暴力 `Counter`/逐 read 计算对拍全过。
+
 ### Added — Phase 22a `.jf`/KMC 互导与 `--db-format auto` 直接读取
 
 - **纯 Rust clean-room `.jf` 读写与 KMC 读取**：`src/database/jf_format.rs` 支持 Jellyfish `binary/sorted` 读取（任意合法 `1..=8` 字节计数宽、`k ∈ 1..=64`）与写出（按 `(matrix1.times(key) & (size-1), key)` 排序写记录，保证 `jellyfish dump`/`histo`/`query` 三者全部精确）；`src/database/kmc_format.rs` 支持 KMC `.kmc_pre/.kmc_suf`（`kmc_version` `0x200` 与 KMC1 `0` 排序格式，支持传前缀、`.kmc_pre` 或 `.kmc_suf` 路径，遵循 header `min_count`/`max_count` 语义），格式规范冻结于 `docs/implementation/phase-22-interop-release-plan.md`。

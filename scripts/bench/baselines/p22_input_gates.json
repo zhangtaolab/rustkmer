@@ -1,0 +1,118 @@
+{
+  "all_pass": true,
+  "gate": "p22_input_extensions_v1",
+  "generated_at_epoch": 1798475393.5905051,
+  "rk_binary": "/home/forrest/Github/rustkmer/target/release/rustkmer",
+  "rk_binary_sha256": "419d45733a8f76b9e3129eb83ed523bc5f25ad38503bd4709f2cb10efef282e9",
+  "rk_binary_sha256_at_finalize": "419d45733a8f76b9e3129eb83ed523bc5f25ad38503bd4709f2cb10efef282e9",
+  "rk_binary_sha256_unchanged": true,
+  "sections": {
+    "fasta_export": {
+      "checks": {
+        "fasta_file_output_equals_stdout": true,
+        "fasta_records_match_source_counts": true,
+        "help_discloses_fasta_non_lossless": true
+      },
+      "errors": [],
+      "pass": true
+    },
+    "formats_lists_stdin": {
+      "checks": {
+        "all_container_and_stdin_cases_match_python_counter": true,
+        "at_list_with_relative_paths_and_comments_exact": true,
+        "bucket_engine_zst_renamed_matches_oracle": true,
+        "comma_list_keys_and_bytes_identical": true,
+        "duplicate_stdin_rejected_nonzero": true,
+        "file_list_flag_relative_paths_exact": true,
+        "permuted_i_order_byte_identical_v3": true
+      },
+      "errors": [],
+      "pass": true,
+      "per_input_results": {
+        "bz2_named.gz:canonical=False": true,
+        "bz2_named.gz:canonical=True": true,
+        "gz_named.zst:canonical=False": true,
+        "gz_named.zst:canonical=True": true,
+        "multi.bz2:canonical=False": true,
+        "multi.bz2:canonical=True": true,
+        "multi.gz:canonical=False": true,
+        "multi.gz:canonical=True": true,
+        "multi.xz:canonical=False": true,
+        "multi.xz:canonical=True": true,
+        "multi.zst:canonical=False": true,
+        "multi.zst:canonical=True": true,
+        "plain.fa:canonical=False": true,
+        "plain.fa:canonical=True": true,
+        "plain.fq:canonical=False": true,
+        "plain.fq:canonical=True": true,
+        "single.zst:canonical=False": true,
+        "single.zst:canonical=True": true,
+        "skip.zst:canonical=False": true,
+        "skip.zst:canonical=True": true,
+        "stdin_bytes_match_bz2_named.gz:canonical=False": true,
+        "stdin_bytes_match_bz2_named.gz:canonical=True": true,
+        "stdin_bytes_match_gz_named.zst:canonical=False": true,
+        "stdin_bytes_match_gz_named.zst:canonical=True": true,
+        "stdin_bytes_match_multi.bz2:canonical=False": true,
+        "stdin_bytes_match_multi.bz2:canonical=True": true,
+        "stdin_bytes_match_multi.gz:canonical=False": true,
+        "stdin_bytes_match_multi.gz:canonical=True": true,
+        "stdin_bytes_match_multi.xz:canonical=False": true,
+        "stdin_bytes_match_multi.xz:canonical=True": true,
+        "stdin_bytes_match_multi.zst:canonical=False": true,
+        "stdin_bytes_match_multi.zst:canonical=True": true,
+        "stdin_bytes_match_plain.fa:canonical=False": true,
+        "stdin_bytes_match_plain.fa:canonical=True": true,
+        "stdin_bytes_match_plain.fq:canonical=False": true,
+        "stdin_bytes_match_plain.fq:canonical=True": true,
+        "stdin_bytes_match_single.zst:canonical=False": true,
+        "stdin_bytes_match_single.zst:canonical=True": true,
+        "stdin_bytes_match_skip.zst:canonical=False": true,
+        "stdin_bytes_match_skip.zst:canonical=True": true,
+        "stdin_bytes_match_xz_named.gz:canonical=False": true,
+        "stdin_bytes_match_xz_named.gz:canonical=True": true,
+        "stdin_bytes_match_zst_named.fq:canonical=False": true,
+        "stdin_bytes_match_zst_named.fq:canonical=True": true,
+        "stdin_bytes_match_zst_named.txt:canonical=False": true,
+        "stdin_bytes_match_zst_named.txt:canonical=True": true,
+        "stdin_v3_bytes_identical_to_file_multi.zst:canonical=False": true,
+        "stdin_v3_bytes_identical_to_file_multi.zst:canonical=True": true,
+        "stdin_v3_bytes_identical_to_file_plain.fq:canonical=False": true,
+        "stdin_v3_bytes_identical_to_file_plain.fq:canonical=True": true,
+        "stdin_v3_bytes_identical_to_file_single.zst:canonical=False": true,
+        "stdin_v3_bytes_identical_to_file_single.zst:canonical=True": true,
+        "xz_named.gz:canonical=False": true,
+        "xz_named.gz:canonical=True": true,
+        "zst_named.fq:canonical=False": true,
+        "zst_named.fq:canonical=True": true,
+        "zst_named.txt:canonical=False": true,
+        "zst_named.txt:canonical=True": true
+      }
+    },
+    "negative_corrupt_streams": {
+      "checks": {
+        "corrupt_zst_rejected_nonzero_without_partial_outputs": true,
+        "missing_at_list_rejected_nonzero": true
+      },
+      "errors": [],
+      "pass": true
+    },
+    "per_read": {
+      "checks": {
+        "contamination_profile_matches_expected_host_count": true,
+        "json_matches_python_brute_force": true,
+        "positional_sequence_input_matches": true,
+        "stdin_sequence_input_matches": true,
+        "tsv_matches_python_brute_force": true,
+        "zero_valid_windows_fraction_and_mean_are_zero": true
+      },
+      "errors": [],
+      "expected_host_reads_majority": 600,
+      "measured_reads_matching_host_majority": 600,
+      "pass": true
+    }
+  },
+  "src_worktree_clean_at_finalize": true,
+  "worktree_head": "f0574b85dfa2e32af4b42517c6196b51e188e710",
+  "worktree_head_at_finalize": "f0574b85dfa2e32af4b42517c6196b51e188e710"
+}

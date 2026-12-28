@@ -398,10 +398,15 @@ pub(crate) fn plain_parallel_candidate(path: &Path) -> Option<u64> {
     if read_exact_at_pos(&file, &mut head, 0).is_err() {
         return None;
     }
-    // gzip 1f 8b, bzip2 BZh, xz fd 37 7a 58 5a
+    // gzip 1f 8b, bzip2 BZh, xz fd 37 7a, zstd 28 b5 2f fd (and zstd skippable frame 5x 2a 4d 18)
     if head[0] == 0x1F && head[1] == 0x8B
         || &head[0..3] == b"BZh"
         || head[0] == 0xFD && head[1] == b'7'
+        || (head[0] == 0x28 && head[1] == 0xB5 && head[2] == 0x2F && head[3] == 0xFD)
+        || ((0x50..=0x5F).contains(&head[0])
+            && head[1] == 0x2A
+            && head[2] == 0x4D
+            && head[3] == 0x18)
     {
         return None;
     }

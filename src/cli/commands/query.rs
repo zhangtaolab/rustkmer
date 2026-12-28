@@ -38,11 +38,19 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
             invalid_key_policy,
             unique_keys,
             db_format,
+            per_read,
+            per_read_min_count,
+            file_list,
         } => {
             if let Err(errors) = validate_query_args(args) {
                 return Err(ProcessingError::invalid_input(errors.join("; ")));
             }
-            if kmers.is_empty() && sequence.is_none() && batch.is_none() && !*interactive {
+            if kmers.is_empty()
+                && sequence.is_none()
+                && batch.is_none()
+                && !*interactive
+                && !*per_read
+            {
                 return Err(ProcessingError::usage(
                     "Must specify k-mers, sequence file, batch file, or interactive mode",
                 ));
@@ -55,6 +63,31 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
                 *load || (!*no_load && (*interactive || sequence.is_some() || batch.is_some()));
             let mut db_query = UnifiedQueryReader::open_with_format(database, preload, *db_format)?;
             let db_info = db_query.get_info().clone();
+
+            if *per_read {
+                let seq_source = sequence.clone().or_else(|| {
+                    if kmers.len() == 1 {
+                        Some(kmers[0].clone())
+                    } else {
+                        None
+                    }
+                });
+                let mut raw_specs: Vec<String> = Vec::new();
+                if let Some(s) = seq_source {
+                    raw_specs.push(s);
+                }
+                let expansion = crate::io::input_specs::expand_inputs(&raw_specs, file_list)?;
+                let _stdin_keep = &expansion.stdin_guard;
+                handle_per_read_query(
+                    &mut db_query,
+                    output.as_deref(),
+                    &expansion.paths,
+                    &db_info,
+                    query_format,
+                    *per_read_min_count,
+                )?;
+                return Ok(());
+            }
 
             // Sequence mode streams directly to the output writer.
             if let Some(sequence_file) = sequence {
@@ -176,6 +209,149 @@ fn is_acgt_base(b: u8) -> bool {
 /// Stream FASTA/FASTQ sequence windows, skipping N/non-ACGT windows without emitting them.
 /// Window validity matches `fastq-stats` (`ACGT`/`acgt` only; lowercase windows counted
 /// and queried as uppercase k-mers).
+/// Per-read hit-rate mode: emit one summary row per FASTA/FASTQ record with fields
+/// `read_id, total_valid_windows, matched_windows, matched_fraction, mean_count`.
+///
+/// Semantics (SPEC frozen):
+/// - A window is valid iff its length is `k` and every base is A/C/G/T (case-insensitive;
+///   `N` or other characters skip the window). Sequences shorter than `k` have 0 valid windows.
+/// - A valid window is matched iff its database count `>= min_count` (default 1 = present).
+/// - `matched_fraction = matched_windows / total_valid_windows` (`0.0` when `total_valid_windows == 0`).
+/// - `mean_count = sum of DB counts over all valid windows / total_valid_windows` (`0.0` when 0).
+fn handle_per_read_query(
+    db_query: &mut UnifiedQueryReader,
+    output: Option<&str>,
+    paths: &[std::path::PathBuf],
+    db_info: &DatabaseHeader,
+    format: QueryFormat,
+    min_count: u64,
+) -> ProcessingResult<()> {
+    if matches!(format, QueryFormat::Plain) {
+        return Err(ProcessingError::usage(
+            "--per-read supports -f tsv, -f json, or -f csv (not -f plain)",
+        ));
+    }
+    let is_json = matches!(format, QueryFormat::Json);
+    let is_csv = matches!(format, QueryFormat::Csv);
+    let mut writer = open_writer(output)?;
+    let k = db_info.kmer_size as usize;
+    if k == 0 || k > 64 {
+        return Err(ProcessingError::invalid_input(format!(
+            "Unsupported database k={k} for --per-read"
+        )));
+    }
+
+    let mut out_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+    if is_json {
+        out_buf.extend_from_slice(b"[\n");
+    } else if is_csv {
+        out_buf.extend_from_slice(
+            b"read_id,total_valid_windows,matched_windows,matched_fraction,mean_count\n",
+        );
+    } else {
+        out_buf.extend_from_slice(
+            b"read_id\ttotal_valid_windows\tmatched_windows\tmatched_fraction\tmean_count\n",
+        );
+    }
+
+    let mut first_json_row = true;
+    for path in paths {
+        let mut stream = SequenceStream::open(path).map_err(|e| {
+            ProcessingError::invalid_input(format!(
+                "Failed to open --per-read sequence input {}: {}",
+                path.display(),
+                e
+            ))
+        })?;
+        let mut rec = crate::io::sequence_stream::SequenceRecord::default();
+        while stream.next_into(&mut rec)? {
+            let rid = rec.id().to_string();
+            let seq_upper = rec.seq().to_ascii_uppercase();
+            let mut total_valid: u64 = 0;
+            let mut matched: u64 = 0;
+            let mut sum_counts: u128 = 0;
+            if seq_upper.len() >= k {
+                for i in 0..=(seq_upper.len() - k) {
+                    let w = &seq_upper[i..i + k];
+                    if !w.iter().all(|b| matches!(b, b'A' | b'C' | b'G' | b'T')) {
+                        continue;
+                    }
+                    let ws = std::str::from_utf8(w).map_err(|_| {
+                        ProcessingError::invalid_input("window is not valid UTF-8 ASCII")
+                    })?;
+                    let cnt = db_query.query_kmer(ws)?.unwrap_or(0);
+                    total_valid += 1;
+                    if cnt >= min_count {
+                        matched += 1;
+                    }
+                    sum_counts = sum_counts.saturating_add(u128::from(cnt));
+                }
+            }
+            let frac: f64 = if total_valid > 0 {
+                matched as f64 / total_valid as f64
+            } else {
+                0.0
+            };
+            let mean: f64 = if total_valid > 0 {
+                sum_counts as f64 / total_valid as f64
+            } else {
+                0.0
+            };
+
+            if is_json {
+                if !first_json_row {
+                    out_buf.extend_from_slice(b",\n");
+                }
+                first_json_row = false;
+                let val = serde_json::json!({
+                    "read_id": rid,
+                    "total_valid_windows": total_valid,
+                    "matched_windows": matched,
+                    "matched_fraction": frac,
+                    "mean_count": mean,
+                });
+                let s = serde_json::to_string(&val).map_err(|e| {
+                    ProcessingError::invalid_input(format!("JSON serialization failed: {}", e))
+                })?;
+                out_buf.extend_from_slice(s.as_bytes());
+            } else if is_csv {
+                out_buf.extend_from_slice(
+                    format!("{},{},{},{},{}\n", rid, total_valid, matched, frac, mean).as_bytes(),
+                );
+            } else {
+                out_buf.extend_from_slice(
+                    format!(
+                        "{}\t{}\t{}\t{}\t{}\n",
+                        rid, total_valid, matched, frac, mean
+                    )
+                    .as_bytes(),
+                );
+            }
+
+            if out_buf.len() >= 256 * 1024 {
+                writer.write_all(&out_buf).map_err(|e| {
+                    ProcessingError::with_context("Failed to write per-read output", e)
+                })?;
+                out_buf.clear();
+            }
+        }
+    }
+
+    if is_json {
+        out_buf.extend_from_slice(b"\n]\n");
+    }
+    if !out_buf.is_empty() {
+        writer.write_all(&out_buf).map_err(|e| {
+            ProcessingError::with_context("Failed to write final per-read output", e)
+        })?;
+    }
+    writer
+        .flush()
+        .map_err(|e| ProcessingError::with_context("Failed to flush per-read output", e))?;
+    Ok(())
+}
+
+/// Stream FASTA/FASTQ sequence records via `SequenceStream` and emit k-mer counts in the requested format.
 fn handle_sequence_query(
     db_query: &mut UnifiedQueryReader,
     writer: &mut dyn Write,
@@ -303,6 +479,8 @@ pub fn validate_query_args(args: &Args) -> Result<(), Vec<String>> {
             interactive,
             load,
             no_load,
+            per_read,
+            file_list,
             ..
         } => {
             let mut errors = Vec::new();
@@ -329,6 +507,30 @@ pub fn validate_query_args(args: &Args) -> Result<(), Vec<String>> {
             }
             if batch.is_some() && sequence.is_some() {
                 errors.push("Cannot specify both batch file and sequence file".to_string());
+            }
+
+            if *per_read {
+                if batch.is_some() || *interactive {
+                    errors.push(
+                        "--per-read cannot be combined with -b/--batch or -i/--interactive"
+                            .to_string(),
+                    );
+                }
+                if sequence.is_none() && kmers.len() != 1 && file_list.is_empty() {
+                    errors.push(
+                        "--per-read requires -s <sequences> (or '-') or one positional sequence file or --file-list"
+                            .to_string(),
+                    );
+                }
+                if let Some(sf) = sequence {
+                    if sf.as_str() != "-" && !Path::new(sf).exists() {
+                        errors.push(format!("Sequence file not found: {}", sf));
+                    }
+                } else if kmers.len() == 1 && kmers[0] != "-" && !Path::new(&kmers[0]).exists() {
+                    errors.push(format!("Sequence file not found: {}", kmers[0]));
+                }
+            } else if !file_list.is_empty() {
+                errors.push("--file-list with query requires --per-read".to_string());
             }
 
             if errors.is_empty() {
@@ -362,6 +564,9 @@ mod tests {
                 invalid_key_policy: "zero".to_string(),
                 unique_keys: false,
                 db_format: crate::database::DbFormatArg::Auto,
+                per_read: false,
+                per_read_min_count: 1,
+                file_list: Vec::new(),
             },
         }
     }

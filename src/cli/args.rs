@@ -40,7 +40,7 @@ fn parse_profile_ploidy(value: &str) -> Result<usize, String> {
     ArgGroup::new("hist-source")
         .required(true)
         .multiple(false)
-        .args(["database", "input"])
+        .args(["database", "input", "file_list"])
 ))]
 pub struct HistogramArgs {
     /// Existing RKDB database (mutually exclusive with -i/--input)
@@ -71,13 +71,21 @@ pub struct HistogramArgs {
     /// Database container format for --database (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
     #[arg(long = "db-format", value_enum, default_value = "auto")]
     pub db_format: crate::database::DbFormatArg,
+
+    /// Read sequence input paths from a list file (one per line; mutually exclusive with --database)
+    #[arg(long = "file-list", value_name = "FILE")]
+    pub file_list: Vec<std::path::PathBuf>,
 }
 
 #[derive(ClapArgs, Debug, Clone)]
 pub struct FastqStatsArgs {
-    /// FASTQ files to audit, in reporting order (compression detected by extension)
-    #[arg(short = 'i', long, num_args = 1.., required = true)]
+    /// Sequence files to audit in reporting order (FASTA/FASTQ; compression sniffed by magic, format by content; supports .zst, @list, comma lists, stdin -)
+    #[arg(short = 'i', long, num_args = 1..)]
     pub input: Vec<std::path::PathBuf>,
+
+    /// Read additional input paths from a list file (one per line; '#' comments and blank lines ignored; relative paths resolve relative to list directory)
+    #[arg(long = "file-list", value_name = "FILE")]
+    pub file_list: Vec<std::path::PathBuf>,
 
     /// K-mer length used to count total and valid windows
     #[arg(short = 'k', long, value_parser = parse_profile_kmer_length)]
@@ -455,6 +463,10 @@ pub enum Commands {
         /// Refuse engine fallback: with --engine compact, error (exit code 4) if compact core capacity floor is unmet instead of falling back to DashMap
         #[arg(long = "strict-engine")]
         strict_engine: bool,
+
+        /// Read additional input sequence paths from a list file (one per line, `#` comments and blank lines ignored; relative paths resolve relative to the list file directory). -i also accepts `@list.txt`, comma-separated lists, and `-` for stdin (at most once).
+        #[arg(long = "file-list", value_name = "FILE", conflicts_with = "directory")]
+        file_list: Vec<String>,
     },
 
     /// Query k-mer counts from a database
@@ -509,9 +521,21 @@ pub enum Commands {
         /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
         #[arg(long = "db-format", value_enum, default_value = "auto")]
         db_format: crate::database::DbFormatArg,
+
+        /// Per-read hit-rate mode over FASTA/FASTQ records: output read_id, total_valid_windows, matched_windows, matched_fraction, mean_count per record (requires -s or a single positional sequence file, or --file-list; supports tsv/json/csv)
+        #[arg(long = "per-read")]
+        per_read: bool,
+
+        /// Minimum database count for a window to count as matched in --per-read mode (default 1 = present in DB)
+        #[arg(long = "per-read-min-count", default_value = "1", value_name = "N")]
+        per_read_min_count: u64,
+
+        /// Read sequence input paths from a list file for --per-read (one per line; '#' comments and blank lines ignored; relative paths resolve relative to list file directory)
+        #[arg(long = "file-list", value_name = "FILE")]
+        file_list: Vec<String>,
     },
 
-    /// Dump k-mer database to text or FASTA format
+    /// Dump k-mer database to text format or k-mer FASTA (non-lossless sequence-level export)
     Dump {
         /// Database file
         database: String,
@@ -523,6 +547,10 @@ pub enum Commands {
         /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
         #[arg(long = "db-format", value_enum, default_value = "auto")]
         db_format: crate::database::DbFormatArg,
+
+        /// Output format: text (`seq<TAB>count` with headers, inspectable) or fasta (Jellyfish-compatible `>count` then sequence per k-mer). FASTA export is for sequence alignment/inspection and is NOT lossless for count re-ingestion; use `convert` for lossless round-trips.
+        #[arg(short = 'f', long = "format", default_value = "text", value_parser = ["text", "fasta"])]
+        format: String,
     },
 
     /// Fuzzy query with wildcard support and mutation tolerance
@@ -816,6 +844,7 @@ impl Commands {
         match self {
             Commands::Count {
                 input,
+                file_list,
                 directory,
                 k,
                 threads,
@@ -823,8 +852,8 @@ impl Commands {
             } => {
                 let mut errors = Vec::new();
 
-                // Check if either input files or directory is provided
-                if input.is_empty() && directory.is_none() {
+                // Check if either input files, file-list, or directory is provided
+                if input.is_empty() && directory.is_none() && file_list.is_empty() {
                     errors.push(
                         "Either input files (-i) or directory (-d) must be specified".to_string(),
                     );
