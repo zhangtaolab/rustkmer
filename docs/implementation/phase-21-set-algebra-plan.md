@@ -108,11 +108,19 @@ Phase 21 的目标是把这些集合与算术语义收敛到**单一 k 路流式
      显式 `--use-prefix-cache` v2 兼容 canonicalize 分支与库级 `MergeConfig` 路由按上游审计和 PyO3 契约保留（见 §3.2）。
    - 已跑通全部 `tests/merge_*.rs`、`rkdb_v3_*`、`exit_codes_and_atomic_output_tests`、黄金测试、PyO3 277 项 pytest 与审计棘轮；
      新增 `tests/merge_unified_default_tests.rs` 和 `scripts/bench/p21c_meryl_jf_merge_gate.py`（真实 meryl 1.4.2 与 Jellyfish 对拍，含三方一致、`-L/-U`、`-j` 与 FASTQ 端到端）。
-4. **21d：标签 bitset、相似度与 G10 容器性能门禁 + 文档/CHANGELOG**
-   - 完成 `--labels`/`label-*`/`popcount`、`similarity`（JSON/文本输出）与 JF `-j` 数值对拍。
-   - 新增 `scripts/bench/p21_algebra_gates.py`（n≥5 ABBA，10/50 库 `sum`/`intersect`/`difference`，wall `≤0.7×` meryl、
-     RSS `≤0.5×` meryl），归档 JSON 到 `scripts/bench/baselines/` 并在 `render_report.py` 增加 `## 7. Phase 21` 渲染段，
-     同步更新 `docs/benchmark-report.md` 与 `CHANGELOG.md`。
+4. **21d（已交付实现与测试）：标签 bitset、大输入多核区间归并、G10 性能门禁与文档收尾**
+   - 按 SPEC §11 前置门，先将标签语义专章（§11.1–§11.6）、Python 位运算参考求值器、独立集合暴力 oracle 对拍与标签
+     golden（130 案例）作为独立提交冻结并跑绿 Python 测试，随后才编写 Rust 实现：`LabelOp`、`LabelBits`（256 位四字
+     `u64`，LSB-first 小端编码与未用高位清零）、`label-*`/`popcount` 算子及 `algebra`/`merge`/`filter` 的 `--labels`、
+     `--labels-out` CLI。全部 130 golden 在内存/落盘/TSV 三路对拍全过，800 随机标签 AST 对独立 `BTreeSet` oracle 全过。
+   - `similarity` 文本/`--json` 输出与 JF `merge -j` 在 21b/21c 已对拍一致（误差 `≤1e-5`）；大文件非标签合并启用多核
+     key 区间并行流式归并（保持单线程键值、字节与错误顺序一致）。
+   - 新增 `scripts/bench/p21_algebra_gates.py`（n=6/臂 ABBA，10/50 库 `sum`/`intersect`/`difference`），归档
+     `scripts/bench/baselines/p21_algebra_g10.json`（`all_pass=True`：wall 比 `0.0209–0.5916 ≤ 0.7`，RSS 比 `0.3169–0.3706 ≤ 0.5`，
+     全量 meryl 对拍 100% 一致，复合 AST wall `1.705s` 小于分步 `5.245s` 且键值 100% 相同，50 库标签位抽验 0 误差），
+     `render_report.py` 增加 `## 7. Phase 21` 渲染段并同步 `docs/benchmark-report.md`、CHANGELOG 与 `docs/user-guide/set-algebra.md`。
+   - 注：G10 在本机原生 meryl 1.4.2 环境执行（非容器内重跑，但使用与固定容器同包名的 `meryl-1.4.2-h59c66c8_0` 官方二进制
+     与默认参数；容器内 G10 可作为 Phase 22 发布前补充复核项）。
 
 ## 5. 本地测试优先与工程纪律（延续 Phase 20 规则）
 

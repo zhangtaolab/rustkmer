@@ -1,0 +1,752 @@
+{
+  "all_pass": true,
+  "binary_consistent_across_units": true,
+  "blocks": 3,
+  "composite_pass": true,
+  "composite_vs_stepwise": {
+    "composite_distinct": 38856715,
+    "expr": "at-least(2, subtract(sum(/tmp/p21_g10_cache/rk_db/lib_0.rkdb,/tmp/p21_g10_cache/rk_db/lib_1.rkdb,/tmp/p21_g10_cache/rk_db/lib_2.rkdb,/tmp/p21_g10_cache/rk_db/lib_3.rkdb,/tmp/p21_g10_cache/rk_db/lib_4.rkdb), union-max(/tmp/p21_g10_cache/rk_db/lib_5.rkdb,/tmp/p21_g10_cache/rk_db/lib_6.rkdb,/tmp/p21_g10_cache/rk_db/lib_7.rkdb,/tmp/p21_g10_cache/rk_db/lib_8.rkdb,/tmp/p21_g10_cache/rk_db/lib_9.rkdb)))",
+    "key_count_output_100pct_identical": true,
+    "n_composite": 6,
+    "n_stepwise": 6,
+    "pass": true,
+    "speedup_step_over_composite": 3.0762463343108504,
+    "stepwise_commands_count": 4,
+    "stepwise_distinct": 38856715,
+    "wall_composite_median_s": 1.705,
+    "wall_composite_strictly_shorter": true,
+    "wall_composite_values_s": [
+      1.69,
+      1.67,
+      1.79,
+      1.71,
+      1.7,
+      1.76
+    ],
+    "wall_stepwise_median_s": 5.245,
+    "wall_stepwise_values_s": [
+      5.25,
+      5.220000000000001,
+      5.24,
+      5.25,
+      5.3,
+      5.2
+    ]
+  },
+  "description": "Phase 21 set-algebra performance vs meryl 1.4.2 on 10/50 Benchmark-A-scale libraries, composite-vs-stepwise and 50-library label bitset verification",
+  "environment": {
+    "benchmark_a_library_spec": {
+      "benchmark_a_pinned_reference": {
+        "canonical": true,
+        "distinct": 36832270,
+        "k": 31,
+        "len_bp": 100,
+        "reads": 2000000,
+        "total_observations": 140000000
+      },
+      "canonical": true,
+      "core_reads": 1500000,
+      "k": 31,
+      "private_reads_per_library": 500000,
+      "read_len_bp": 100,
+      "reference_bp": 40000000,
+      "reference_seed": 20261228,
+      "total_reads_per_library": 2000000
+    },
+    "cpu_count": 20,
+    "machine": "aarch64",
+    "meryl_binary_sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+    "meryl_cli_note": "meryl 1.4.2 native default operator print (meryl defaults to 20 threads here; no artificial threads=/memory= throttling; non-count `output` asserts width<65 on this aarch64 build so native `print` to stdout file is used); correctness verified once per unit by external-sort merge-join on canonical-normalized full meryl output vs RK dump, and SHA-256 of all timed RK outputs checked equal to warm output",
+    "meryl_version": "meryl 1.4.2",
+    "release": "7.0.0-1027-nvidia",
+    "rustkmer_binary_sha256": "030d60f33ebb400626653e905a02ff8e7a26ee71e12c19074fb3fa5ec6ece6fa",
+    "sysname": "Linux",
+    "timer": "/usr/bin/time -v (GNU time; wall elapsed and Maximum resident set size)"
+  },
+  "g10_pass": true,
+  "gate": "G10",
+  "label_spotcheck": {
+    "expression": "popcount(40, sum(/tmp/p21_g10_cache/rk_db/lib_0.rkdb,/tmp/p21_g10_cache/rk_db/lib_1.rkdb,/tmp/p21_g10_cache/rk_db/lib_2.rkdb,/tmp/p21_g10_cache/rk_db/lib_3.rkdb,/tmp/p21_g10_cache/rk_db/lib_4.rkdb,/tmp/p21_g10_cache/rk_db/lib_5.rkdb,/tmp/p21_g10_cache/rk_db/lib_6.rkdb,/tmp/p21_g10_cache/rk_db/lib_7.rkdb,/tmp/p21_g10_cache/rk_db/lib_8.rkdb,/tmp/p21_g10_cache/rk_db/lib_9.rkdb,/tmp/p21_g10_cache/rk_db/lib_10.rkdb,/tmp/p21_g10_cache/rk_db/lib_11.rkdb,/tmp/p21_g10_cache/rk_db/lib_12.rkdb,/tmp/p21_g10_cache/rk_db/lib_13.rkdb,/tmp/p21_g10_cache/rk_db/lib_14.rkdb,/tmp/p21_g10_cache/rk_db/lib_15.rkdb,/tmp/p21_g10_cache/rk_db/lib_16.rkdb,/tmp/p21_g10_cache/rk_db/lib_17.rkdb,/tmp/p21_g10_cache/rk_db/lib_18.rkdb,/tmp/p21_g10_cache/rk_db/lib_19.rkdb,/tmp/p21_g10_cache/rk_db/lib_20.rkdb,/tmp/p21_g10_cache/rk_db/lib_21.rkdb,/tmp/p21_g10_cache/rk_db/lib_22.rkdb,/tmp/p21_g10_cache/rk_db/lib_23.rkdb,/tmp/p21_g10_cache/rk_db/lib_24.rkdb,/tmp/p21_g10_cache/rk_db/lib_25.rkdb,/tmp/p21_g10_cache/rk_db/lib_26.rkdb,/tmp/p21_g10_cache/rk_db/lib_27.rkdb,/tmp/p21_g10_cache/rk_db/lib_28.rkdb,/tmp/p21_g10_cache/rk_db/lib_29.rkdb,/tmp/p21_g10_cache/rk_db/lib_30.rkdb,/tmp/p21_g10_cache/rk_db/lib_31.rkdb,/tmp/p21_g10_cache/rk_db/lib_32.rkdb,/tmp/p21_g10_cache/rk_db/lib_33.rkdb,/tmp/p21_g10_cache/rk_db/lib_34.rkdb,/tmp/p21_g10_cache/rk_db/lib_35.rkdb,/tmp/p21_g10_cache/rk_db/lib_36.rkdb,/tmp/p21_g10_cache/rk_db/lib_37.rkdb,/tmp/p21_g10_cache/rk_db/lib_38.rkdb,/tmp/p21_g10_cache/rk_db/lib_39.rkdb,/tmp/p21_g10_cache/rk_db/lib_40.rkdb,/tmp/p21_g10_cache/rk_db/lib_41.rkdb,/tmp/p21_g10_cache/rk_db/lib_42.rkdb,/tmp/p21_g10_cache/rk_db/lib_43.rkdb,/tmp/p21_g10_cache/rk_db/lib_44.rkdb,/tmp/p21_g10_cache/rk_db/lib_45.rkdb,/tmp/p21_g10_cache/rk_db/lib_46.rkdb,/tmp/p21_g10_cache/rk_db/lib_47.rkdb,/tmp/p21_g10_cache/rk_db/lib_48.rkdb,/tmp/p21_g10_cache/rk_db/lib_49.rkdb))",
+    "label_mode": true,
+    "mismatches": 0,
+    "n_input_libraries": 50,
+    "pass": true,
+    "sampled_keys_checked_against_query": 200,
+    "total_matching_core_keys_popcount_ge_40": 37107526
+  },
+  "label_spotcheck_pass": true,
+  "library_scale_summary": {
+    "benchmark_a_reference_distinct": 36832270,
+    "distinct_max_over_50": 38804039,
+    "distinct_median_over_50": 38793360.5,
+    "distinct_min_over_50": 38783688
+  },
+  "n_per_arm": 6,
+  "schema_version": 1,
+  "src_worktree_clean_at_finalize": true,
+  "thresholds": {
+    "composite_wall_shorter_than_stepwise": true,
+    "rss_rk_over_meryl_max": 0.5,
+    "wall_rk_over_meryl_max": 0.7
+  },
+  "unit_binary_sha_matches_current_rk_binary": true,
+  "units": {
+    "10:difference": {
+      "abba_pattern": "R M M R per block",
+      "blocks": 3,
+      "correctness": {
+        "exact_100pct_match": true,
+        "first_mismatches": [],
+        "lines_in_meryl_dump": 759,
+        "meryl_distinct": 759,
+        "mismatches": 0,
+        "rk_distinct": 759,
+        "timed_rk_output_sha256_unique_and_equal_to_warm": true,
+        "verify_wall_s": 0.004830121994018555,
+        "warm_rk_output_sha256": "dd4465f6796cd833bc21aeef51b9605401a97beb068ce2b40797414af919fad0"
+      },
+      "maxrss_meryl_kib": {
+        "max": 11048936,
+        "median": 11045118.0,
+        "min": 11039236,
+        "n": 6,
+        "values": [
+          11044868,
+          11039236,
+          11045368,
+          11048936,
+          11042704,
+          11045520
+        ]
+      },
+      "maxrss_rk_kib": {
+        "max": 3513180,
+        "median": 3513080.0,
+        "min": 3512968,
+        "n": 6,
+        "values": [
+          3513072,
+          3513064,
+          3513088,
+          3513136,
+          3513180,
+          3512968
+        ]
+      },
+      "meryl_argv_template": [
+        "/tmp/p19-competitors/bin/meryl",
+        "print",
+        "difference",
+        "<lib0.meryl>",
+        "...",
+        "<lib9.meryl>"
+      ],
+      "meryl_binary_sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+      "meryl_operation": "difference",
+      "meryl_version": "meryl 1.4.2",
+      "n_libraries": 10,
+      "n_meryl": 6,
+      "n_rk": 6,
+      "note_meryl_cli": "meryl 1.4.2 defaults to 20 threads on this host; no artificial flags applied. meryl non-count `output` asserts width<65 on this build, so native `meryl print <op>` to stdout file is used.",
+      "operation": "difference",
+      "pass": true,
+      "rk_argv_template": [
+        "/home/forrest/Github/rustkmer/target/release/rustkmer",
+        "merge",
+        "--op",
+        "difference",
+        "-i",
+        "<lib0.rkdb>",
+        "...",
+        "<lib9.rkdb>",
+        "-o",
+        "<out.rkdb>",
+        "--format-version",
+        "3",
+        "-q"
+      ],
+      "rk_binary_sha256": "030d60f33ebb400626653e905a02ff8e7a26ee71e12c19074fb3fa5ec6ece6fa",
+      "rk_binary_sha256_verified_live_and_stable": true,
+      "rss_le_0_5x_meryl": true,
+      "rss_ratio_rk_over_meryl": 0.31806631672020164,
+      "unit": "10:difference",
+      "wall_le_0_7x_meryl": true,
+      "wall_meryl_s": {
+        "max": 3.16,
+        "median": 3.115,
+        "min": 3.02,
+        "n": 6,
+        "values": [
+          3.16,
+          3.09,
+          3.09,
+          3.16,
+          3.02,
+          3.14
+        ]
+      },
+      "wall_ratio_rk_over_meryl": 0.4975922953451043,
+      "wall_rk_s": {
+        "max": 1.58,
+        "median": 1.55,
+        "min": 1.41,
+        "n": 6,
+        "values": [
+          1.54,
+          1.41,
+          1.56,
+          1.41,
+          1.58,
+          1.56
+        ]
+      }
+    },
+    "10:intersect": {
+      "abba_pattern": "R M M R per block",
+      "blocks": 3,
+      "correctness": {
+        "exact_100pct_match": true,
+        "first_mismatches": [],
+        "lines_in_meryl_dump": 37118122,
+        "meryl_distinct": 37118122,
+        "mismatches": 0,
+        "rk_distinct": 37118122,
+        "timed_rk_output_sha256_unique_and_equal_to_warm": true,
+        "verify_wall_s": 31.71596646308899,
+        "warm_rk_output_sha256": "a50e9c4dcdcf0332d1b5e4bbd560a61c88545eda02fb419e7354ec67ee32cb02"
+      },
+      "maxrss_meryl_kib": {
+        "max": 11042348,
+        "median": 11039514.0,
+        "min": 11032892,
+        "n": 6,
+        "values": [
+          11032892,
+          11042348,
+          11039500,
+          11039528,
+          11040316,
+          11038692
+        ]
+      },
+      "maxrss_rk_kib": {
+        "max": 4054008,
+        "median": 4038312.0,
+        "min": 4036284,
+        "n": 6,
+        "values": [
+          4038436,
+          4036404,
+          4049600,
+          4054008,
+          4038188,
+          4036284
+        ]
+      },
+      "meryl_argv_template": [
+        "/tmp/p19-competitors/bin/meryl",
+        "print",
+        "intersect",
+        "<lib0.meryl>",
+        "...",
+        "<lib9.meryl>"
+      ],
+      "meryl_binary_sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+      "meryl_operation": "intersect",
+      "meryl_version": "meryl 1.4.2",
+      "n_libraries": 10,
+      "n_meryl": 6,
+      "n_rk": 6,
+      "note_meryl_cli": "meryl 1.4.2 defaults to 20 threads on this host; no artificial flags applied. meryl non-count `output` asserts width<65 on this build, so native `meryl print <op>` to stdout file is used.",
+      "operation": "intersect",
+      "pass": true,
+      "rk_argv_template": [
+        "/home/forrest/Github/rustkmer/target/release/rustkmer",
+        "merge",
+        "--op",
+        "intersect",
+        "-i",
+        "<lib0.rkdb>",
+        "...",
+        "<lib9.rkdb>",
+        "-o",
+        "<out.rkdb>",
+        "--format-version",
+        "3",
+        "-q"
+      ],
+      "rk_binary_sha256": "030d60f33ebb400626653e905a02ff8e7a26ee71e12c19074fb3fa5ec6ece6fa",
+      "rk_binary_sha256_verified_live_and_stable": true,
+      "rss_le_0_5x_meryl": true,
+      "rss_ratio_rk_over_meryl": 0.36580523381735824,
+      "unit": "10:intersect",
+      "wall_le_0_7x_meryl": true,
+      "wall_meryl_s": {
+        "max": 77.92,
+        "median": 75.365,
+        "min": 74.78999999999999,
+        "n": 6,
+        "values": [
+          77.92,
+          74.98,
+          75.1,
+          74.78999999999999,
+          75.63,
+          76.51
+        ]
+      },
+      "wall_ratio_rk_over_meryl": 0.02249054600942082,
+      "wall_rk_s": {
+        "max": 1.79,
+        "median": 1.6949999999999998,
+        "min": 1.57,
+        "n": 6,
+        "values": [
+          1.72,
+          1.68,
+          1.79,
+          1.6,
+          1.71,
+          1.57
+        ]
+      }
+    },
+    "10:sum": {
+      "abba_pattern": "R M M R per block",
+      "blocks": 3,
+      "correctness": {
+        "exact_100pct_match": true,
+        "first_mismatches": [],
+        "lines_in_meryl_dump": 39999419,
+        "meryl_distinct": 39999419,
+        "mismatches": 0,
+        "rk_distinct": 39999419,
+        "timed_rk_output_sha256_unique_and_equal_to_warm": true,
+        "verify_wall_s": 35.57040357589722,
+        "warm_rk_output_sha256": "b472d419332c51a3267906361fdbd52a372c41a2ac824ff46bdfc7baa30e142b"
+      },
+      "maxrss_meryl_kib": {
+        "max": 11039724,
+        "median": 11034960.0,
+        "min": 11031956,
+        "n": 6,
+        "values": [
+          11035840,
+          11037868,
+          11031956,
+          11033780,
+          11039724,
+          11034080
+        ]
+      },
+      "maxrss_rk_kib": {
+        "max": 4100368,
+        "median": 4089674.0,
+        "min": 4065088,
+        "n": 6,
+        "values": [
+          4090488,
+          4088860,
+          4083004,
+          4065088,
+          4100368,
+          4090776
+        ]
+      },
+      "meryl_argv_template": [
+        "/tmp/p19-competitors/bin/meryl",
+        "print",
+        "union-sum",
+        "<lib0.meryl>",
+        "...",
+        "<lib9.meryl>"
+      ],
+      "meryl_binary_sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+      "meryl_operation": "union-sum",
+      "meryl_version": "meryl 1.4.2",
+      "n_libraries": 10,
+      "n_meryl": 6,
+      "n_rk": 6,
+      "note_meryl_cli": "meryl 1.4.2 defaults to 20 threads on this host; no artificial flags applied. meryl non-count `output` asserts width<65 on this build, so native `meryl print <op>` to stdout file is used.",
+      "operation": "sum",
+      "pass": true,
+      "rk_argv_template": [
+        "/home/forrest/Github/rustkmer/target/release/rustkmer",
+        "merge",
+        "-i",
+        "<lib0.rkdb>",
+        "...",
+        "<lib9.rkdb>",
+        "-o",
+        "<out.rkdb>",
+        "--format-version",
+        "3",
+        "-q"
+      ],
+      "rk_binary_sha256": "030d60f33ebb400626653e905a02ff8e7a26ee71e12c19074fb3fa5ec6ece6fa",
+      "rk_binary_sha256_verified_live_and_stable": true,
+      "rss_le_0_5x_meryl": true,
+      "rss_ratio_rk_over_meryl": 0.37061067733820513,
+      "unit": "10:sum",
+      "wall_le_0_7x_meryl": true,
+      "wall_meryl_s": {
+        "max": 84.03,
+        "median": 81.86500000000001,
+        "min": 80.7,
+        "n": 6,
+        "values": [
+          81.84,
+          80.72,
+          80.7,
+          81.89,
+          84.03,
+          82.51
+        ]
+      },
+      "wall_ratio_rk_over_meryl": 0.02094912355707567,
+      "wall_rk_s": {
+        "max": 1.76,
+        "median": 1.7149999999999999,
+        "min": 1.57,
+        "n": 6,
+        "values": [
+          1.73,
+          1.76,
+          1.67,
+          1.7,
+          1.57,
+          1.75
+        ]
+      }
+    },
+    "50:difference": {
+      "abba_pattern": "R M M R per block",
+      "blocks": 3,
+      "correctness": {
+        "exact_100pct_match": true,
+        "first_mismatches": [],
+        "lines_in_meryl_dump": 0,
+        "meryl_distinct": 0,
+        "mismatches": 0,
+        "rk_distinct": 0,
+        "timed_rk_output_sha256_unique_and_equal_to_warm": true,
+        "verify_wall_s": 0.0030150413513183594,
+        "warm_rk_output_sha256": "8c9de6965b3bf745afb0fcd7fdb75f279ff82b85e65d1c4f21a136de3769b3b7"
+      },
+      "maxrss_meryl_kib": {
+        "max": 55149324,
+        "median": 55145736.0,
+        "min": 55142456,
+        "n": 6,
+        "values": [
+          55149324,
+          55142456,
+          55148240,
+          55143052,
+          55148068,
+          55143404
+        ]
+      },
+      "maxrss_rk_kib": {
+        "max": 17477100,
+        "median": 17475344.0,
+        "min": 17474316,
+        "n": 6,
+        "values": [
+          17476276,
+          17474320,
+          17474316,
+          17474412,
+          17476640,
+          17477100
+        ]
+      },
+      "meryl_argv_template": [
+        "/tmp/p19-competitors/bin/meryl",
+        "print",
+        "difference",
+        "<lib0.meryl>",
+        "...",
+        "<lib49.meryl>"
+      ],
+      "meryl_binary_sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+      "meryl_operation": "difference",
+      "meryl_version": "meryl 1.4.2",
+      "n_libraries": 50,
+      "n_meryl": 6,
+      "n_rk": 6,
+      "note_meryl_cli": "meryl 1.4.2 defaults to 20 threads on this host; no artificial flags applied. meryl non-count `output` asserts width<65 on this build, so native `meryl print <op>` to stdout file is used.",
+      "operation": "difference",
+      "pass": true,
+      "rk_argv_template": [
+        "/home/forrest/Github/rustkmer/target/release/rustkmer",
+        "merge",
+        "--op",
+        "difference",
+        "-i",
+        "<lib0.rkdb>",
+        "...",
+        "<lib49.rkdb>",
+        "-o",
+        "<out.rkdb>",
+        "--format-version",
+        "3",
+        "-q"
+      ],
+      "rk_binary_sha256": "030d60f33ebb400626653e905a02ff8e7a26ee71e12c19074fb3fa5ec6ece6fa",
+      "rk_binary_sha256_verified_live_and_stable": true,
+      "rss_le_0_5x_meryl": true,
+      "rss_ratio_rk_over_meryl": 0.3168938392625678,
+      "unit": "50:difference",
+      "wall_le_0_7x_meryl": true,
+      "wall_meryl_s": {
+        "max": 15.86,
+        "median": 15.23,
+        "min": 14.96,
+        "n": 6,
+        "values": [
+          14.96,
+          15.13,
+          15.13,
+          15.7,
+          15.86,
+          15.33
+        ]
+      },
+      "wall_ratio_rk_over_meryl": 0.5915955351280368,
+      "wall_rk_s": {
+        "max": 9.13,
+        "median": 9.01,
+        "min": 8.92,
+        "n": 6,
+        "values": [
+          9.02,
+          8.92,
+          9.09,
+          9.0,
+          9.13,
+          8.96
+        ]
+      }
+    },
+    "50:intersect": {
+      "abba_pattern": "R M M R per block",
+      "blocks": 3,
+      "correctness": {
+        "exact_100pct_match": true,
+        "first_mismatches": [],
+        "lines_in_meryl_dump": 37104911,
+        "meryl_distinct": 37104911,
+        "mismatches": 0,
+        "rk_distinct": 37104911,
+        "timed_rk_output_sha256_unique_and_equal_to_warm": true,
+        "verify_wall_s": 32.02842044830322,
+        "warm_rk_output_sha256": "869d6e3cf5193d1f21b68a3853e78bcb91f794d7dab5ad05ce9945bf41663417"
+      },
+      "maxrss_meryl_kib": {
+        "max": 55148352,
+        "median": 55133814.0,
+        "min": 55132192,
+        "n": 6,
+        "values": [
+          55132192,
+          55148352,
+          55134512,
+          55132392,
+          55141812,
+          55133116
+        ]
+      },
+      "maxrss_rk_kib": {
+        "max": 18006848,
+        "median": 17934774.0,
+        "min": 17820872,
+        "n": 6,
+        "values": [
+          17867268,
+          17820872,
+          18003100,
+          18002280,
+          18006848,
+          17841668
+        ]
+      },
+      "meryl_argv_template": [
+        "/tmp/p19-competitors/bin/meryl",
+        "print",
+        "intersect",
+        "<lib0.meryl>",
+        "...",
+        "<lib49.meryl>"
+      ],
+      "meryl_binary_sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+      "meryl_operation": "intersect",
+      "meryl_version": "meryl 1.4.2",
+      "n_libraries": 50,
+      "n_meryl": 6,
+      "n_rk": 6,
+      "note_meryl_cli": "meryl 1.4.2 defaults to 20 threads on this host; no artificial flags applied. meryl non-count `output` asserts width<65 on this build, so native `meryl print <op>` to stdout file is used.",
+      "operation": "intersect",
+      "pass": true,
+      "rk_argv_template": [
+        "/home/forrest/Github/rustkmer/target/release/rustkmer",
+        "merge",
+        "--op",
+        "intersect",
+        "-i",
+        "<lib0.rkdb>",
+        "...",
+        "<lib49.rkdb>",
+        "-o",
+        "<out.rkdb>",
+        "--format-version",
+        "3",
+        "-q"
+      ],
+      "rk_binary_sha256": "030d60f33ebb400626653e905a02ff8e7a26ee71e12c19074fb3fa5ec6ece6fa",
+      "rk_binary_sha256_verified_live_and_stable": true,
+      "rss_le_0_5x_meryl": true,
+      "rss_ratio_rk_over_meryl": 0.3252953622979901,
+      "unit": "50:intersect",
+      "wall_le_0_7x_meryl": true,
+      "wall_meryl_s": {
+        "max": 82.94,
+        "median": 80.16999999999999,
+        "min": 79.72,
+        "n": 6,
+        "values": [
+          80.76,
+          82.94,
+          80.32,
+          79.98,
+          79.72,
+          80.02
+        ]
+      },
+      "wall_ratio_rk_over_meryl": 0.11562928776350256,
+      "wall_rk_s": {
+        "max": 9.57,
+        "median": 9.27,
+        "min": 9.14,
+        "n": 6,
+        "values": [
+          9.57,
+          9.32,
+          9.42,
+          9.14,
+          9.22,
+          9.18
+        ]
+      }
+    },
+    "50:sum": {
+      "abba_pattern": "R M M R per block",
+      "blocks": 3,
+      "correctness": {
+        "exact_100pct_match": true,
+        "first_mismatches": [],
+        "lines_in_meryl_dump": 39999963,
+        "meryl_distinct": 39999963,
+        "mismatches": 0,
+        "rk_distinct": 39999963,
+        "timed_rk_output_sha256_unique_and_equal_to_warm": true,
+        "verify_wall_s": 37.00079679489136,
+        "warm_rk_output_sha256": "c291d47550107d395b4192120cd14a94bfa809f17187864c66429625e032b6d8"
+      },
+      "maxrss_meryl_kib": {
+        "max": 55135696,
+        "median": 55133326.0,
+        "min": 55130572,
+        "n": 6,
+        "values": [
+          55135200,
+          55130572,
+          55135696,
+          55132908,
+          55133532,
+          55133120
+        ]
+      },
+      "maxrss_rk_kib": {
+        "max": 18047164,
+        "median": 17853028.0,
+        "min": 17825144,
+        "n": 6,
+        "values": [
+          18036320,
+          17848044,
+          17825144,
+          18047164,
+          17858012,
+          17841220
+        ]
+      },
+      "meryl_argv_template": [
+        "/tmp/p19-competitors/bin/meryl",
+        "print",
+        "union-sum",
+        "<lib0.meryl>",
+        "...",
+        "<lib49.meryl>"
+      ],
+      "meryl_binary_sha256": "9c080f1b6f8c556010b4133099fc9299aabd81a1861b50082b5bbaa17f5a668d",
+      "meryl_operation": "union-sum",
+      "meryl_version": "meryl 1.4.2",
+      "n_libraries": 50,
+      "n_meryl": 6,
+      "n_rk": 6,
+      "note_meryl_cli": "meryl 1.4.2 defaults to 20 threads on this host; no artificial flags applied. meryl non-count `output` asserts width<65 on this build, so native `meryl print <op>` to stdout file is used.",
+      "operation": "sum",
+      "pass": true,
+      "rk_argv_template": [
+        "/home/forrest/Github/rustkmer/target/release/rustkmer",
+        "merge",
+        "-i",
+        "<lib0.rkdb>",
+        "...",
+        "<lib49.rkdb>",
+        "-o",
+        "<out.rkdb>",
+        "--format-version",
+        "3",
+        "-q"
+      ],
+      "rk_binary_sha256": "030d60f33ebb400626653e905a02ff8e7a26ee71e12c19074fb3fa5ec6ece6fa",
+      "rk_binary_sha256_verified_live_and_stable": true,
+      "rss_le_0_5x_meryl": true,
+      "rss_ratio_rk_over_meryl": 0.3238155448847762,
+      "unit": "50:sum",
+      "wall_le_0_7x_meryl": true,
+      "wall_meryl_s": {
+        "max": 87.71000000000001,
+        "median": 86.245,
+        "min": 83.84,
+        "n": 6,
+        "values": [
+          86.0,
+          83.84,
+          87.71000000000001,
+          86.85,
+          84.95,
+          86.49
+        ]
+      },
+      "wall_ratio_rk_over_meryl": 0.10754246622992635,
+      "wall_rk_s": {
+        "max": 9.6,
+        "median": 9.274999999999999,
+        "min": 9.22,
+        "n": 6,
+        "values": [
+          9.28,
+          9.22,
+          9.27,
+          9.26,
+          9.54,
+          9.6
+        ]
+      }
+    }
+  },
+  "worktree_head": "6461760231db6e0b4ca3f74ee372c33fe71dd162"
+}
