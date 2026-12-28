@@ -1,13 +1,13 @@
 package:
   name: rustkmer
-  version: "0.6.0"
+  version: "1.0.0"
 
 # Committed recipe points at the matching release tag. scripts/ci/render_bioconda_recipe.py
 # renders the URL+SHA256 source variant (used by CI/release rattler-build build tests and the
 # upstream Bioconda submission once the GitHub Release source tarball is published).
 source:
   git: https://github.com/zhangtaolab/rustkmer.git
-  rev: v0.6.0
+  rev: v1.0.0
 
 build:
   number: 0

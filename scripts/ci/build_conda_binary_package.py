@@ -106,6 +106,16 @@ def build_package(
     repodata["packages"] = dict(sorted(repodata["packages"].items()))
     repodata_path.write_text(json.dumps(repodata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    # Conda clients require a `noarch` subdir index on any channel root, even if empty.
+    noarch_dir = Path(out_dir).parent / "noarch"
+    noarch_dir.mkdir(parents=True, exist_ok=True)
+    noarch_repo = noarch_dir / "repodata.json"
+    if not noarch_repo.exists():
+        noarch_repo.write_text(
+            json.dumps({"info": {"subdir": "noarch"}, "packages": {}, "packages.conda": {}}, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
     return {
         "filename": filename,
         "subdir": subdir,

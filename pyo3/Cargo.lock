@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "rustkmer"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1009,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "rustkmer-pyo3"
-version = "0.6.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "byteorder",
