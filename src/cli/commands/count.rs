@@ -15,74 +15,30 @@ use crate::database::format::{DatabaseHeader, DATABASE_MAGIC, DATABASE_VERSION};
 use crate::error::{KmerError, ProcessingError, ProcessingResult};
 use crate::hash::filtering::CountFilter;
 use crate::io::discovery::{DiscoveryConfig, FileDiscovery};
-use crate::io::fasta::validate_fasta_file;
-use crate::io::fastq::{validate_fastq_file, FastqProcessor};
+use crate::io::fastq::FastqProcessor;
 
-/// Detect a sequence file's format from its (compression-aware) extension.
+/// Resolve the engine's record format for `path` by sniffing decompressed content bytes.
 ///
-/// Moved out of `execute_count` unchanged so the engine path and the legacy
-/// per-chunk path dispatch identically: compressed FASTA/FASTQ suffixes are
-/// checked first, then the plain extension. `None` means "unknown" and is
-/// resolved by the caller's filename-substring fallback.
-fn detect_file_type(path: &Path) -> Option<&'static str> {
-    let file_str = path.to_string_lossy().to_ascii_lowercase();
-
-    // Check for compressed files first
-    if file_str.ends_with(".fa.gz")
-        || file_str.ends_with(".fasta.gz")
-        || file_str.ends_with(".fna.gz")
-        || file_str.ends_with(".ffn.gz")
-    {
-        return Some("fasta");
-    }
-    if file_str.ends_with(".fq.gz") || file_str.ends_with(".fastq.gz") {
-        return Some("fastq");
-    }
-
-    // Check for uncompressed files
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|s| s.to_ascii_lowercase());
-
-    match extension.as_deref() {
-        Some("fa") | Some("fasta") | Some("fna") | Some("ffn") => Some("fasta"),
-        Some("fq") | Some("fastq") => Some("fastq"),
-        _ => None,
-    }
-}
-
-/// Resolve the engine's record format for `path`, preserving the legacy
-/// validation behavior exactly.
-///
-/// Recognized FASTA/FASTQ files are validated first (the legacy path calls the
-/// same `validate_*` functions before processing, so an empty or unreadable
-/// file fails with the same message instead of silently counting zero
-/// records). Unknown extensions fall back to the legacy filename-substring
-/// heuristic and are not pre-validated, exactly like the legacy `_ =>` arm.
+/// Magic-byte decompression handles gzip/bzip2/xz/zstd regardless of file extension, and
+/// the first non-blank byte (`>` vs `@`) selects FASTA vs FASTQ (even when extensions or
+/// file names suggest the opposite format). Unreadable or non-sequence files fail with
+/// `INPUT_INVALID` instead of being guessed by file name.
 pub(crate) fn detect_sequence_kind(path: &Path) -> ProcessingResult<SequenceKind> {
-    match detect_file_type(path) {
-        Some("fasta") => {
-            validate_fasta_file(path)?;
-            Ok(SequenceKind::Fasta)
-        }
-        Some("fastq") => {
-            validate_fastq_file(path)?;
-            Ok(SequenceKind::Fastq)
-        }
-        _ => {
-            let file_path_str = path.to_string_lossy().to_ascii_lowercase();
-            if file_path_str.contains("fastq") || file_path_str.contains("fq") {
-                Ok(SequenceKind::Fastq)
-            } else {
-                Ok(SequenceKind::Fasta)
-            }
-        }
-    }
+    // Content-based format sniffing after magic-byte decompression (never extension-only):
+    // SequenceStream::open checks compression magic and the first non-blank byte ('>' or '@'),
+    // rejecting unrecognized/corrupt non-sequence headers with INPUT_INVALID.
+    let stream = crate::io::sequence_stream::SequenceStream::open(path)?;
+    Ok(match stream.format() {
+        crate::io::sequence_stream::SequenceFormat::Fasta => SequenceKind::Fasta,
+        crate::io::sequence_stream::SequenceFormat::Fastq => SequenceKind::Fastq,
+    })
 }
 
 /// Execute the count command
 pub fn execute_count(args: &Args) -> ProcessingResult<()> {
+    // Keep any spooled-stdin TempDir guards alive until the entire command (and any
+    // background provenance hash workers) has returned; dropped last on function exit.
+    let mut stdin_guards: Vec<tempfile::TempDir> = Vec::new();
     // Phase 20a/20c preflight before compact-engine dispatch.
     if let crate::cli::args::Commands::Count {
         format_version,
@@ -167,6 +123,7 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             memory,
             memory_report,
             strict_engine: _,
+            file_list,
         } => {
             // Validate k-mer size (u128 supports k up to 64)
             if !crate::cli::common_args::is_valid_k(*k) {
@@ -244,8 +201,12 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                     .map(|file_info| file_info.path.clone())
                     .collect::<Vec<_>>()
             } else {
-                // File list mode: use provided input files
-                input.iter().map(|s| Path::new(s).to_path_buf()).collect()
+                // File list mode: expand --file-list, @list, commas, and stdin '-'
+                let exp = crate::io::input_specs::expand_inputs(input, file_list)?;
+                if let Some(g) = exp.stdin_guard {
+                    stdin_guards.push(g);
+                }
+                exp.paths
             };
 
             if external_requested {

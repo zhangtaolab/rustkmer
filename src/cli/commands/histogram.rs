@@ -23,15 +23,30 @@ struct HistogramSummary {
 
 /// Execute the histogram command.
 pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
+    let mut _stdin_guard = None;
     let (frequencies, summary) = if let Some(db_path) = &args.database {
         read_database(db_path, args.db_format)?
-    } else if !args.input.is_empty() {
+    } else if !args.input.is_empty() || !args.file_list.is_empty() {
         let k = args.kmer_length.ok_or_else(|| {
             anyhow!(ProcessingError::usage(
                 "-k/--kmer-length is required with -i direct sequence input"
             ))
         })?;
-        read_sequences(&args.input, k, args.canonical)?
+        let raw_in: Vec<String> = args
+            .input
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let list_in: Vec<String> = args
+            .file_list
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let exp = crate::io::input_specs::expand_inputs(&raw_in, &list_in)
+            .map_err(|e| anyhow!(e.to_string()))?;
+        let (f, s) = read_sequences(&exp.paths, k, args.canonical)?;
+        _stdin_guard = exp.stdin_guard;
+        (f, s)
     } else {
         return Err(anyhow!(ProcessingError::usage(
             "either --database or -i/--input is required"

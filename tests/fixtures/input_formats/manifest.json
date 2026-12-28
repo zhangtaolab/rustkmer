@@ -1,0 +1,66 @@
+{
+  "generator": "Python 3.14 stdlib gzip/bz2/lzma/compression.zstd",
+  "expected_reads": 140,
+  "expected_fasta_file": "plain.fa",
+  "expected_fastq_file": "plain.fq",
+  "valid_equivalent_inputs": [
+    {
+      "file": "plain.fq",
+      "format": "plain-fastq"
+    },
+    {
+      "file": "plain.fa",
+      "format": "plain-fasta"
+    },
+    {
+      "file": "multi.gz",
+      "format": "multi-member-gzip"
+    },
+    {
+      "file": "multi.bz2",
+      "format": "multi-member-bzip2"
+    },
+    {
+      "file": "multi.xz",
+      "format": "multi-stream-xz"
+    },
+    {
+      "file": "single.zst",
+      "format": "zstd-single-frame"
+    },
+    {
+      "file": "multi.zst",
+      "format": "zstd-multi-frame"
+    },
+    {
+      "file": "skippable.zst",
+      "format": "zstd-with-skippable-frame"
+    },
+    {
+      "file": "zst_disguised_as_fq.fq",
+      "format": "zstd-named-fq"
+    },
+    {
+      "file": "gz_disguised_as.fa",
+      "format": "gz-named-fa"
+    },
+    {
+      "file": "bz2_disguised_as_gz.gz",
+      "format": "bz2-named-gz"
+    },
+    {
+      "file": "xz_disguised_as_zst.zst",
+      "format": "xz-named-zst"
+    }
+  ],
+  "invalid_inputs": [
+    {
+      "file": "truncated.zst",
+      "why": "truncated zstd stream"
+    },
+    {
+      "file": "trailing_garbage.zst",
+      "why": "trailing non-zstd garbage bytes after valid frame"
+    }
+  ]
+}

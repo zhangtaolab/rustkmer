@@ -32,6 +32,7 @@ const CHUNK_SIZE: usize = 4096;
 
 /// Execute the count command using the compact counting backend.
 pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
+    let mut _stdin_guards: Vec<tempfile::TempDir> = Vec::new();
     match &args.command {
         crate::cli::args::Commands::Count {
             k,
@@ -53,6 +54,7 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
             max_count: _,
             show_warnings,
             engine: _engine,
+            file_list,
             strict_engine,
             format_version,
             memory: _,
@@ -114,7 +116,11 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
                     .map(|file_info| file_info.path.clone())
                     .collect::<Vec<_>>()
             } else {
-                input.iter().map(|s| Path::new(s).to_path_buf()).collect()
+                let exp = crate::io::input_specs::expand_inputs(input, file_list)?;
+                if let Some(g) = exp.stdin_guard {
+                    _stdin_guards.push(g);
+                }
+                exp.paths
             };
 
             if *verbose {
