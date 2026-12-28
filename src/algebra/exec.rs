@@ -403,7 +403,7 @@ struct HeaderFacts {
 }
 
 fn read_header_facts(path: &Path) -> ProcessingResult<HeaderFacts> {
-    if !path.exists() {
+    if !path.exists() && !crate::database::kmc_format::kmc_files_exist(path) {
         return Err(invalid(format!(
             "input database does not exist: {}",
             path.display()
@@ -447,6 +447,19 @@ fn read_header_facts(path: &Path) -> ProcessingResult<HeaderFacts> {
         DatabaseFileKind::Text => {
             let summary = crate::database::pairs_io::read_db_summary_info(path)
                 .map_err(|e| invalid_io(&format!("invalid text header {}", path.display()), e))?;
+            Ok(HeaderFacts {
+                k: u16::from(summary.kmer_size),
+                canonical: summary.canonical,
+                is_v3: false,
+                is_mmap_v2: false,
+                v2_data_offset: 0,
+                v2_total: 0,
+            })
+        }
+        DatabaseFileKind::Jellyfish | DatabaseFileKind::Kmc => {
+            let summary = crate::database::pairs_io::read_db_summary_info(path).map_err(|e| {
+                invalid_io(&format!("invalid external header {}", path.display()), e)
+            })?;
             Ok(HeaderFacts {
                 k: u16::from(summary.kmer_size),
                 canonical: summary.canonical,

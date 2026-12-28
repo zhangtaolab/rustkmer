@@ -28,3 +28,14 @@ rustflags = [
     # "-C", "link-arg=-L/usr/lib/x86_64-linux-gnu",
     # "-C", "link-arg=-lpython3"
 ]
+
+# Windows MSVC main-thread stack reserve (PE SizeOfStackReserve = 32 MiB).
+# Default link.exe /STACK reserve is 1 MiB, which deep debug-build counting / algebra
+# call chains can exceed (`thread 'main' has overflowed its stack`). Setting /STACK in
+# the PE header enlarges the main thread's own stack without spawning wrapper threads
+# or adding physical RSS (pages commit on demand).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:33554432"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:33554432"]

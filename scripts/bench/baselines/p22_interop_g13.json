@@ -1,0 +1,197 @@
+{
+  "all_pass": true,
+  "dataset": {
+    "contam_extra_reads": 500,
+    "n_reads": 3500,
+    "read_len": 100,
+    "seed": 20261228
+  },
+  "g13_all_jf_pass": true,
+  "g13_all_kmc_pass": true,
+  "gate": "p22_interop_g13_v1",
+  "generated_at_epoch": 1798471725.4217484,
+  "jf_cases": [
+    {
+      "canonical": true,
+      "checks": {
+        "explicit_db_format_jf_flag_works": true,
+        "jf_native_count_equals_rk_count": true,
+        "jf_rkdb_jf_roundtrip_exact": true,
+        "jf_to_rkdb_matches_jf_dump": true,
+        "rk_query_direct_on_jf_exact": true,
+        "rkdb_to_jf_jellyfish_dump_eq_rk": true,
+        "rkdb_to_jf_jellyfish_histo_bin_zero_diff": true,
+        "rkdb_to_jf_jellyfish_query_exact": true
+      },
+      "distinct": 24080,
+      "errors": [],
+      "k": 21,
+      "pass": true,
+      "wall_s": 0.172
+    },
+    {
+      "canonical": false,
+      "checks": {
+        "explicit_db_format_jf_flag_works": true,
+        "jf_native_count_equals_rk_count": true,
+        "jf_rkdb_jf_roundtrip_exact": true,
+        "jf_to_rkdb_matches_jf_dump": true,
+        "rk_query_direct_on_jf_exact": true,
+        "rkdb_to_jf_jellyfish_dump_eq_rk": true,
+        "rkdb_to_jf_jellyfish_histo_bin_zero_diff": true,
+        "rkdb_to_jf_jellyfish_query_exact": true
+      },
+      "distinct": 30480,
+      "errors": [],
+      "k": 21,
+      "pass": true,
+      "wall_s": 0.174
+    },
+    {
+      "canonical": true,
+      "checks": {
+        "explicit_db_format_jf_flag_works": true,
+        "jf_native_count_equals_rk_count": true,
+        "jf_rkdb_jf_roundtrip_exact": true,
+        "jf_to_rkdb_matches_jf_dump": true,
+        "rk_query_direct_on_jf_exact": true,
+        "rkdb_to_jf_jellyfish_dump_eq_rk": true,
+        "rkdb_to_jf_jellyfish_histo_bin_zero_diff": true,
+        "rkdb_to_jf_jellyfish_query_exact": true
+      },
+      "distinct": 21070,
+      "errors": [],
+      "k": 31,
+      "pass": true,
+      "wall_s": 0.166
+    },
+    {
+      "canonical": false,
+      "checks": {
+        "explicit_db_format_jf_flag_works": true,
+        "jf_native_count_equals_rk_count": true,
+        "jf_rkdb_jf_roundtrip_exact": true,
+        "jf_to_rkdb_matches_jf_dump": true,
+        "rk_query_direct_on_jf_exact": true,
+        "rkdb_to_jf_jellyfish_dump_eq_rk": true,
+        "rkdb_to_jf_jellyfish_histo_bin_zero_diff": true,
+        "rkdb_to_jf_jellyfish_query_exact": true
+      },
+      "distinct": 26670,
+      "errors": [],
+      "k": 31,
+      "pass": true,
+      "wall_s": 0.178
+    }
+  ],
+  "kmc_cases": [
+    {
+      "canonical": true,
+      "checks": {
+        "explicit_db_format_kmc_flag_works": true,
+        "kmc_convert_from_pre_matches_kmc_tools_dump": true,
+        "kmc_convert_from_prefix_matches_kmc_tools_dump": true,
+        "kmc_to_jf_bridge_histo_zero_diff": true,
+        "kmc_to_jf_bridge_jellyfish_dump_exact": true,
+        "kmc_tools_sorted_vs_default_dump_agree": true,
+        "rk_query_direct_on_kmc_exact": true
+      },
+      "distinct": 24080,
+      "errors": [],
+      "k": 21,
+      "label": "k21_c",
+      "min_count": 1,
+      "pass": true,
+      "wall_s": 1.082
+    },
+    {
+      "canonical": false,
+      "checks": {
+        "explicit_db_format_kmc_flag_works": true,
+        "kmc_convert_from_pre_matches_kmc_tools_dump": true,
+        "kmc_convert_from_prefix_matches_kmc_tools_dump": true,
+        "kmc_to_jf_bridge_histo_zero_diff": true,
+        "kmc_to_jf_bridge_jellyfish_dump_exact": true,
+        "kmc_tools_sorted_vs_default_dump_agree": true,
+        "rk_query_direct_on_kmc_exact": true
+      },
+      "distinct": 30480,
+      "errors": [],
+      "k": 21,
+      "label": "k21_b",
+      "min_count": 1,
+      "pass": true,
+      "wall_s": 1.189
+    },
+    {
+      "canonical": true,
+      "checks": {
+        "explicit_db_format_kmc_flag_works": true,
+        "kmc_convert_from_pre_matches_kmc_tools_dump": true,
+        "kmc_convert_from_prefix_matches_kmc_tools_dump": true,
+        "kmc_to_jf_bridge_histo_zero_diff": true,
+        "kmc_to_jf_bridge_jellyfish_dump_exact": true,
+        "kmc_tools_sorted_vs_default_dump_agree": true,
+        "rk_query_direct_on_kmc_exact": true
+      },
+      "distinct": 21070,
+      "errors": [],
+      "k": 31,
+      "label": "k31_c",
+      "min_count": 1,
+      "pass": true,
+      "wall_s": 1.092
+    },
+    {
+      "canonical": false,
+      "checks": {
+        "explicit_db_format_kmc_flag_works": true,
+        "kmc_convert_from_pre_matches_kmc_tools_dump": true,
+        "kmc_convert_from_prefix_matches_kmc_tools_dump": true,
+        "kmc_to_jf_bridge_histo_zero_diff": true,
+        "kmc_to_jf_bridge_jellyfish_dump_exact": true,
+        "kmc_tools_sorted_vs_default_dump_agree": true,
+        "rk_query_direct_on_kmc_exact": true
+      },
+      "distinct": 26670,
+      "errors": [],
+      "k": 31,
+      "label": "k31_b",
+      "min_count": 1,
+      "pass": true,
+      "wall_s": 1.157
+    },
+    {
+      "canonical": true,
+      "checks": {
+        "explicit_db_format_kmc_flag_works": true,
+        "kmc_convert_from_pre_matches_kmc_tools_dump": true,
+        "kmc_convert_from_prefix_matches_kmc_tools_dump": true,
+        "kmc_to_jf_bridge_histo_zero_diff": true,
+        "kmc_to_jf_bridge_jellyfish_dump_exact": true,
+        "kmc_tools_sorted_vs_default_dump_agree": true,
+        "rk_query_direct_on_kmc_exact": true
+      },
+      "distinct": 24080,
+      "errors": [],
+      "k": 21,
+      "label": "k21_ci5",
+      "min_count": 5,
+      "pass": true,
+      "wall_s": 1.123
+    }
+  ],
+  "rk_binary": "/home/forrest/Github/rustkmer/target/release/rustkmer",
+  "rk_binary_sha256": "22f07d9016b74f629cb7fa728a23e2beea941016ec0aa98b30899877af098759",
+  "rk_binary_sha256_at_finalize": "22f07d9016b74f629cb7fa728a23e2beea941016ec0aa98b30899877af098759",
+  "rk_binary_sha256_unchanged": true,
+  "src_worktree_clean_at_finalize": true,
+  "src_worktree_clean_at_start": true,
+  "tools": {
+    "jellyfish": "jellyfish 2.3.1",
+    "kmc": "K-Mer Counter (KMC) ver. 3.2.4 (2024-02-09) | Usage:"
+  },
+  "work_dir": "/tmp/p22_g13_clean",
+  "worktree_head": "ac14ec9da0308e3da8bc5fada61da90f0d5a2aa2",
+  "worktree_head_at_finalize": "ac14ec9da0308e3da8bc5fada61da90f0d5a2aa2"
+}

@@ -37,6 +37,7 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
             format,
             invalid_key_policy,
             unique_keys,
+            db_format,
         } => {
             if let Err(errors) = validate_query_args(args) {
                 return Err(ProcessingError::invalid_input(errors.join("; ")));
@@ -52,7 +53,7 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
 
             let preload =
                 *load || (!*no_load && (*interactive || sequence.is_some() || batch.is_some()));
-            let mut db_query = UnifiedQueryReader::open(database, preload)?;
+            let mut db_query = UnifiedQueryReader::open_with_format(database, preload, *db_format)?;
             let db_info = db_query.get_info().clone();
 
             // Sequence mode streams directly to the output writer.
@@ -306,7 +307,9 @@ pub fn validate_query_args(args: &Args) -> Result<(), Vec<String>> {
         } => {
             let mut errors = Vec::new();
 
-            if !Path::new(database).exists() {
+            if !Path::new(database).exists()
+                && !crate::database::kmc_format::kmc_files_exist(Path::new(database))
+            {
                 errors.push(format!("Database file not found: {}", database));
             }
             if *load && *no_load {
@@ -358,6 +361,7 @@ mod tests {
                 format: "tsv".to_string(),
                 invalid_key_policy: "zero".to_string(),
                 unique_keys: false,
+                db_format: crate::database::DbFormatArg::Auto,
             },
         }
     }

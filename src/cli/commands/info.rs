@@ -9,7 +9,7 @@ use crate::database::format_v3::{
     read_v3_header_and_meta, V3FileReader, V3Metadata, CODEC_GZIP, CODEC_NONE,
 };
 use crate::database::pairs_io::read_db_summary_info;
-use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind};
+use crate::database::text_reader::{resolve_db_kind, DatabaseFileKind, DbFormatArg};
 use crate::error::{ProcessingError, ProcessingResult};
 
 #[derive(clap::Args, Debug)]
@@ -24,6 +24,10 @@ pub struct InfoArgs {
     /// Shorthand for --format json
     #[arg(long = "json")]
     pub json: bool,
+
+    /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+    #[arg(long = "db-format", value_enum, default_value = "auto")]
+    pub db_format: DbFormatArg,
 }
 
 fn sha_hex(d: &[u8; 32]) -> String {
@@ -55,13 +59,13 @@ fn provenance_json(m: &V3Metadata) -> Value {
 }
 
 pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
-    if !args.database.exists() {
+    if !args.database.exists() && !crate::database::kmc_format::kmc_files_exist(&args.database) {
         return Err(ProcessingError::invalid_input(format!(
             "Database file does not exist: {}",
             args.database.display()
         )));
     }
-    let kind = detect_database_file_kind(&args.database)?;
+    let kind = resolve_db_kind(&args.database, args.db_format)?;
 
     let mut root = serde_json::Map::new();
     let mut v3_meta_for_text: Option<V3Metadata> = None;
@@ -196,6 +200,54 @@ pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
             );
             root.insert("total_kmers".into(), serde_json::json!(info.total_distinct));
             root.insert("codec".into(), serde_json::json!("none"));
+        }
+        DatabaseFileKind::Jellyfish => {
+            let (jh, pairs) = crate::database::jf_format::read_jf_pairs(&args.database)?;
+            let file_size = std::fs::metadata(&args.database)
+                .map(|m| m.len())
+                .unwrap_or(jh.file_size);
+            root.insert("format_version".into(), serde_json::json!(0));
+            root.insert("version".into(), serde_json::json!(0));
+            root.insert("kmer_size".into(), serde_json::json!(jh.k));
+            root.insert("canonical".into(), serde_json::json!(jh.canonical));
+            root.insert("sorted".into(), serde_json::json!(false));
+            root.insert("total_distinct".into(), serde_json::json!(pairs.len()));
+            root.insert("total_kmers".into(), serde_json::json!(pairs.len()));
+            root.insert("codec".into(), serde_json::json!("none"));
+            root.insert("container_format".into(), serde_json::json!("jellyfish"));
+            root.insert("jf_format".into(), serde_json::json!("binary/sorted"));
+            root.insert("key_bytes".into(), serde_json::json!(jh.key_bytes));
+            root.insert("counter_bytes".into(), serde_json::json!(jh.counter_bytes));
+            root.insert("data_offset".into(), serde_json::json!(jh.data_offset));
+            root.insert("file_size".into(), serde_json::json!(file_size));
+            extra_text.push(("container_format".into(), "jellyfish".into()));
+            extra_text.push(("jf_format".into(), "binary/sorted".into()));
+            extra_text.push(("counter_bytes".into(), jh.counter_bytes.to_string()));
+        }
+        DatabaseFileKind::Kmc => {
+            let (kh, pairs) = crate::database::kmc_format::read_kmc_pairs(&args.database)?;
+            root.insert("format_version".into(), serde_json::json!(0));
+            root.insert("version".into(), serde_json::json!(0));
+            root.insert("kmer_size".into(), serde_json::json!(kh.k));
+            root.insert("canonical".into(), serde_json::json!(kh.canonical));
+            root.insert("sorted".into(), serde_json::json!(false));
+            root.insert("total_distinct".into(), serde_json::json!(pairs.len()));
+            root.insert("total_kmers".into(), serde_json::json!(pairs.len()));
+            root.insert("codec".into(), serde_json::json!("none"));
+            root.insert("container_format".into(), serde_json::json!("kmc"));
+            root.insert("kmc_version".into(), serde_json::json!(kh.kmc_version));
+            root.insert("counter_bytes".into(), serde_json::json!(kh.counter_size));
+            root.insert(
+                "lut_prefix_len".into(),
+                serde_json::json!(kh.lut_prefix_len),
+            );
+            root.insert("signature_len".into(), serde_json::json!(kh.signature_len));
+            root.insert("min_count".into(), serde_json::json!(kh.min_count));
+            root.insert("max_count".into(), serde_json::json!(kh.max_count));
+            extra_text.push(("container_format".into(), "kmc".into()));
+            extra_text.push(("kmc_version".into(), format!("{:#x}", kh.kmc_version)));
+            extra_text.push(("lut_prefix_len".into(), kh.lut_prefix_len.to_string()));
+            extra_text.push(("signature_len".into(), kh.signature_len.to_string()));
         }
     }
 

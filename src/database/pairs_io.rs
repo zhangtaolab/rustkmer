@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::database::format::{DatabaseHeader, RKDatabase};
 use crate::database::format_v3::{read_v3_header_and_meta, V3FileReader};
-use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind, TextDbReader};
+use crate::database::text_reader::{resolve_db_kind, DatabaseFileKind, DbFormatArg, TextDbReader};
 use crate::error::{ProcessingError, ProcessingResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +24,15 @@ fn invalid(msg: impl Into<String>) -> ProcessingError {
 /// Read header-level summary (k, canonical, sorted, distinct count, format version) from v2, v3
 /// (including outer headers of compressed v3 archives), or text databases.
 pub fn read_db_summary_info(path: &Path) -> ProcessingResult<DbSummaryInfo> {
-    match detect_database_file_kind(path)? {
+    read_db_summary_info_with_format(path, DbFormatArg::Auto)
+}
+
+/// Like [`read_db_summary_info`], honoring an explicit `--db-format` constraint.
+pub fn read_db_summary_info_with_format(
+    path: &Path,
+    db_format: DbFormatArg,
+) -> ProcessingResult<DbSummaryInfo> {
+    match resolve_db_kind(path, db_format)? {
         DatabaseFileKind::Binary => {
             let mut f = std::fs::File::open(path).map_err(|e| {
                 ProcessingError::with_context(
@@ -64,13 +72,41 @@ pub fn read_db_summary_info(path: &Path) -> ProcessingResult<DbSummaryInfo> {
                 format_version: info.version,
             })
         }
+        DatabaseFileKind::Jellyfish => {
+            let h = crate::database::jf_format::read_jf_header(path)?;
+            Ok(DbSummaryInfo {
+                kmer_size: h.k as u8,
+                canonical: h.canonical,
+                sorted: false,
+                total_distinct: h.distinct,
+                format_version: 0,
+            })
+        }
+        DatabaseFileKind::Kmc => {
+            let h = crate::database::kmc_format::read_kmc_header(path)?;
+            Ok(DbSummaryInfo {
+                kmer_size: h.k as u8,
+                canonical: h.canonical,
+                sorted: false,
+                total_distinct: h.total_kmers,
+                format_version: 0,
+            })
+        }
     }
 }
 
 /// Read all `(key, count)` records with exact `u64` counts, returned in strictly ascending key order.
 /// Compressed v3 archives are rejected by `V3FileReader` with an actionable `convert --decompress` hint.
 pub fn read_db_pairs_u64(path: &Path) -> ProcessingResult<Vec<(u128, u64)>> {
-    let mut pairs: Vec<(u128, u64)> = match detect_database_file_kind(path)? {
+    read_db_pairs_u64_with_format(path, DbFormatArg::Auto)
+}
+
+/// Like [`read_db_pairs_u64`], honoring an explicit `--db-format` constraint.
+pub fn read_db_pairs_u64_with_format(
+    path: &Path,
+    db_format: DbFormatArg,
+) -> ProcessingResult<Vec<(u128, u64)>> {
+    let mut pairs: Vec<(u128, u64)> = match resolve_db_kind(path, db_format)? {
         DatabaseFileKind::Binary => {
             let db = RKDatabase::from_file_path(path)?;
             db.all_kmers()?
@@ -88,6 +124,14 @@ pub fn read_db_pairs_u64(path: &Path) -> ProcessingResult<Vec<(u128, u64)>> {
                 .iter()
                 .map(|e| (e.kmer, u64::from(e.count)))
                 .collect()
+        }
+        DatabaseFileKind::Jellyfish => {
+            let (_, pairs) = crate::database::jf_format::read_jf_pairs(path)?;
+            pairs
+        }
+        DatabaseFileKind::Kmc => {
+            let (_, pairs) = crate::database::kmc_format::read_kmc_pairs(path)?;
+            pairs
         }
     };
     pairs.sort_unstable_by_key(|p| p.0);

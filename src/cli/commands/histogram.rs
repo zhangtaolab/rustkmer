@@ -24,7 +24,7 @@ struct HistogramSummary {
 /// Execute the histogram command.
 pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
     let (frequencies, summary) = if let Some(db_path) = &args.database {
-        read_database(db_path)?
+        read_database(db_path, args.db_format)?
     } else if !args.input.is_empty() {
         let k = args.kmer_length.ok_or_else(|| {
             anyhow!(ProcessingError::usage(
@@ -51,11 +51,44 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_database(path: &Path) -> anyhow::Result<(BTreeMap<u64, u64>, HistogramSummary)> {
+fn read_database(
+    path: &Path,
+    db_format: crate::database::DbFormatArg,
+) -> anyhow::Result<(BTreeMap<u64, u64>, HistogramSummary)> {
+    let kind =
+        crate::database::resolve_db_kind(path, db_format).map_err(|e| anyhow!(e.to_string()))?;
     if matches!(
-        crate::database::detect_database_file_kind(path).map_err(|e| anyhow!(e.to_string()))?,
-        crate::database::DatabaseFileKind::BinaryV3
+        kind,
+        crate::database::DatabaseFileKind::Jellyfish | crate::database::DatabaseFileKind::Kmc
     ) {
+        let pairs = crate::database::pairs_io::read_db_pairs_u64_with_format(path, db_format)
+            .map_err(|e| anyhow!(e.to_string()))?;
+        let info = crate::database::pairs_io::read_db_summary_info_with_format(path, db_format)
+            .map_err(|e| anyhow!(e.to_string()))?;
+        let mut frequencies = BTreeMap::<u64, u64>::new();
+        let mut weighted_kmer_total = 0_u128;
+        for &(_, count) in &pairs {
+            let f = frequencies.entry(count).or_insert(0);
+            *f = f
+                .checked_add(1)
+                .ok_or_else(|| anyhow!("Frequency overflow at coverage {count}"))?;
+            weighted_kmer_total = weighted_kmer_total
+                .checked_add(u128::from(count))
+                .ok_or_else(|| anyhow!("Weighted k-mer total overflow at coverage {count}"))?;
+        }
+        let max_coverage = frequencies.keys().next_back().copied().unwrap_or(0);
+        return Ok((
+            frequencies,
+            HistogramSummary {
+                kmer_size: info.kmer_size,
+                distinct_entries: pairs.len() as u64,
+                weighted_kmer_total,
+                max_coverage,
+            },
+        ));
+    }
+
+    if kind == crate::database::DatabaseFileKind::BinaryV3 {
         let r = crate::database::format_v3::V3FileReader::open(path).map_err(|e| anyhow!(e))?;
         let h = r.header();
         let kmer_size = h.kmer_size as u8;

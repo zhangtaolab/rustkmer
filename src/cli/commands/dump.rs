@@ -10,28 +10,34 @@ use std::path::Path;
 
 use crate::cli::args::Args;
 use crate::database::format::{DatabaseHeader, KmerEntry};
-use crate::database::{detect_database_file_kind, DatabaseFileKind, TextDbReader};
+use crate::database::{DatabaseFileKind, TextDbReader};
 use crate::error::{KmerError, ProcessingError, ProcessingResult};
 
 /// Execute the dump command
 pub fn execute_dump(args: &Args) -> ProcessingResult<()> {
     match &args.command {
-        crate::cli::args::Commands::Dump { database, output } => {
-            dump_database(database, output.as_deref())
-        }
+        crate::cli::args::Commands::Dump {
+            database,
+            output,
+            db_format,
+        } => dump_database(database, output.as_deref(), *db_format),
         _ => Err(KmerError::ProcessingError("Invalid command for execute_dump".to_string()).into()),
     }
 }
 
 /// Dump database contents to text format
-fn dump_database(database_path: &str, output_path: Option<&str>) -> ProcessingResult<()> {
+fn dump_database(
+    database_path: &str,
+    output_path: Option<&str>,
+    db_format: crate::database::DbFormatArg,
+) -> ProcessingResult<()> {
     let path = Path::new(database_path);
 
-    if !path.exists() {
+    if !path.exists() && !crate::database::kmc_format::kmc_files_exist(path) {
         return Err(KmerError::FileNotFound(database_path.to_string()).into());
     }
 
-    let format = detect_database_file_kind(path)?;
+    let format = crate::database::resolve_db_kind(path, db_format)?;
     eprintln!("Detected database format: {:?}", format);
     eprintln!("Dumping database: {}", database_path);
 
@@ -39,6 +45,9 @@ fn dump_database(database_path: &str, output_path: Option<&str>) -> ProcessingRe
         DatabaseFileKind::Binary => dump_rkdb_database(path, output_path)?,
         DatabaseFileKind::BinaryV3 => dump_v3_database(path, output_path)?,
         DatabaseFileKind::Text => dump_text_database(path, output_path)?,
+        DatabaseFileKind::Jellyfish | DatabaseFileKind::Kmc => {
+            dump_external_database(path, output_path, format, db_format)?
+        }
     }
 
     if let Some(output) = output_path {
@@ -181,6 +190,58 @@ fn dump_text_database(path: &Path, output_path: Option<&str>) -> ProcessingResul
     Ok(())
 }
 
+/// Dump an external `.jf` or `.kmc` database after reading all records up front (no partial output on error).
+fn dump_external_database(
+    path: &Path,
+    output_path: Option<&str>,
+    format: DatabaseFileKind,
+    db_format: crate::database::DbFormatArg,
+) -> ProcessingResult<()> {
+    let info = crate::database::pairs_io::read_db_summary_info_with_format(path, db_format)?;
+    let pairs = crate::database::pairs_io::read_db_pairs_u64_with_format(path, db_format)?;
+    let format_name = if format == DatabaseFileKind::Jellyfish {
+        "JF"
+    } else {
+        "KMC"
+    };
+
+    eprintln!("Database info:");
+    eprintln!("  K-mer size: {}", info.kmer_size);
+    eprintln!("  Total k-mers: {}", pairs.len());
+    eprintln!("  Sorted: true (canonical key order in output)");
+    eprintln!("  Canonical: {}", info.canonical);
+    eprintln!("  Format: {}", format_name);
+
+    let mut writer: Box<dyn Write> = if let Some(out_path) = output_path {
+        let file = std::fs::File::create(out_path).map_err(|e| {
+            KmerError::FileWriteError(format!("Failed to create output file: {}", e))
+        })?;
+        Box::new(BufWriter::new(file))
+    } else {
+        Box::new(BufWriter::new(std::io::stdout()))
+    };
+
+    writeln!(writer, "# rustkmer database dump")?;
+    writeln!(writer, "# k: {}", info.kmer_size)?;
+    writeln!(writer, "# total_kmers: {}", pairs.len())?;
+    writeln!(writer, "# sorted: true")?;
+    writeln!(writer, "# canonical: {}", info.canonical)?;
+    writeln!(writer, "# format: {}", format_name)?;
+    writeln!(writer, "#")?;
+
+    let k = usize::from(info.kmer_size);
+    for &(key, count) in &pairs {
+        let sequence = crate::kmer::encoding::decode_kmer_u128(key, k);
+        writeln!(writer, "{}\t{}", sequence, count)
+            .map_err(|e| ProcessingError::with_context("Failed to write k-mer entry", e))?;
+    }
+    writer
+        .flush()
+        .map_err(|e| ProcessingError::with_context("Failed to flush dump output", e))?;
+    eprintln!("Successfully dumped {} k-mers", pairs.len());
+    Ok(())
+}
+
 /// Dump a v3 database after full structural validation so corrupt inputs never emit partial rows.
 fn dump_v3_database(path: &Path, output_path: Option<&str>) -> ProcessingResult<()> {
     let reader = crate::database::format_v3::V3FileReader::open(path)?;
@@ -270,7 +331,12 @@ mod tests {
         )
         .unwrap();
         let out = dir.join("dumped.txt");
-        dump_database(good.to_str().unwrap(), Some(out.to_str().unwrap())).unwrap();
+        dump_database(
+            good.to_str().unwrap(),
+            Some(out.to_str().unwrap()),
+            crate::database::DbFormatArg::Auto,
+        )
+        .unwrap();
         let dumped = std::fs::read_to_string(&out).unwrap();
         assert!(dumped.contains("ACGT\t5\n"), "dump output: {}", dumped);
         assert!(dumped.contains("TTTA\t0\n"), "dump output: {}", dumped);
@@ -282,7 +348,12 @@ mod tests {
         )
         .unwrap();
         let bad_out = dir.join("bad_out.txt");
-        assert!(dump_database(bad.to_str().unwrap(), Some(bad_out.to_str().unwrap())).is_err());
+        assert!(dump_database(
+            bad.to_str().unwrap(),
+            Some(bad_out.to_str().unwrap()),
+            crate::database::DbFormatArg::Auto,
+        )
+        .is_err());
         assert!(
             !bad_out.exists(),
             "corrupt input must not create output file"

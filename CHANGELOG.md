@@ -16,6 +16,12 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Added — Phase 22a `.jf`/KMC 互导与 `--db-format auto` 直接读取
+
+- **纯 Rust clean-room `.jf` 读写与 KMC 读取**：`src/database/jf_format.rs` 支持 Jellyfish `binary/sorted` 读取（任意合法 `1..=8` 字节计数宽、`k ∈ 1..=64`）与写出（按 `(matrix1.times(key) & (size-1), key)` 排序写记录，保证 `jellyfish dump`/`histo`/`query` 三者全部精确）；`src/database/kmc_format.rs` 支持 KMC `.kmc_pre/.kmc_suf`（`kmc_version` `0x200` 与 KMC1 `0` 排序格式，支持传前缀、`.kmc_pre` 或 `.kmc_suf` 路径，遵循 header `min_count`/`max_count` 语义），格式规范冻结于 `docs/implementation/phase-22-interop-release-plan.md`。
+- **`--db-format` 与命令接入**：`query`、`histogram`、`stats`、`dump`、`info`、`convert` 新增 `--db-format auto|rkdb|jf|kmc`（默认 `auto` 按 magic/header 内容嗅探 `.jf` 与 KMC）；`convert` 新增 `--output-format auto|rkdb|jf`（支持输出路径 `.jf` 后缀自动识别），支持 `rkdb ↔ jf`、`.kmc → .rkdb/.jf`；`DatabaseReader`、`UnifiedQueryReader`、`algebra` 同步支持 `.jf`/KMC 叶输入。损坏/截断/畸形输入零 panic、非零退出且不留半成品文件。
+- **验证**：离线 fixtures 由真实 Jellyfish 2.3.1 与 KMC 3.2.4 生成并交叉核对真值（CI 无外部二进制依赖可跑）；`tests/interop_jf_kmc_tests.rs` 6 项全绿（含跨工具同 reads 计数 100% 一致与畸形保护）；正式 G13 门禁脚本 `scripts/bench/p22_interop_gates.py` 在干净提交上实测全过（k=21/31 canonical/`-b` 及 `-ci5`，`jellyfish dump/histo/query` 与 `kmc_tools dump` 全 100% 一致），归档 `scripts/bench/baselines/p22_interop_g13.json`。
+
 ### Added — Phase 21d 标签位集模式、大输入多核区间并行归并与 G10 性能门禁
 
 - **标签位集模式（SPEC §11.1–§11.6 编码前先冻结，再实现）**：
