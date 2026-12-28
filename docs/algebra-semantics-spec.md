@@ -3,8 +3,10 @@
 - **文档状态**：`FROZEN for Phase 21b–21d`（规范 ID：`rustkmer-algebra-semantics-v1`）。
 - **适用子命令**：`rustkmer merge --op <op>`（新增算子模式）、`rustkmer algebra '<expr>'`、`rustkmer filter '<expr>'`；
   对 legacy `merge`（无 `--op`）的兼容性边界见 §7。
-- **配套机器可读 golden**：`tests/fixtures/algebra/p21a_meryl_golden.json`（schema v1，规范 JSON：
-  `sort_keys=True, indent=2` 加末尾换行）。
+- **配套机器可读 golden**：
+  - 21a 算子 golden：`tests/fixtures/algebra/p21a_meryl_golden.json`（schema v1，规范 JSON：`sort_keys=True, indent=2` 加末尾换行）；
+  - 21d 标签位集 golden：`tests/fixtures/algebra/p21d_label_golden.json`（由 `scripts/bench/p21d_label_golden.py` 生成并内置
+    Python 位运算参考求值器 `eval_label_ast` 与独立集合暴力 oracle 自洽对拍，纯标准库、跨平台逐字节可复现，规范见 §11）。
 - **采集与复现脚本**：`scripts/bench/p21a_meryl_golden.py`（同时内置与本规范逐条对应的纯 Python 参考求值器
   `eval_spec_ast` / `eval_similarity_spec`）。
 - **实测 oracle 版本**：
@@ -375,20 +377,122 @@ python3 scripts/bench/p21a_meryl_golden.py --check \
 
 `--check` 在相同 meryl 1.4.2 二进制与 JF 上重跑全部案例，并要求生成的 golden JSON **逐字节相等**（任何未解释的偏差立即失败退出）。
 
-## 11. 标签位集模式（`--labels` / `label-*` / `popcount`）：归属 21d 的边界与前置门
+## 11. 标签位集模式（`--labels` / `label-*` / `popcount`）：21d 冻结语义专章（FROZEN）
 
 meryl 1.4.2 本机 CLI 的 `merylCommandBuilder.C` 操作符字符串表及 `-help` 均**不包含 label 运算子命令**（实测 `-l` 参数
-报 `rc=1`），因此 21a 不伪造 meryl 标签 golden。按 master plan 标签模式归属 **21d** 实现，SPEC 在此锁定其**进入 21d 编码前
-必须先完成的前置子门禁**（避免在 21b/21c 提前引入未经锁定的标签语义）：
+报 `rc=1`），因此本节不伪造 meryl label golden。标签语义采用与 meryl `(value, label)` 双通道模型一致的位运算数学定义，
+以**纯 Python 位运算参考求值器 + 独立 `set` 集合暴力 oracle 在 2–25 输入 × 随机子集上 100% 对拍**作为正确性基准，
+黄金文件为 `tests/fixtures/algebra/p21d_label_golden.json`（`scripts/bench/p21d_label_golden.py --generate` 生成、
+`--check` 纯 Python 逐字节复现校验，不依赖外部竞品二进制）。
 
-- **前置门要求**：21d 开始编码前，先向本文件追加标签专章并补充对应 Python 参考求值器与黄金测试，明确：
-  1. 每个键的样本在场位集 `B(x)` 的精确定义（`bit i` 对应输入库 `I_i` 中是否存在该键）及标签位集在子表达式间的传播规则；
-  2. `label-and` / `label-or` / `label-xor` / `label-not` 各自的**输出键域、标签计算式和 `.rkdb` 数值 count 列语义**
-     （popcount 还是保留某输入 count —— 必须在 SPEC 中唯一写死，不能同时保留两种默认解释）；
-  3. `popcount ≥ K`（含 `K = 0`、`K = N`、`K > N`）的键域与 count 规则，以及 `N ≤ 64` 用 `u64`、`64 < N ≤ 256`
-     用定长小端字节数组的位序约定与未用高位清零约束；
-  4. 与 Python 集合 oracle 在 2–25 输入 × 随机子集上的 100% 对拍测试（标签没有 meryl 1.4.2 可对拍，以集合位运算
-     数学 oracle 和跨样本一致性为基准）。
+### 11.1 根样本表 `S`、基础样本在场位集与位序约定
+
+1. **根样本表 `S = (S_0, …, S_{N_root-1})`**：对根 AST 做**前序遍历**（节点自身 → `args[0]` → … → `args[m-1]`），
+   按叶节点的规范化标识符（Rust CLI 中为 `fs::canonicalize` 后的路径字符串，`Db` 与 `Count` 统一按同一规范化路径去重；
+   golden/Python 参考求值器中为 `"db:<name>"` 或 `"count:<name>"`）首次出现顺序去重排列，下标 `i ∈ [0, N_root)` 即样本编号。
+   同一叶在 AST 中被引用多次只占**一个**样本位；`bit i` 对应根样本 `S_i`。
+2. **基础样本在场位集 `B(x)`**：`bit i = 1` 当且仅当键 `x` 在根样本 `S_i` 中存在（即输入库 `S_i` 中存在该键，存储 count `≥ 1`），
+   否则 `0`；所有 `i ≥ N_root` 的未用高位恒为 `0`。
+3. **内部位宽与序列化编码**：
+   - 位图按 64 位字划分：样本 `i` 对应第 `w = i / 64` 个 64 位字的第 `b = i % 64` 位（LSB 为 `b = 0`）。
+   - `N_root ≤ 64` 时等价为单个 `u64` 位图 `mask`（`bit i` 即 `(mask >> i) & 1`，`[N_root, 64)` 高位必须为 `0`）。
+   - `64 < N_root ≤ 256` 时为**定长小端字节数组**，长度 `B = ceil(N_root / 8)` 字节：字节 `j`（`0 ≤ j < B`）的第 `b` 位
+     对应样本 `i = 8*j + b`；最后一个字节中样本下标 `≥ N_root` 的未用高位**必须清零为 `0`**。
+     该字节数组与按小端序把四个 `u64` 字展开后取前 `B` 字节完全一致。
+4. **标签的规范文本/JSON 编码 `label_hex`**：定长 `B = ceil(N_root / 8)` 字节数组按**下标 `0..B-1` 顺序**每字节编码为两位小写
+   十六进制，前缀 `"0x"`（固定长度 `2 + 2*B` 个字符，保留前导零，例如 `N_root = 1` 且样本 0 位为 1 时为 `"0x01"`；
+   `N_root = 65` 且仅样本 64 位为 1 时，9 字节数组为 `[0,0,0,0,0,0,0,0,1]`，编码为 `"0x000000000000000001"`）。
+   该编码可直接按字节还原并验证长度恰为 `ceil(N_root/8)`、末尾未用高位全为 `0`。
+
+### 11.2 标签通道的激活与组合式传播规则
+
+1. **标签通道激活条件（满足其一）**：AST 中包含任一 `label-and`/`label-or`/`label-xor`/`label-not`/`popcount` 节点；
+   或 CLI 传入 `--labels` / `--labels-out`。标签通道激活时，阶段 1 静态校验额外要求 **`1 ≤ N_root ≤ 256`**
+   （`N_root > 256` 或 `N_root = 0` → `rc=2 USAGE_ERROR`，在任何输入文件读取之前返回）。
+   **非标签表达式且未传 `--labels`/`--labels-out` 时不激活标签通道**，结果与 21b/21c 完全一致（不施加 `N_root ≤ 256` 的额外限制；
+   此时 Python 参考求值器 `eval_label_ast` 返回 `"labels": null`，Rust `LabelEvalResult.label_channel_active` 为 `false` 且 `labels` 为空向量，
+   仅为启用 `--labels-out` 才会在标签通道激活时对输出键生成位图 hex）。
+2. **节点同时携带 `(count_val, label)` 两个通道**；每个节点只输出满足其键域且 `count_val ≥ 1` 的键。
+   **标签非零不变量**：任何节点在其输出键域内的键 `x` 都满足 `label(x) ≠ 0`（因所有叶标签非零且各算子规则保持），
+   且所有标签位 `i ≥ N_root` 恒为 `0`。
+3. **叶节点与 23 个普通算子的传播规则**（保证局部可流式求值、不受外部无关分支影响）：
+   - **叶节点**：叶 `S_i` 对其输出键 `x` 发出**单样本位标签** `label(x) = (1 << i)`（只标记该叶本身是样本 `i`；
+     `count_val(x)` = 输入库精确 count）。
+   - **普通 N 元集合算子**（`sum`/`union`/`intersect`/`difference` 等）：`count_val` 按 §4 原公式计算；若结果 `≥ 1`，
+     标签为**所有在输出域中包含该键 `x` 的直接子流标签的按位 OR**（即在第 `j` 个子流输出中不含 `x` 时该子流槽位标签按 `0` 计，
+     对全部槽位做 OR）；普通过滤/算术一元算子同理，`count_val` 按 §4 原公式计算，标签原样透传 `label(x) = label_child(x)`。
+     注意：被上游过滤算子筛掉、未出现在子流输出域中的键**不向父节点贡献标签位**（与 meryl action tree 逐节点处理键流一致）。
+
+### 11.3 标签算子精确表（`.rkdb` `count` 列语义唯一写死）
+
+下表中，对第 `j` 个子表达式，`x` 不在其输出键域内时记其标签槽位 `L_j(x) = 0`，`count` 槽位 `C_j(x) = 0`；
+`full_mask` 为低 `N_root` 位全 1、其余高位全 0 的位图。
+
+| 算子名 | JSON AST 结构 | 元数约束 | 输出键域（键 `x` 保留条件） | 输出标签 `label_out(x)` | 默认写入 `.rkdb` 的 `count` 列 |
+|---|---|---|---|---|---|
+| `label-and` | `{"op":"label-and","args":[…]}` | `1..=256` | `AND_j L_j(x) ≠ 0`（任子缺失使 `L_j=0`，故等价于全部子输出含 `x` 且按位 AND 非零） | `AND_j L_j(x)` | **`popcount(label_out)`** |
+| `label-or` | `{"op":"label-or","args":[…]}` | `1..=256` | `OR_j L_j(x) ≠ 0`（等价于并集键域上按位 OR 非零的子集） | `OR_j L_j(x)` | **`popcount(label_out)`** |
+| `label-xor` | `{"op":"label-xor","args":[…]}` | `1..=256` | `XOR_j L_j(x) ≠ 0`（标签位集奇偶 XOR 非零子集；**不同于** §4.1 的 `symmetric-difference`） | `XOR_j L_j(x)`（按位奇偶 XOR） | **`popcount(label_out)`** |
+| `label-not` | `{"op":"label-not","args":[x]}` | 恰 `1`（禁止 `param`/`clamp_min`） | 在 `x` 子输出键域内且 `full_mask ^ L(x) ≠ 0` | `full_mask ^ L(x)`（仅在 `N_root` 位内取反） | **`popcount(label_out)`** |
+| `popcount` | `{"op":"popcount","param":K,"args":[x]}` | 恰 `1`，`param=K` 为 `u64`（禁止 `clamp_min`） | 在 `x` 子输出键域内且 `popcount(L(x)) ≥ K` | `L(x)`（透传不改标签） | **保留子表达式的数值 `count_val`**（纯过滤） |
+
+补充规则：
+- `label-xor` 操作的是**标签位图**而非键集：两个输入标签在第 `j` 位都为 `1` 时该位 XOR 后为 `0`（例如 `label-xor(A, A)` 标签全 0，
+  输出为空库）。在叶输入上因不同叶标签位互不相交，`label-xor` 与 `label-or` 数值相同；在 `label-or`/`label-not` 复合标签上按 XOR 真值表计算。
+- 标签算子输出标签 popcount 恒在 `[1, N_root]` 内（非零才保留），永不溢出 `u32`/`u64`。
+
+### 11.4 `popcount ≥ K` 的边界 `K` 与 `--labels` 输出覆盖
+
+1. `popcount` 的 `param = K` 允许任意 `u64` 值（`0 ≤ K ≤ 2^64-1`，`K = 0` **合法**，不同于除法禁止 0）：
+   - **`K = 0`**：条件 `popcount ≥ 0` 恒真，保留子表达式**全部**输出键，`count` 列保留子表达式原数值 `count_val`。
+   - **`K = N_root`**：仅保留输出标签在全部 `N_root` 个样本位上都为 1 的键（对普通子表达式即根样本中该子树所引用的样本位全覆盖的子集）；
+     `count` 列保留子表达式原数值 `count_val`。
+   - **`K > N_root`**：因标签 popcount 上界为 `N_root < K`，输出键集恒为**空**（成功返回 `rc=0` 并写出空数据库，**不报参数错误**）。
+2. **`--labels` CLI 输出模式开关**（可用于 `algebra` 与 `merge`，是显式输出格式选择，与默认表不冲突）：
+   - 开启 `--labels` 后，最终写入 `.rkdb` 的 `count` 列统一改写为顶层最终标签的 **`popcount(label_top(x))`**（非零才写出，
+     全部保留键的 `.rkdb` count 即其标签样本位数）。
+   - `merge --labels`（不带 `--op`）在默认 `sum` 合并键域上输出 `count = popcount(B(x))`，即该键出现在多少个输入库中
+     （对直接叶列表等价于 `merge --op union` 的数值）。`merge --labels --op <op>` 先按 `<op>` 求键域再按 `--labels` 改写 count。
+   - `--labels` 允许与 `label-*`/`popcount` 组合（例如 `algebra 'popcount(30, sum(...))' --labels` 输出每个入选键的标签位数）；
+     未加 `--labels` 时 `popcount` 默认保留原数值 `count_val`（见 §11.3 表）。
+
+### 11.5 `--labels-out` 标签位集明细导出（不修改 `.rkdb` 格式）
+
+`.rkdb` v2/v3 物理格式为 `(key, count)` 两列，不新增标签列；为让用户取得完整标签位图，`algebra` 与 `merge` 支持可选
+`--labels-out <path.tsv>`（路径不得与 `-o` 相同，否则 `rc=2 USAGE_ERROR`）：
+- 单独给 `--labels-out`（不给 `--labels`）会激活标签通道计算标签，但**不改写** `.rkdb` 默认 `count` 列规则；
+  同时给 `--labels` 则按 §11.4 改写 `.rkdb` count 列。
+- `label_mode` 为非 `.rkdb` 根节点（`similarity(...)`）时不允许 `--labels`/`--labels-out` → `rc=2 USAGE_ERROR`。
+- 输出 TSV 文本采用原子写（成功才提交，失败不残留半截文件），内容为 UTF-8 行：
+  - 注释头行（`#` 开头）记录格式版本与根样本顺序：首行 `# rustkmer-labels-v1 n_samples=<N_root>`，随后每行
+    `# sample <i>\t<kind(db|count)>\t<canonical_path>`；
+  - 数据行按规范 `key` 升序每行一条：`key<TAB>count_out<TAB>popcount<TAB>label_hex`，其中 `count_out` 与写入 `.rkdb` 的
+    `count` 完全一致，`popcount` 为 `label_top(x)` 的位数，`label_hex` 按 §11.1-4 编码（未用高位已清零）。
+
+### 11.6 AST JSON、文本语法、CLI 归属与错误优先级
+
+1. **JSON Schema 严格扩展**（并入 §7.1 严格多余字段拒绝规则）：
+   - `label-and`/`label-or`/`label-xor`：只允许键 `{"op","args"}`，`args` 长度 `1..=256`；禁止 `param`/`clamp_min`。
+   - `label-not`：只允许键 `{"op","args"}`，`args` 长度恰 `1`；禁止 `param`/`clamp_min`。
+   - `popcount`：只允许键 `{"op","param","args"}`，`args` 长度恰 `1`，`param` 为 `u64` 非布尔整数；禁止 `clamp_min`。
+2. **文本语法**（并入 §7.2 函数式与 `|` 管道规则）：
+   - 参数式一元 `popcount`：仅接受 `popcount(K, child)` 与管道 `child | popcount(K)`（`K` 为十进制 `u64` 字面量，允许 `0`）。
+   - 无参一元 `label-not`：接受 `label-not(child)` 与管道 `child | label-not()`（也接受无括号简写 `child | label-not`，
+     与 §7.2 `a | sum`/`sum()` 规则一致）；`label-not` 不接受数值参数（`label-not(5, x)` 或 `x | label-not(5)` 报 `rc=2`）。
+   - N 元 `label-and(...)`/`label-or(...)`/`label-xor(...)`：参数列表为 1–256 个子表达式；管道形式 `a | label-or(b, c)`
+     展开为 `label-or(a, b, c)`（左值插入最前，与 `sum` 一致）；无参 `()` 在管道中 `a | label-or()` 展开为 `label-or(a)`。
+3. **CLI 入口归属**：
+   - `algebra` 完整支持上述 5 个标签算子与 `--labels`、`--labels-out`；根为 `similarity(...)` 时禁止这两个 flag（`rc=2`）。
+   - `filter` 支持一元参数阶段 `popcount(K)`（如 `popcount(1)`；作用于 `-i` 单叶输入，此时标签模式下根样本表 `N_root = 1`，
+     故 `popcount(0)` 与 `popcount(1)` 均原样保留输入，`popcount(K≥2)` 输出空库）；`filter` 拒绝 `label-and/or/xor/not`（`rc=2`）。
+   - `merge` 支持 `--labels` 与 `--labels-out`；`merge --op` 仅接受原 23 个规范算子（含 `sum`/`union-sum`），
+     传 `--op popcount` 或 `--op label-*` 一律报 **`rc=2 USAGE_ERROR`**。
+4. **错误优先级**（严格沿用 §8 三阶段）：
+   - 阶段 1（静态，不读任何输入文件）：算子名/元数/`param` 合法性/`clamp_min` 禁用/深度 `> 128`/`similarity` 根带 `--labels*`/
+     `labels-out` 与 `output` 同路径 → **`rc=2 USAGE_ERROR`**；标签通道激活时 `N_root > 256`（或 `0`）也在阶段 1 报 `rc=2`。
+   - 阶段 2（叶加载与 `k`/`canonical` 兼容）：与 §2/§8 完全相同，违规 **`rc=4 INPUT_INVALID`**（优先级高于数据值溢出）。
+   - 阶段 3（流式求值）：普通算术子表达式 `u64` 溢出（如 `label-or(multiply(...), ...)` 内部 `multiply` 溢出）→ **`rc=5 OVERFLOW`**，
+     按 `args` 从左到右顺序传播（最左错误优先），所有失败路径原子输出不提交、不覆盖预存文件。
 
 ## 12. Phase 21a 冻结验证清单
 

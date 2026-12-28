@@ -58,6 +58,74 @@ class TestRenderReportSync(unittest.TestCase):
                 sys.argv = old_argv
 
 
+    def test_p21_g10_section_rendered_deterministically_from_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            unit = {
+                "n_rk": 6,
+                "wall_rk_s": {"median": 2.0},
+                "wall_meryl_s": {"median": 10.0},
+                "wall_ratio_rk_over_meryl": 0.2,
+                "wall_le_0_7x_meryl": True,
+                "maxrss_rk_kib": {"median": 512 * 1024},
+                "maxrss_meryl_kib": {"median": 20 * 1024 * 1024},
+                "rss_ratio_rk_over_meryl": 0.025,
+                "rss_le_0_5x_meryl": True,
+                "correctness": {"exact_100pct_match": True, "rk_distinct": 35000000, "mismatches": 0},
+                "pass": True,
+            }
+            doc = {
+                "worktree_head": "a" * 40,
+                "blocks": 3,
+                "n_per_arm": 6,
+                "thresholds": {"wall_rk_over_meryl_max": 0.7, "rss_rk_over_meryl_max": 0.5},
+                "environment": {
+                    "timer": "gnu-time",
+                    "meryl_version": "meryl 1.4.2",
+                    "rustkmer_binary_sha256": "b" * 64,
+                    "benchmark_a_library_spec": {"total_reads_per_library": 2000000, "read_len_bp": 100, "k": 31},
+                    "meryl_cli_note": "default",
+                },
+                "library_scale_summary": {
+                    "distinct_min_over_50": 34000000,
+                    "distinct_median_over_50": 35000000,
+                    "distinct_max_over_50": 36000000,
+                    "benchmark_a_reference_distinct": 36832270,
+                },
+                "all_pass": True,
+                "g10_pass": True,
+                "composite_pass": True,
+                "label_spotcheck_pass": True,
+                "binary_consistent_across_units": True,
+                "src_worktree_clean_at_finalize": True,
+                "units": {"10:sum": dict(unit)},
+                "composite_vs_stepwise": {
+                    "wall_composite_median_s": 1.5,
+                    "wall_stepwise_median_s": 8.0,
+                    "speedup_step_over_composite": 5.3333,
+                    "composite_distinct": 12345,
+                    "key_count_output_100pct_identical": True,
+                    "pass": True,
+                },
+                "label_spotcheck": {
+                    "total_matching_core_keys_popcount_ge_40": 1000000,
+                    "sampled_keys_checked_against_query": 200,
+                    "mismatches": 0,
+                    "pass": True,
+                },
+            }
+            p = base / "p21_algebra_g10.json"
+            p.write_text(json.dumps(doc))
+            t1 = render_text(base)
+            self.assertIn("## 7. Phase 21", t1)
+            self.assertIn("0.2", t1)
+            self.assertEqual(t1, render_text(base), "render must be deterministic")
+            doc["units"]["10:sum"]["pass"] = False
+            p.write_text(json.dumps(doc))
+            t2 = render_text(base)
+            self.assertNotEqual(t1, t2)
+            self.assertIn("False", t2)
+
     def test_p20_exit_section_rendered_deterministically_from_json(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)

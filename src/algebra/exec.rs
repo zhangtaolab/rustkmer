@@ -1,17 +1,19 @@
 //! Streaming k-way merge executor for algebra expressions (SPEC §8 and §9).
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use memmap2::{Mmap, MmapOptions};
+use rayon::prelude::*;
 
-use crate::algebra::expr::{Expr, NaryOp, SimilarityMetric, UnaryOp};
+use crate::algebra::expr::{Expr, LabelOp, NaryOp, SimilarityMetric, UnaryOp, MAX_LABEL_SAMPLES};
 use crate::algebra::kernel::{
-    eval_nary, eval_unary, ratio_for_metric, SimilarityRatio, SimilarityStats,
+    eval_label_nary_bits, eval_nary, eval_unary, ratio_for_metric, LabelBits, SimilarityRatio,
+    SimilarityStats,
 };
 use crate::count::{CountEngine, EngineConfig};
 use crate::database::format::{DatabaseHeader, KmerEntry};
@@ -99,16 +101,86 @@ pub trait PairStream {
 struct SliceStream {
     pairs: Arc<Vec<(u128, u64)>>,
     idx: usize,
+    end: usize,
 }
 
 impl PairStream for SliceStream {
     fn next_pair(&mut self) -> ProcessingResult<Option<(u128, u64)>> {
-        if self.idx >= self.pairs.len() {
+        if self.idx >= self.end || self.idx >= self.pairs.len() {
             return Ok(None);
         }
         let item = self.pairs[self.idx];
         self.idx += 1;
         Ok(Some(item))
+    }
+}
+
+fn slice_range_bounds(pairs: &[(u128, u64)], lo: u128, hi: Option<u128>) -> (usize, usize) {
+    let start = pairs.partition_point(|&(k, _)| k < lo);
+    let end = match hi {
+        Some(h) => pairs.partition_point(|&(k, _)| k < h),
+        None => pairs.len(),
+    };
+    (start, end.max(start))
+}
+
+fn v2_mmap_key_at(d: &V2MmapData, idx: u64) -> ProcessingResult<u128> {
+    let off = d
+        .data_offset
+        .checked_add(
+            idx.checked_mul(V2_RECORD_BYTES)
+                .ok_or_else(|| invalid("v2 index overflow"))?,
+        )
+        .ok_or_else(|| invalid("v2 offset overflow"))?;
+    let off = usize::try_from(off).map_err(|_| invalid("v2 offset exceeds usize"))?;
+    let rec = d
+        .mmap
+        .get(off..off + V2_RECORD_BYTES as usize)
+        .ok_or_else(|| invalid("v2 mmap key out of bounds"))?;
+    let mut karr = [0u8; 16];
+    karr.copy_from_slice(&rec[..16]);
+    Ok(u128::from_le_bytes(karr))
+}
+
+/// Wrapper that advances inner stream to first key `>= lo` and stops at `hi` (exclusive if `Some`).
+struct RangedLeafCursor {
+    inner: Box<dyn PairStream>,
+    hi: Option<u128>,
+    pending: Option<(u128, u64)>,
+    lo: u128,
+    sought: bool,
+}
+
+impl PairStream for RangedLeafCursor {
+    fn next_pair(&mut self) -> ProcessingResult<Option<(u128, u64)>> {
+        if !self.sought {
+            self.sought = true;
+            while let Some((k, c)) = self.inner.next_pair()? {
+                if k >= self.lo {
+                    self.pending = Some((k, c));
+                    break;
+                }
+            }
+        }
+        if let Some(item) = self.pending.take() {
+            if let Some(h) = self.hi {
+                if item.0 >= h {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(item));
+        }
+        while let Some((k, c)) = self.inner.next_pair()? {
+            if let Some(h) = self.hi {
+                if k >= h {
+                    return Ok(None);
+                }
+            }
+            if c >= 1 {
+                return Ok(Some((k, c)));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -234,16 +306,87 @@ impl LeafSource {
             Self::Vec(p) => Box::new(SliceStream {
                 pairs: Arc::clone(p),
                 idx: 0,
+                end: p.len(),
             }),
+        }
+    }
+
+    fn stream_ranged(&self, lo: u128, hi: Option<u128>) -> ProcessingResult<Box<dyn PairStream>> {
+        match self {
+            Self::V2Mmap(d) => {
+                let mut l = 0u64;
+                let mut r = d.total;
+                while l < r {
+                    let mid = l + (r - l) / 2;
+                    if v2_mmap_key_at(d, mid)? < lo {
+                        l = mid + 1;
+                    } else {
+                        r = mid;
+                    }
+                }
+                Ok(Box::new(RangedLeafCursor {
+                    inner: Box::new(V2MmapStream {
+                        data: Arc::clone(d),
+                        pos: l,
+                    }),
+                    hi,
+                    pending: None,
+                    lo,
+                    sought: true, // V2 already binary-searched to exact first index >= lo
+                }))
+            }
+            Self::V3Mmap(d) => {
+                if d.buckets.is_empty() || d.total == 0 {
+                    return Ok(Box::new(V3MmapStream {
+                        data: Arc::clone(d),
+                        pos: d.total,
+                        buf: Vec::new(),
+                        buf_idx: 0,
+                    }));
+                }
+                // Locate the bucket whose key range contains `lo` using bucket first_key bounds.
+                let upper = d.buckets.partition_point(|b| b.first_key <= lo);
+                let b = upper.saturating_sub(1);
+                let start_pos = if lo < d.buckets[0].first_key {
+                    0
+                } else {
+                    d.bucket_prefix_distinct[b]
+                };
+                Ok(Box::new(RangedLeafCursor {
+                    inner: Box::new(V3MmapStream {
+                        data: Arc::clone(d),
+                        pos: start_pos,
+                        buf: Vec::new(),
+                        buf_idx: 0,
+                    }),
+                    hi,
+                    pending: None,
+                    lo,
+                    sought: false,
+                }))
+            }
+            Self::Vec(p) => {
+                let (s, e) = slice_range_bounds(p, lo, hi);
+                Ok(Box::new(SliceStream {
+                    pairs: Arc::clone(p),
+                    idx: s,
+                    end: e,
+                }))
+            }
         }
     }
 }
 
+#[derive(Clone)]
 struct PreparedPlan {
     meta: ResolvedMeta,
     db_sources: HashMap<PathBuf, Arc<LeafSource>>,
     count_sources: HashMap<PathBuf, Arc<Vec<(u128, u64)>>>,
     distinct_db_paths: Vec<PathBuf>,
+    label_active: bool,
+    n_label_samples: usize,
+    root_sample_meta: Vec<(&'static str, PathBuf)>,
+    sample_index_by_canon: HashMap<PathBuf, usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -427,8 +570,61 @@ fn compute_inline_count(
 }
 
 fn prepare_plan(expr: &Expr, cfg: &ExecConfig) -> ProcessingResult<PreparedPlan> {
+    prepare_plan_impl(expr, cfg, false, false)
+}
+
+fn canonical_path_key(p: &Path) -> PathBuf {
+    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+type LabelRootPlan = (
+    bool,
+    usize,
+    Vec<(&'static str, PathBuf)>,
+    HashMap<PathBuf, usize>,
+);
+
+fn compute_label_samples(expr: &Expr, extra_active: bool) -> ProcessingResult<LabelRootPlan> {
+    let active = extra_active || expr.contains_label_op();
+    if !active {
+        return Ok((false, 0, Vec::new(), HashMap::new()));
+    }
+    let mut sample_index_by_canon: HashMap<PathBuf, usize> = HashMap::new();
+    let mut root_sample_meta: Vec<(&'static str, PathBuf)> = Vec::new();
+    for leaf in expr.leaves() {
+        let (kind, p) = match leaf {
+            Expr::Db(p) => ("db", p.as_path()),
+            Expr::Count(p) => ("count", p.as_path()),
+            _ => continue,
+        };
+        let canon = canonical_path_key(p);
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            sample_index_by_canon.entry(canon.clone())
+        {
+            entry.insert(root_sample_meta.len());
+            root_sample_meta.push((kind, canon));
+        }
+    }
+    let n = root_sample_meta.len();
+    if !(1..=MAX_LABEL_SAMPLES).contains(&n) {
+        return Err(usage(format!(
+            "label mode requires 1..={} distinct root sample leaves, got {}",
+            MAX_LABEL_SAMPLES, n
+        )));
+    }
+    Ok((true, n, root_sample_meta, sample_index_by_canon))
+}
+
+fn prepare_plan_impl(
+    expr: &Expr,
+    cfg: &ExecConfig,
+    labels_flag: bool,
+    labels_out: bool,
+) -> ProcessingResult<PreparedPlan> {
     // Stage 1: static syntax and parameter checks (no input file reads).
     expr.validate_static()?;
+    let (label_active, n_label_samples, root_sample_meta, sample_index_by_canon) =
+        compute_label_samples(expr, labels_flag || labels_out)?;
 
     if let Some(k) = cfg.k {
         if !(1..=64).contains(&k) {
@@ -555,6 +751,10 @@ fn prepare_plan(expr: &Expr, cfg: &ExecConfig) -> ProcessingResult<PreparedPlan>
         db_sources,
         count_sources,
         distinct_db_paths,
+        label_active,
+        n_label_samples,
+        root_sample_meta,
+        sample_index_by_canon,
     })
 }
 
@@ -680,6 +880,7 @@ fn build_stream(expr: &Expr, plan: &PreparedPlan) -> ProcessingResult<Box<dyn Pa
                     Box::new(SliceStream {
                         pairs: Arc::clone(v),
                         idx: 0,
+                        end: v.len(),
                     }) as Box<dyn PairStream>
                 })
                 .ok_or_else(|| invalid(format!("internal missing count source {}", p.display())))
@@ -717,6 +918,9 @@ fn build_stream(expr: &Expr, plan: &PreparedPlan) -> ProcessingResult<Box<dyn Pa
                 vec![child],
             )))
         }
+        Expr::Label { .. } => Err(usage(
+            "label operator encountered in non-label stream builder",
+        )),
         Expr::Similarity { .. } => Err(usage(
             "similarity nodes produce statistics, not .rkdb pair streams",
         )),
@@ -733,15 +937,21 @@ fn build_stream(expr: &Expr, plan: &PreparedPlan) -> ProcessingResult<Box<dyn Pa
 /// `Some((k, canonical, pairs))` where `pairs` is sorted strictly ascending with `count >= 1`
 /// (validated before use). Runs the exact same Stage 1 static checks, Stage 2 leaf compatibility
 /// checks, `MergeStream` k-way merge and pure operator kernel as the on-disk executor.
-pub fn evaluate_with_loader<F>(
+fn prepare_loader_plan<F>(
     expr: &Expr,
-    mut loader: F,
-) -> ProcessingResult<(Vec<(u128, u64)>, ResolvedMeta)>
+    loader: &mut F,
+    always_activate_labels: bool,
+) -> ProcessingResult<PreparedPlan>
 where
     F: FnMut(&Path) -> ProcessingResult<Option<(u16, bool, Vec<(u128, u64)>)>>,
 {
     type LoadedLeaf = (u16, bool, Arc<Vec<(u128, u64)>>);
+    // Stage 1 first: static AST and root sample count checks run before any loader call.
     expr.validate_static()?;
+    let (label_active, n_label_samples, root_sample_meta, sample_index_by_canon) =
+        compute_label_samples(expr, always_activate_labels)?;
+
+    // Stage 2: left-to-right loader lookup and k/canonical compatibility.
     let mut sources: HashMap<PathBuf, LoadedLeaf> = HashMap::new();
     for leaf in expr.leaves() {
         let p = match leaf {
@@ -758,7 +968,7 @@ where
             pairs.sort_unstable_by_key(|x| x.0);
             for w in pairs.windows(2) {
                 if w[0].0 >= w[1].0 {
-                    return Err(invalid("loader supplied non-unique or unsorted keys"));
+                    return Err(invalid("loader supplied non-unique keys"));
                 }
             }
             if pairs.iter().any(|&(_, c)| c == 0) {
@@ -795,20 +1005,49 @@ where
     for (p, (_, _, vec)) in &sources {
         db_sources.insert(p.clone(), Arc::new(LeafSource::Vec(Arc::clone(vec))));
     }
-    let plan = PreparedPlan {
+    let mut count_sources: HashMap<PathBuf, Arc<Vec<(u128, u64)>>> = HashMap::new();
+    for leaf in expr.leaves() {
+        if let Expr::Count(p) = leaf {
+            if let Some((_, _, v)) = sources.get(p) {
+                count_sources.insert(canonical_path_key(p), Arc::clone(v));
+            }
+        }
+    }
+    Ok(PreparedPlan {
         meta: ResolvedMeta {
             k: first_k,
             canonical: first_c,
             target_format: 3,
         },
         db_sources,
-        count_sources: sources.into_iter().map(|(p, (_, _, v))| (p, v)).collect(),
+        count_sources,
         distinct_db_paths: Vec::new(),
-    };
-    let mut stream = build_stream(expr, &plan)?;
+        label_active,
+        n_label_samples,
+        root_sample_meta,
+        sample_index_by_canon,
+    })
+}
+
+pub fn evaluate_with_loader<F>(
+    expr: &Expr,
+    mut loader: F,
+) -> ProcessingResult<(Vec<(u128, u64)>, ResolvedMeta)>
+where
+    F: FnMut(&Path) -> ProcessingResult<Option<(u16, bool, Vec<(u128, u64)>)>>,
+{
+    let plan = prepare_loader_plan(expr, &mut loader, false)?;
     let mut out = Vec::new();
-    while let Some(pair) = stream.next_pair()? {
-        out.push(pair);
+    if plan.label_active {
+        let mut lstream = build_label_stream(expr, &plan)?;
+        while let Some((k, cv, _lbl)) = lstream.next_labeled()? {
+            out.push((k, cv));
+        }
+    } else {
+        let mut stream = build_stream(expr, &plan)?;
+        while let Some(pair) = stream.next_pair()? {
+            out.push(pair);
+        }
     }
     Ok((out, plan.meta))
 }
@@ -819,12 +1058,249 @@ pub fn evaluate_to_sorted_vec(
     cfg: &ExecConfig,
 ) -> ProcessingResult<(Vec<(u128, u64)>, ResolvedMeta)> {
     let plan = prepare_plan(expr, cfg)?;
-    let mut stream = build_stream(expr, &plan)?;
     let mut out = Vec::new();
-    while let Some(pair) = stream.next_pair()? {
-        out.push(pair);
+    if plan.label_active {
+        let lstream = build_label_stream(expr, &plan)?;
+        let mut outer = LabelRootStream {
+            inner: lstream,
+            labels_flag: false,
+            sink: None,
+            k: plan.meta.k,
+            n_samples: plan.n_label_samples,
+        };
+        while let Some(pair) = outer.next_pair()? {
+            out.push(pair);
+        }
+    } else {
+        let mut stream = build_stream(expr, &plan)?;
+        while let Some(pair) = stream.next_pair()? {
+            out.push(pair);
+        }
     }
     Ok((out, plan.meta))
+}
+
+/// Build the AST pair stream restricted to keys in `[lo, hi)` (`None` = unbounded above).
+fn build_stream_ranged(
+    expr: &Expr,
+    plan: &PreparedPlan,
+    lo: u128,
+    hi: Option<u128>,
+) -> ProcessingResult<Box<dyn PairStream>> {
+    match expr {
+        Expr::Db(p) => plan
+            .db_sources
+            .get(p)
+            .ok_or_else(|| invalid(format!("internal missing leaf source {}", p.display())))?
+            .stream_ranged(lo, hi),
+        Expr::Count(p) => {
+            let canon_key = fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            plan.count_sources
+                .get(&canon_key)
+                .map(|v| {
+                    let (s, e) = slice_range_bounds(v, lo, hi);
+                    Box::new(SliceStream {
+                        pairs: Arc::clone(v),
+                        idx: s,
+                        end: e,
+                    }) as Box<dyn PairStream>
+                })
+                .ok_or_else(|| invalid(format!("internal missing count source {}", p.display())))
+        }
+        Expr::Nary {
+            op,
+            args,
+            clamp_min,
+        } => {
+            let mut children = Vec::with_capacity(args.len());
+            for a in args {
+                children.push(build_stream_ranged(a, plan, lo, hi)?);
+            }
+            Ok(Box::new(MergeStream::new(
+                NodeOp::Nary {
+                    op: *op,
+                    clamp_min: *clamp_min,
+                },
+                children,
+            )))
+        }
+        Expr::Unary {
+            op,
+            param,
+            args,
+            clamp_min,
+        } => {
+            let child = build_stream_ranged(&args[0], plan, lo, hi)?;
+            Ok(Box::new(MergeStream::new(
+                NodeOp::Unary {
+                    op: *op,
+                    param: *param,
+                    clamp_min: *clamp_min,
+                },
+                vec![child],
+            )))
+        }
+        Expr::Label { .. } => Err(usage(
+            "parallel ranged builder only used for non-label ASTs",
+        )),
+        Expr::Similarity { .. } => Err(usage(
+            "similarity nodes produce statistics, not pair streams",
+        )),
+    }
+}
+
+/// Parallelize plain non-label large mmap-file merges (`>= 4M` total input records).
+fn should_parallelize_plain(plan: &PreparedPlan) -> bool {
+    if plan.label_active || !plan.count_sources.is_empty() || plan.db_sources.is_empty() {
+        return false;
+    }
+    if !(1..=62).contains(&plan.meta.k) {
+        return false;
+    }
+    let mut total_records: u64 = 0;
+    for src in plan.db_sources.values() {
+        match src.as_ref() {
+            LeafSource::V2Mmap(d) => total_records = total_records.saturating_add(d.total),
+            LeafSource::V3Mmap(d) => total_records = total_records.saturating_add(d.total),
+            LeafSource::Vec(_) => return false,
+        }
+    }
+    total_records >= 4_000_000
+}
+
+fn compute_one_interval(
+    expr: &Expr,
+    plan: &PreparedPlan,
+    lo: u128,
+    hi: Option<u128>,
+) -> ProcessingResult<Vec<(u128, u64)>> {
+    let mut s = build_stream_ranged(expr, plan, lo, hi)?;
+    let mut out = Vec::new();
+    while let Some(pair) = s.next_pair()? {
+        out.push(pair);
+    }
+    Ok(out)
+}
+
+type IntervalItemResult = ProcessingResult<Vec<(u128, u64)>>;
+type IntervalBatchResult = ProcessingResult<Vec<Vec<(u128, u64)>>>;
+
+/// Streams intervals of disjoint key ranges `[lo_i, hi_i)` computed in parallel on the global rayon
+/// pool, emitted strictly in ascending interval order (so output bytes and first error position in
+/// ascending key order are identical to the single-thread `MergeStream`).
+struct ParallelRangeBatchStream {
+    batch_rx: Option<std::sync::mpsc::Receiver<IntervalBatchResult>>,
+    producer_handle: Option<std::thread::JoinHandle<()>>,
+    pending_batch: VecDeque<IntervalItemResult>,
+    current_vec: Option<Vec<(u128, u64)>>,
+    cur_pos: usize,
+}
+
+impl ParallelRangeBatchStream {
+    fn new(expr: &Expr, plan: &PreparedPlan) -> ProcessingResult<Self> {
+        let plan_arc = Arc::new(plan.clone());
+        let expr_arc = std::sync::Arc::new(expr.clone());
+        let k_bits = 2u32 * u32::from(plan.meta.k);
+        let space: u128 = 1u128 << k_bits;
+        let cpus = rayon::current_num_threads().max(1);
+        let batch_size = cpus;
+        let n_intervals = (cpus * 8).clamp(16, 512);
+        let batch_size = batch_size.min(n_intervals);
+
+        let (tx, rx) = std::sync::mpsc::sync_channel::<IntervalBatchResult>(1);
+        let expr_for_thread = std::sync::Arc::clone(&expr_arc);
+        let handle = std::thread::Builder::new()
+            .name("rk-algebra-par-merge".to_string())
+            .spawn(move || {
+                let mut interval_start = 0usize;
+                while interval_start < n_intervals {
+                    let interval_end = (interval_start + batch_size).min(n_intervals);
+                    let results: Vec<ProcessingResult<Vec<(u128, u64)>>> = (interval_start
+                        ..interval_end)
+                        .into_par_iter()
+                        .map(|i| {
+                            let lo = space * (i as u128) / (n_intervals as u128);
+                            let hi = if i + 1 == n_intervals {
+                                None
+                            } else {
+                                Some(space * ((i + 1) as u128) / (n_intervals as u128))
+                            };
+                            compute_one_interval(&expr_for_thread, &plan_arc, lo, hi)
+                        })
+                        .collect();
+                    let res: IntervalBatchResult = results.into_iter().collect();
+                    if tx.send(res).is_err() {
+                        break; // Receiver dropped on early error/output completion.
+                    }
+                    interval_start = interval_end;
+                }
+            })
+            .map_err(|e| invalid(format!("failed to spawn parallel merge coordinator: {e}")))?;
+
+        Ok(Self {
+            batch_rx: Some(rx),
+            producer_handle: Some(handle),
+            pending_batch: VecDeque::new(),
+            current_vec: None,
+            cur_pos: 0,
+        })
+    }
+
+    fn pull_next_vec(&mut self) -> ProcessingResult<bool> {
+        loop {
+            if let Some(r) = self.pending_batch.pop_front() {
+                let v = r?;
+                self.current_vec = Some(v);
+                self.cur_pos = 0;
+                return Ok(true);
+            }
+            let Some(rx) = self.batch_rx.as_ref() else {
+                return Ok(false);
+            };
+            match rx.recv() {
+                Ok(batch_res) => {
+                    let batch_vecs = batch_res?;
+                    for v in batch_vecs {
+                        self.pending_batch.push_back(Ok(v));
+                    }
+                    // Batch was non-empty by construction; loop to pop first vector.
+                }
+                Err(_) => {
+                    self.batch_rx = None;
+                    return Ok(false);
+                }
+            }
+        }
+    }
+}
+
+impl PairStream for ParallelRangeBatchStream {
+    fn next_pair(&mut self) -> ProcessingResult<Option<(u128, u64)>> {
+        loop {
+            if let Some(ref v) = self.current_vec {
+                if self.cur_pos < v.len() {
+                    let item = v[self.cur_pos];
+                    self.cur_pos += 1;
+                    return Ok(Some(item));
+                }
+            }
+            if !self.pull_next_vec()? {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+impl Drop for ParallelRangeBatchStream {
+    fn drop(&mut self) {
+        // Drop receiver first so a blocked producer `send` unblocks, then join coordinator thread.
+        self.batch_rx.take();
+        self.pending_batch.clear();
+        self.current_vec = None;
+        if let Some(h) = self.producer_handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 /// Execute an expression and atomically write `.rkdb` v2 or v3 at `output_path`.
@@ -832,6 +1308,16 @@ pub fn evaluate_to_sorted_vec(
 /// Never produces partial output: any error before `AtomicFileWriter::commit()` removes the
 /// staging file and leaves any pre-existing destination byte-identical.
 pub fn execute_to_path(
+    expr: &Expr,
+    output_path: &Path,
+    cfg: &ExecConfig,
+    out_cfg: &OutputConfig,
+    producer: &str,
+) -> ProcessingResult<(ExecSummary, ResolvedMeta)> {
+    execute_to_path_with_labels(expr, output_path, cfg, out_cfg, producer, false, None)
+}
+
+fn execute_to_path_plain(
     expr: &Expr,
     output_path: &Path,
     cfg: &ExecConfig,
@@ -856,7 +1342,12 @@ pub fn execute_to_path(
             format_version
         )));
     }
-    let mut stream = build_stream(expr, &plan)?;
+    let use_par = should_parallelize_plain(&plan);
+    let mut stream: Box<dyn PairStream> = if use_par {
+        Box::new(ParallelRangeBatchStream::new(expr, &plan)?)
+    } else {
+        build_stream(expr, &plan)?
+    };
     let meta = plan.meta;
 
     if format_version == 3 {
@@ -1014,4 +1505,525 @@ pub fn compute_similarity(
         }
     }
     Ok(ratio_for_metric(metric, &stats))
+}
+
+// ---------------------------------------------------------------------------
+// Label-bitset streaming execution (SPEC §11). Only constructed when label mode is active.
+// ---------------------------------------------------------------------------
+
+trait LabelPairStream {
+    fn next_labeled(&mut self) -> ProcessingResult<Option<(u128, u64, LabelBits)>>;
+}
+
+struct LeafLabelStream {
+    inner: Box<dyn PairStream>,
+    bit: LabelBits,
+}
+
+impl LabelPairStream for LeafLabelStream {
+    fn next_labeled(&mut self) -> ProcessingResult<Option<(u128, u64, LabelBits)>> {
+        while let Some((k, c)) = self.inner.next_pair()? {
+            if c >= 1 {
+                return Ok(Some((k, c, self.bit)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LabelNodeKind {
+    PlainNary {
+        op: NaryOp,
+        clamp_min: bool,
+    },
+    PlainUnary {
+        op: UnaryOp,
+        param: u64,
+        clamp_min: bool,
+    },
+    Label {
+        op: LabelOp,
+        param: u64,
+    },
+}
+
+type LabelHeapItem = Reverse<(u128, u64, usize, [u64; 4])>;
+
+struct LabelMergeStream {
+    kind: LabelNodeKind,
+    children: Vec<Box<dyn LabelPairStream>>,
+    heap: BinaryHeap<LabelHeapItem>,
+    counts: Vec<u64>,
+    labels: Vec<LabelBits>,
+    full_mask: LabelBits,
+    primed: bool,
+}
+
+impl LabelMergeStream {
+    fn new(kind: LabelNodeKind, children: Vec<Box<dyn LabelPairStream>>, n_samples: usize) -> Self {
+        let n = children.len();
+        Self {
+            kind,
+            children,
+            heap: BinaryHeap::new(),
+            counts: vec![0u64; n],
+            labels: vec![LabelBits::ZERO; n],
+            full_mask: LabelBits::full_mask(n_samples),
+            primed: false,
+        }
+    }
+
+    fn pull_child(
+        &mut self,
+        i: usize,
+        prev_key: Option<u128>,
+    ) -> ProcessingResult<Option<(u128, u64, LabelBits)>> {
+        while let Some((k, c, l)) = self.children[i].next_labeled()? {
+            if c == 0 {
+                continue;
+            }
+            if let Some(prev) = prev_key {
+                if k <= prev {
+                    return Err(invalid(
+                        "label input stream is not strictly increasing in key order",
+                    ));
+                }
+            }
+            return Ok(Some((k, c, l)));
+        }
+        Ok(None)
+    }
+}
+
+impl LabelPairStream for LabelMergeStream {
+    fn next_labeled(&mut self) -> ProcessingResult<Option<(u128, u64, LabelBits)>> {
+        if !self.primed {
+            for i in 0..self.children.len() {
+                if let Some((k, c, l)) = self.pull_child(i, None)? {
+                    self.heap.push(Reverse((k, c, i, l.0)));
+                }
+            }
+            self.primed = true;
+        }
+
+        while let Some(&Reverse((key, _, _, _))) = self.heap.peek() {
+            self.counts.fill(0);
+            self.labels.fill(LabelBits::ZERO);
+            while let Some(&Reverse((k, _, _, _))) = self.heap.peek() {
+                if k != key {
+                    break;
+                }
+                if let Some(Reverse((_, c, idx, lw))) = self.heap.pop() {
+                    self.counts[idx] = c;
+                    self.labels[idx] = LabelBits(lw);
+                }
+            }
+            // Advance contributing children left-to-right for deterministic child error priority.
+            for i in 0..self.children.len() {
+                if self.counts[i] != 0 {
+                    if let Some((nk, nc, nl)) = self.pull_child(i, Some(key))? {
+                        self.heap.push(Reverse((nk, nc, i, nl.0)));
+                    }
+                }
+            }
+
+            match self.kind {
+                LabelNodeKind::PlainNary { op, clamp_min } => {
+                    if let Some(v) = eval_nary(op, &self.counts, clamp_min)? {
+                        if v >= 1 {
+                            let mut l = LabelBits::ZERO;
+                            for &s in &self.labels {
+                                l = l | s;
+                            }
+                            return Ok(Some((key, v, l & self.full_mask)));
+                        }
+                    }
+                }
+                LabelNodeKind::PlainUnary {
+                    op,
+                    param,
+                    clamp_min,
+                } => {
+                    if let Some(v) = eval_unary(op, self.counts[0], param, clamp_min)? {
+                        if v >= 1 {
+                            return Ok(Some((key, v, self.labels[0] & self.full_mask)));
+                        }
+                    }
+                }
+                LabelNodeKind::Label { op, param } => match op {
+                    LabelOp::And | LabelOp::Or | LabelOp::Xor => {
+                        let l = eval_label_nary_bits(op, &self.labels) & self.full_mask;
+                        let pc = u64::from(l.count_ones());
+                        if pc >= 1 {
+                            return Ok(Some((key, pc, l)));
+                        }
+                    }
+                    LabelOp::Not => {
+                        let l = (self.full_mask ^ self.labels[0]) & self.full_mask;
+                        let pc = u64::from(l.count_ones());
+                        if pc >= 1 {
+                            return Ok(Some((key, pc, l)));
+                        }
+                    }
+                    LabelOp::Popcount => {
+                        let l = self.labels[0] & self.full_mask;
+                        if self.counts[0] >= 1 && u64::from(l.count_ones()) >= param {
+                            return Ok(Some((key, self.counts[0], l)));
+                        }
+                    }
+                },
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn build_label_stream(
+    expr: &Expr,
+    plan: &PreparedPlan,
+) -> ProcessingResult<Box<dyn LabelPairStream>> {
+    let n_samples = plan.n_label_samples;
+    match expr {
+        Expr::Db(p) | Expr::Count(p) => {
+            let base = build_stream(expr, plan)?;
+            let canon = canonical_path_key(p);
+            let idx = *plan
+                .sample_index_by_canon
+                .get(&canon)
+                .ok_or_else(|| invalid("internal missing label sample index"))?;
+            if idx >= n_samples {
+                return Err(invalid("internal label sample index out of range"));
+            }
+            Ok(Box::new(LeafLabelStream {
+                inner: base,
+                bit: LabelBits::single_bit(idx),
+            }))
+        }
+        Expr::Nary {
+            op,
+            args,
+            clamp_min,
+        } => {
+            let mut children = Vec::with_capacity(args.len());
+            for a in args {
+                children.push(build_label_stream(a, plan)?);
+            }
+            Ok(Box::new(LabelMergeStream::new(
+                LabelNodeKind::PlainNary {
+                    op: *op,
+                    clamp_min: *clamp_min,
+                },
+                children,
+                n_samples,
+            )))
+        }
+        Expr::Unary {
+            op,
+            param,
+            args,
+            clamp_min,
+        } => {
+            let child = build_label_stream(&args[0], plan)?;
+            Ok(Box::new(LabelMergeStream::new(
+                LabelNodeKind::PlainUnary {
+                    op: *op,
+                    param: *param,
+                    clamp_min: *clamp_min,
+                },
+                vec![child],
+                n_samples,
+            )))
+        }
+        Expr::Label { op, param, args } => {
+            let mut children = Vec::with_capacity(args.len());
+            for a in args {
+                children.push(build_label_stream(a, plan)?);
+            }
+            Ok(Box::new(LabelMergeStream::new(
+                LabelNodeKind::Label {
+                    op: *op,
+                    param: *param,
+                },
+                children,
+                n_samples,
+            )))
+        }
+        Expr::Similarity { .. } => Err(usage(
+            "similarity nodes cannot appear inside a label pair stream",
+        )),
+    }
+}
+
+struct TsvSink {
+    buf: Option<BufWriter<File>>,
+    atomic: Option<AtomicFileWriter>,
+}
+
+impl TsvSink {
+    fn new(
+        path: &Path,
+        overwrite: OverwritePolicy,
+        n_samples: usize,
+        root_meta: &[(&'static str, PathBuf)],
+    ) -> ProcessingResult<Self> {
+        let mut atomic = AtomicFileWriter::with_capacity(path, overwrite, 256 * 1024)?;
+        let fh = atomic.duplicate_file_handle()?;
+        let mut buf = BufWriter::with_capacity(256 * 1024, fh);
+        writeln!(buf, "# rustkmer-labels-v1 n_samples={}", n_samples)?;
+        for (i, (kind, p)) in root_meta.iter().enumerate() {
+            writeln!(buf, "# sample {}\t{}\t{}", i, kind, p.display())?;
+        }
+        Ok(Self {
+            buf: Some(buf),
+            atomic: Some(atomic),
+        })
+    }
+
+    fn write_row(
+        &mut self,
+        key: u128,
+        k: u16,
+        count_out: u64,
+        pc: u64,
+        label_hex: &str,
+    ) -> ProcessingResult<()> {
+        let seq = crate::kmer::encoding::decode_kmer_u128(key, usize::from(k));
+        if let Some(buf) = self.buf.as_mut() {
+            writeln!(buf, "{}\t{}\t{}\t{}", seq, count_out, pc, label_hex)?;
+        }
+        Ok(())
+    }
+
+    fn commit(mut self) -> ProcessingResult<()> {
+        if let Some(mut b) = self.buf.take() {
+            b.flush()?;
+            drop(b); // Close duplicated OS handle before commit (Windows-safe rename).
+        }
+        if let Some(a) = self.atomic.take() {
+            a.commit()?;
+        }
+        Ok(())
+    }
+}
+
+struct LabelRootStream {
+    inner: Box<dyn LabelPairStream>,
+    labels_flag: bool,
+    sink: Option<TsvSink>,
+    k: u16,
+    n_samples: usize,
+}
+
+impl PairStream for LabelRootStream {
+    fn next_pair(&mut self) -> ProcessingResult<Option<(u128, u64)>> {
+        while let Some((key, cv, lbl)) = self.inner.next_labeled()? {
+            let pc = u64::from(lbl.count_ones());
+            let out_c = if self.labels_flag { pc } else { cv };
+            if out_c == 0 {
+                continue;
+            }
+            if let Some(sink) = self.sink.as_mut() {
+                sink.write_row(key, self.k, out_c, pc, &lbl.to_le_hex(self.n_samples))?;
+            }
+            return Ok(Some((key, out_c)));
+        }
+        Ok(None)
+    }
+}
+
+fn paths_same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Label-aware in-memory evaluation result (SPEC §11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelEvalResult {
+    /// Sorted `(key, count_out)` pairs (`.rkdb` `count` column values per §11.3 / `--labels` rule).
+    pub pairs: Vec<(u128, u64)>,
+    /// Whether the label channel was active (SPEC §11.2-1). When `false`, `labels` is empty.
+    pub label_channel_active: bool,
+    /// Parallel to `pairs` when `label_channel_active` is true: `(label_popcount, label_hex)` per output row.
+    pub labels: Vec<(u64, String)>,
+    pub n_samples: usize,
+    pub meta: ResolvedMeta,
+}
+
+/// Evaluate an expression with the label channel active and return output pairs plus label metadata.
+pub fn evaluate_labels_to_vec(
+    expr: &Expr,
+    cfg: &ExecConfig,
+    labels_flag: bool,
+    labels_out: bool,
+) -> ProcessingResult<LabelEvalResult> {
+    if matches!(expr, Expr::Similarity { .. }) {
+        return Err(usage(
+            "similarity(...) produces statistics, not label k-mer pairs",
+        ));
+    }
+    evaluate_labels_with_plan(
+        prepare_plan_impl(expr, cfg, labels_flag, labels_out)?,
+        expr,
+        labels_flag,
+    )
+}
+
+type LabelDrainOut = (Vec<(u128, u64)>, Vec<(u64, String)>);
+
+fn drain_label_result(
+    lstream: &mut dyn LabelPairStream,
+    n_samples: usize,
+    labels_flag: bool,
+) -> ProcessingResult<LabelDrainOut> {
+    let mut pairs = Vec::new();
+    let mut labels = Vec::new();
+    while let Some((key, cv, lbl)) = lstream.next_labeled()? {
+        let pc = u64::from(lbl.count_ones());
+        let out_c = if labels_flag { pc } else { cv };
+        if out_c == 0 {
+            continue;
+        }
+        pairs.push((key, out_c));
+        labels.push((pc, lbl.to_le_hex(n_samples)));
+    }
+    Ok((pairs, labels))
+}
+
+fn evaluate_labels_with_plan(
+    plan: PreparedPlan,
+    expr: &Expr,
+    labels_flag: bool,
+) -> ProcessingResult<LabelEvalResult> {
+    let meta = plan.meta;
+    if !plan.label_active {
+        let mut stream = build_stream(expr, &plan)?;
+        let mut pairs = Vec::new();
+        while let Some((k, c)) = stream.next_pair()? {
+            pairs.push((k, c));
+        }
+        return Ok(LabelEvalResult {
+            pairs,
+            label_channel_active: false,
+            labels: Vec::new(),
+            n_samples: 0,
+            meta,
+        });
+    }
+    let mut lstream = build_label_stream(expr, &plan)?;
+    let n_samples = plan.n_label_samples;
+    let (pairs, labels) = drain_label_result(lstream.as_mut(), n_samples, labels_flag)?;
+    Ok(LabelEvalResult {
+        pairs,
+        label_channel_active: true,
+        labels,
+        n_samples,
+        meta,
+    })
+}
+
+/// Label-aware evaluation over caller-supplied leaf loader (same label rules as on-disk executor).
+pub fn evaluate_labels_with_loader<F>(
+    expr: &Expr,
+    mut loader: F,
+    labels_flag: bool,
+    labels_out: bool,
+) -> ProcessingResult<LabelEvalResult>
+where
+    F: FnMut(&Path) -> ProcessingResult<Option<(u16, bool, Vec<(u128, u64)>)>>,
+{
+    let plan = prepare_loader_plan(expr, &mut loader, labels_flag || labels_out)?;
+    evaluate_labels_with_plan(plan, expr, labels_flag)
+}
+
+/// Execute an expression and atomically write `.rkdb` v2/v3 (and optional `--labels-out` TSV).
+///
+/// Stage 1 / Stage 2 errors return before any output staging file is created. Stage 3 errors drop
+/// both uncommitted `AtomicFileWriter`s, removing their temporary files and leaving pre-existing
+/// destination files byte-identical.
+pub fn execute_to_path_with_labels(
+    expr: &Expr,
+    output_path: &Path,
+    cfg: &ExecConfig,
+    out_cfg: &OutputConfig,
+    producer: &str,
+    labels_flag: bool,
+    labels_out_path: Option<&Path>,
+) -> ProcessingResult<(ExecSummary, ResolvedMeta)> {
+    if let Some(lp) = labels_out_path {
+        if paths_same_file(output_path, lp) {
+            return Err(usage("--labels-out path must differ from -o output path"));
+        }
+    }
+    let label_active = labels_flag || labels_out_path.is_some() || expr.contains_label_op();
+    if !label_active {
+        return execute_to_path_plain(expr, output_path, cfg, out_cfg, producer);
+    }
+    if matches!(expr, Expr::Similarity { .. }) {
+        return Err(usage(
+            "--labels and --labels-out are not supported for similarity(...) expressions",
+        ));
+    }
+    if output_path.as_os_str() == "-" {
+        return Err(usage(
+            "writing binary .rkdb to stdout ('-') is not supported by algebra execution",
+        ));
+    }
+
+    let plan = prepare_plan_impl(expr, cfg, labels_flag, labels_out_path.is_some())?;
+    let format_version = out_cfg.format_version.unwrap_or(plan.meta.target_format);
+    if format_version != 2 && format_version != 3 {
+        return Err(usage(format!(
+            "--format-version must be 2 or 3, got {}",
+            format_version
+        )));
+    }
+
+    let tsv_sink = match labels_out_path {
+        Some(p) => Some(TsvSink::new(
+            p,
+            out_cfg.overwrite,
+            plan.n_label_samples,
+            &plan.root_sample_meta,
+        )?),
+        None => None,
+    };
+    let lstream = build_label_stream(expr, &plan)?;
+    let mut outer = LabelRootStream {
+        inner: lstream,
+        labels_flag,
+        sink: tsv_sink,
+        k: plan.meta.k,
+        n_samples: plan.n_label_samples,
+    };
+    let meta = plan.meta;
+
+    let summary = if format_version == 3 {
+        let mut v3_meta = V3Metadata::new(meta.k, meta.canonical)?;
+        v3_meta.producer = producer.to_string();
+        if !plan.distinct_db_paths.is_empty() {
+            v3_meta.input_digests = sha256_and_size_of_files(&plan.distinct_db_paths)?;
+        }
+        let atomic = AtomicFileWriter::new(output_path, out_cfg.overwrite)?;
+        write_v3_from_stream(atomic, meta.k, meta.canonical, v3_meta, &mut outer, meta)?
+    } else {
+        write_v2_from_stream(
+            output_path,
+            out_cfg.overwrite,
+            meta.k,
+            meta.canonical,
+            &mut outer,
+            meta,
+        )?
+    };
+
+    if let Some(sink) = outer.sink.take() {
+        sink.commit()?;
+    }
+    Ok((summary, meta))
 }

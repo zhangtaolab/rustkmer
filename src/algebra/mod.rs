@@ -10,11 +10,14 @@ pub mod expr;
 pub mod kernel;
 
 pub use exec::{
-    compute_similarity, evaluate_to_sorted_vec, evaluate_with_loader, execute_to_path, ExecConfig,
-    ExecSummary, OutputConfig, ResolvedMeta,
+    compute_similarity, evaluate_labels_to_vec, evaluate_labels_with_loader,
+    evaluate_to_sorted_vec, evaluate_with_loader, execute_to_path, execute_to_path_with_labels,
+    ExecConfig, ExecSummary, LabelEvalResult, OutputConfig, ResolvedMeta,
 };
 pub use expr::{
-    parse_expr, parse_filter_expr, Expr, NaryOp, SimilarityMetric, UnaryOp, MAX_AST_DEPTH,
-    MAX_NARY_INPUTS,
+    parse_expr, parse_filter_expr, Expr, LabelOp, NaryOp, SimilarityMetric, UnaryOp, MAX_AST_DEPTH,
+    MAX_LABEL_SAMPLES, MAX_NARY_INPUTS,
 };
-pub use kernel::{eval_nary, eval_unary, SimilarityRatio, SimilarityStats};
+pub use kernel::{
+    eval_label_nary_bits, eval_nary, eval_unary, LabelBits, SimilarityRatio, SimilarityStats,
+};

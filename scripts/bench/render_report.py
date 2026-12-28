@@ -347,6 +347,72 @@ def render_p20_exit_section(path: Path) -> list[str]:
     return lines
 
 
+def render_p21_section(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    d = json.loads(path.read_text())
+    env = d.get("environment", {}) or {}
+    scale = d.get("library_scale_summary", {}) or {}
+    thr = d.get("thresholds", {}) or {}
+    lines = [
+        "## 7. Phase 21 集合代数 G10 性能与标签门禁（`p21_algebra_g10.json`）",
+        "",
+        f"- 归档：`{path.name}`；`worktree_head`：`{_s(d.get('worktree_head'))[:12]}`；`rk_binary_sha256`：`{_s(env.get('rustkmer_binary_sha256'))[:16]}…`；meryl 版本：`{_s(env.get('meryl_version'))}`。",
+        f"- 测量计时器：`{_s(env.get('timer'))}`；ABBA 每块模式 `R M M R`，`blocks={_s(d.get('blocks'))}`（每臂 `n={_s(d.get('n_per_arm'))}`，另各含 1 次不计入统计的 warm-up）。",
+        f"- 库规模口径：每库 `{_s((env.get('benchmark_a_library_spec') or {}).get('total_reads_per_library'))}` 条 `{_s((env.get('benchmark_a_library_spec') or {}).get('read_len_bp'))} bp` reads（`k={_s((env.get('benchmark_a_library_spec') or {}).get('k'))}`，canonical），实测 50 库 distinct 最小/中位/最大 = `{_s(scale.get('distinct_min_over_50'))}` / `{_s(scale.get('distinct_median_over_50'))}` / `{_s(scale.get('distinct_max_over_50'))}`（Benchmark A 参考 distinct `{_s(scale.get('benchmark_a_reference_distinct'))}`）。",
+        f"- meryl 调用口径：`{_s(env.get('meryl_cli_note'))}`；门限：wall 中位比 `≤ {_s(thr.get('wall_rk_over_meryl_max'))}`，峰值 RSS 中位比 `≤ {_s(thr.get('rss_rk_over_meryl_max'))}`。",
+        f"- **总门禁 `all_pass`：{_s(d.get('all_pass'))}**（`g10_pass={_s(d.get('g10_pass'))}`、`composite_pass={_s(d.get('composite_pass'))}`、`label_spotcheck_pass={_s(d.get('label_spotcheck_pass'))}`、跨单元二进制一致 `{_s(d.get('binary_consistent_across_units'))}`、finalize 时源码树干净 `{_s(d.get('src_worktree_clean_at_finalize'))}`）。",
+        "",
+        "### 7.1 G10 10 / 50 库 `sum` / `intersect` / `difference` 对 meryl 中位数比",
+        "",
+    ]
+    rows = []
+    for key in sorted(d.get("units", {})):
+        u = d["units"][key]
+        rw = u.get("wall_rk_s") or {}
+        mw = u.get("wall_meryl_s") or {}
+        rr = u.get("maxrss_rk_kib") or {}
+        mr = u.get("maxrss_meryl_kib") or {}
+        c = u.get("correctness") or {}
+        rows.append([
+            key,
+            u.get("n_rk"),
+            f"{_s(rw.get('median'))} / {_s(mw.get('median'))}",
+            u.get("wall_ratio_rk_over_meryl"),
+            u.get("wall_le_0_7x_meryl"),
+            f"{round((rr.get('median') or 0) / (1024 * 1024), 3)} / {round((mr.get('median') or 0) / (1024 * 1024), 3)}",
+            u.get("rss_ratio_rk_over_meryl"),
+            u.get("rss_le_0_5x_meryl"),
+            f"{_s(c.get('exact_100pct_match'))} (distinct={_s(c.get('rk_distinct'))}, mismatch={_s(c.get('mismatches'))})",
+            u.get("pass"),
+        ])
+    lines += _table(
+        ["单元 (库数:算子)", "n/臂", "wall 中位 RK / meryl (s)", "wall 比", "wall ≤0.7×", "RSS 中位 RK / meryl (GiB)", "RSS 比", "RSS ≤0.5×", "全量逐键精确一致", "pass"],
+        rows,
+    )
+    comp = d.get("composite_vs_stepwise", {}) or {}
+    lbl = d.get("label_spotcheck", {}) or {}
+    lines += ["### 7.2 免中间文件复合 AST vs 分步物化与标签位集抽验", ""]
+    lines += _table(
+        ["检查项", "指标 1", "指标 2", "结果"],
+        [
+            [
+                "复合 AST (`algebra`) vs 4 步分步 `merge`/`filter`",
+                f"wall 中位：复合 {_s(comp.get('wall_composite_median_s'))}s / 分步 {_s(comp.get('wall_stepwise_median_s'))}s（加速 {_s(comp.get('speedup_step_over_composite'))}×）",
+                f"键值 100% 相同：{_s(comp.get('key_count_output_100pct_identical'))}（distinct={_s(comp.get('composite_distinct'))}）",
+                _s(comp.get("pass")),
+            ],
+            [
+                "50 库 `popcount(40, sum(...))` 标签位集抽验",
+                f"匹配核心键数：{_s(lbl.get('total_matching_core_keys_popcount_ge_40'))}；抽样逐位核验 `{_s(lbl.get('sampled_keys_checked_against_query'))}` 键",
+                f"与逐库 `rustkmer query` 标签不一致数：{_s(lbl.get('mismatches'))}",
+                _s(lbl.get("pass")),
+            ],
+        ],
+    )
+    return lines
+
+
 def render_text(baselines_dir: Path | None = None) -> str:
     base = Path(baselines_dir) if baselines_dir is not None else DEFAULT_BASELINES
     mt_paths = sorted((base / "multi_tool").glob("*.json")) if (base / "multi_tool").exists() else []
@@ -363,6 +429,7 @@ def render_text(baselines_dir: Path | None = None) -> str:
     lines += render_baseline_summary(base / "benchmark_p15_n5.json", "4. Phase 15 干净基线（benchmark_p15_n5.json）")
     lines += render_baseline_summary(base / "benchmark_soa_table_n6.json", "5. SoA 紧凑表基线（benchmark_soa_table_n6.json）")
     lines += render_p20_exit_section(base / "benchmark_p20_exit.json")
+    lines += render_p21_section(base / "p21_algebra_g10.json")
 
     mech = base / "phase12_merge_mechanical_report.md"
     if mech.exists():

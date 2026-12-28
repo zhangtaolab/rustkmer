@@ -16,6 +16,27 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+### Added — Phase 21d 标签位集模式、大输入多核区间并行归并与 G10 性能门禁
+
+- **标签位集模式（SPEC §11.1–§11.6 编码前先冻结，再实现）**：
+  - 前置冻结提交在任何 Rust 标签实现之前落盘 `docs/algebra-semantics-spec.md` §11 标签专章、`scripts/bench/p21d_label_golden.py`（Python 位运算参考求值器 `eval_label_ast` 与独立 `set` 集合暴力 oracle，覆盖 500 个 2–25 输入随机 AST 对拍与 303 个 21a 案例零漂移交叉验证）和 `tests/fixtures/algebra/p21d_label_golden.json`（130 个确定性案例，含 `N=63/64/65/.../256` 位宽与未用高位清零边界、深度与元数/错误优先级边界）；`--check` 为纯标准库字节级复现，CI 无需 meryl 即可自动校验。
+  - 新增 `LabelOp`（`label-and`/`label-or`/`label-xor`/`label-not`/`popcount`）与 `LabelBits`（四个 `u64` 字共 256 位，LSB-first 小端字节编码）；`label-*` 默认 `.rkdb` count 列写标签 popcount，`popcount(K, ...)` 为保留原数值 count 的过滤（`K=0` 全保留，`K=N` 全样本核心，`K>N` 输出空库）；`--labels` 显式将 `.rkdb` count 改写为标签 popcount；`--labels-out <tsv>` 原子导出完整标签 bitset（含根样本表头注释）。
+  - CLI 接入：`algebra` 支持全部标签算子与 `--labels`/`--labels-out`（函数式及 `|` 管道语法），`merge` 支持 `--labels`/`--labels-out`，`filter` 支持 `popcount(K)`；`merge --op popcount|label-*` 明确返回 `rc=2`。根样本表按前序首见规范化路径去重（标签模式下 `1 ≤ N_root ≤ 256`，阶段 1 静态校验 `rc=2`）。
+  - 测试：`tests/algebra_label_golden_tests.rs` 对全部 130 个标签 golden 在内存 loader、真实 `.rkdb` v2/v3 落盘回读和 `--labels-out` TSV 三路 100% 精确对拍，另含 800 个随机嵌套标签 AST 对独立 Rust `BTreeSet` 集合 oracle 差分、`ulimit -n 64` 下 200 样本标签合并、内联 `count(...)` 标签叶等价性测试。
+- **大规模非标签文件合并多核区间并行执行器**（`src/algebra/exec.rs`）：
+  - 对总记录数 `≥4,000,000`、全部为有序 mmap v2/v3 数据库叶且无内联叶的非标签表达式（默认 `merge`、`merge --op`、`algebra`），按不相交 key 区间切分到全局 rayon 池并行运行 k 路归并，配合有界单批次预取流水线严格按区间升序输出给原有原子 v2/v3 写出器；保持键值、落盘结果确定性与首个按 key 升序错误位置与单线程完全一致，Drop 时安全回收后台协调线程。
+  - 小叶数或内存输入、小文件与标签通道仍走原单线程流式路径（全部既有 golden/随机测试 100% 不变通过）；新增 `tests/algebra_parallel_merge_tests.rs` 在 >4M mmap 记录上验证并行结果与顺序参考逐对一致、重复运行文件字节相同及溢出原子保护。10 库合并 RK 墙钟从约 `12s` 降至约 `1.67s`。
+- **G10 正式性能与功能门禁全部通过**（`scripts/bench/p21_algebra_gates.py`，归档 `scripts/bench/baselines/p21_algebra_g10.json`，`docs/benchmark-report.md` 新增 `## 7. Phase 21` 机械渲染段）：
+  - 数据：50 个 Benchmark A 规模库（每库 `2,000,000` 条 `100 bp` reads、`k=31` canonical，由同一 40 Mb 参考序列派生 150 万共享核心 + 50 万私有 reads；实测每库 distinct 约 `3878–3880 万`，与 Benchmark A 参考 `36,832,270` 同规模，50 库 meryl 与 RKDB distinct 逐库精确相等）；全部库用各工具原生默认计数 CLI 预建。
+  - 计时：n=6/臂 ABBA（`blocks=3` × `R M M R`）+ 1 次 warm-up；两臂统一用 `/usr/bin/time -v` 测 wall 与峰值 RSS；meryl 使用原生默认 `meryl print <op>`（默认 20 线程，不加任何不利参数；该 aarch64 构建非 `count` 算子 `output` 落盘触发 `stuffedBits width<65` 断言，故采用其原生文本 `print` 输出，精确 `argv` 入档）。
+  - 结果（wall 中位比门限 `≤0.7`、峰值 RSS 中位比门限 `≤0.5`）：
+    - 10 库：`sum` wall 比 `0.0209`（RSS 比 `0.3706`）、`intersect` `0.0225`（`0.3658`）、`difference` `0.4976`（`0.3181`）；
+    - 50 库：`sum` wall 比 `0.1075`（RSS 比 `0.3238`）、`intersect` `0.1156`（`0.3253`）、`difference` `0.5916`（`0.3169`）；
+    - 全部 6 个单元 `pass=True`：每个单元 warm 输出经外部排序流式 merge-join 与 meryl 输出归一化后**全量逐键 100% 精确一致**（其中 `50:difference` 差集本身为 0 键，与 meryl 0 键完全一致，已在基线如实记录），且全部计时运行输出 SHA-256 完全一致；
+    - 免中间文件复合 AST vs 4 步分步落盘：键值 100% 相同，wall 中位 `1.705s` vs `5.245s`（快 `3.08×`）；
+    - 50 库 `popcount(40, sum(...))` 标签抽验：`37,107,526` 个匹配核心键中抽样 200 键在全部 50 个输入库逐位 `query` 核验，标签 bit 与计数 0 误差。
+  - 新增 `docs/user-guide/set-algebra.md` 用户指南并纳入站点导航。
+
 ### Changed — Phase 21c default `merge` convergence and meryl/JF full differential gate
 
 - **默认 `merge` 收敛到统一流式执行器**：不带 `--op` 的默认 `merge`（包括 `--merge-mode auto|memory|streaming`）统一路由到 `src/algebra` 流式 k 路 `Op::Sum` 执行器，与 `merge --op sum` 合并数学（键集合与精确 `u64` count）完全一致；删除 CLI 层 `execute_merge_u64_path` 中的 `BTreeMap` 全量物化重复合并数学（约 120 行）。

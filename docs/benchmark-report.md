@@ -159,6 +159,32 @@
 - G5 `.fq.gz` 压缩输入：`wall=0.7009`，`maxrss=1.011`，`all_pass=True`。
 - G9 点查（`n_keys=100000`）：RK 中位 `0.0919s` vs JF `0.1931s`（比值 `0.4759`），`all_pass=True`；冷盘单列：RK `0.0914s` vs JF `0.5722s`。
 
+## 7. Phase 21 集合代数 G10 性能与标签门禁（`p21_algebra_g10.json`）
+
+- 归档：`p21_algebra_g10.json`；`worktree_head`：`6461760231db`；`rk_binary_sha256`：`030d60f33ebb4006…`；meryl 版本：`meryl 1.4.2`。
+- 测量计时器：`/usr/bin/time -v (GNU time; wall elapsed and Maximum resident set size)`；ABBA 每块模式 `R M M R`，`blocks=3`（每臂 `n=6`，另各含 1 次不计入统计的 warm-up）。
+- 库规模口径：每库 `2000000` 条 `100 bp` reads（`k=31`，canonical），实测 50 库 distinct 最小/中位/最大 = `38783688` / `38793360.5` / `38804039`（Benchmark A 参考 distinct `36832270`）。
+- meryl 调用口径：`meryl 1.4.2 native default operator print (meryl defaults to 20 threads here; no artificial threads=/memory= throttling; non-count `output` asserts width<65 on this aarch64 build so native `print` to stdout file is used); correctness verified once per unit by external-sort merge-join on canonical-normalized full meryl output vs RK dump, and SHA-256 of all timed RK outputs checked equal to warm output`；门限：wall 中位比 `≤ 0.7`，峰值 RSS 中位比 `≤ 0.5`。
+- **总门禁 `all_pass`：True**（`g10_pass=True`、`composite_pass=True`、`label_spotcheck_pass=True`、跨单元二进制一致 `True`、finalize 时源码树干净 `True`）。
+
+### 7.1 G10 10 / 50 库 `sum` / `intersect` / `difference` 对 meryl 中位数比
+
+| 单元 (库数:算子) | n/臂 | wall 中位 RK / meryl (s) | wall 比 | wall ≤0.7× | RSS 中位 RK / meryl (GiB) | RSS 比 | RSS ≤0.5× | 全量逐键精确一致 | pass |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10:difference | 6 | 1.55 / 3.115 | 0.4976 | True | 3.35 / 10.533 | 0.3181 | True | True (distinct=759, mismatch=0) | True |
+| 10:intersect | 6 | 1.695 / 75.365 | 0.0225 | True | 3.851 / 10.528 | 0.3658 | True | True (distinct=37118122, mismatch=0) | True |
+| 10:sum | 6 | 1.715 / 81.865 | 0.0209 | True | 3.9 / 10.524 | 0.3706 | True | True (distinct=39999419, mismatch=0) | True |
+| 50:difference | 6 | 9.01 / 15.23 | 0.5916 | True | 16.666 / 52.591 | 0.3169 | True | True (distinct=0, mismatch=0) | True |
+| 50:intersect | 6 | 9.27 / 80.17 | 0.1156 | True | 17.104 / 52.58 | 0.3253 | True | True (distinct=37104911, mismatch=0) | True |
+| 50:sum | 6 | 9.275 / 86.245 | 0.1075 | True | 17.026 / 52.579 | 0.3238 | True | True (distinct=39999963, mismatch=0) | True |
+
+### 7.2 免中间文件复合 AST vs 分步物化与标签位集抽验
+
+| 检查项 | 指标 1 | 指标 2 | 结果 |
+| --- | --- | --- | --- |
+| 复合 AST (`algebra`) vs 4 步分步 `merge`/`filter` | wall 中位：复合 1.705s / 分步 5.245s（加速 3.0762×） | 键值 100% 相同：True（distinct=38856715） | True |
+| 50 库 `popcount(40, sum(...))` 标签位集抽验 | 匹配核心键数：37107526；抽样逐位核验 `200` 键 | 与逐库 `rustkmer query` 标签不一致数：0 | True |
+
 ---
 
 ## 附录：Phase-12 合并验证机械报告（原文保留）

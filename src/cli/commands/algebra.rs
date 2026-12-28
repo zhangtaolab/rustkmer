@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use crate::algebra::exec::{compute_similarity, execute_to_path, ExecConfig, OutputConfig};
+use crate::algebra::exec::{
+    compute_similarity, execute_to_path, execute_to_path_with_labels, ExecConfig, OutputConfig,
+};
 use crate::algebra::expr::{parse_expr, Expr, NaryOp, UnaryOp};
 use crate::algebra::kernel::SimilarityRatio;
 use crate::cli::commands::merge::MergeArgs;
@@ -65,6 +67,14 @@ pub struct AlgebraArgs {
     /// Refuse to overwrite an existing output file (exit code 3 OUTPUT_EXISTS)
     #[arg(long = "no-clobber")]
     pub no_clobber: bool,
+
+    /// Output label bitset popcount as the .rkdb count column (SPEC §11.4)
+    #[arg(long = "labels")]
+    pub labels: bool,
+
+    /// Write per-key label bitset TSV details to this path (does not modify .rkdb format)
+    #[arg(long = "labels-out", value_name = "PATH.tsv")]
+    pub labels_out: Option<PathBuf>,
 
     /// Suppress non-error summary output
     #[arg(short = 'q', long)]
@@ -136,6 +146,12 @@ pub fn execute_algebra(args: &AlgebraArgs) -> anyhow::Result<()> {
         args: sargs,
     } = &expr
     {
+        if args.labels || args.labels_out.is_some() {
+            return Err(usage(
+                "--labels and --labels-out are not supported for similarity(...) expressions",
+            )
+            .into());
+        }
         if let Some(out) = &args.output {
             if out.extension().is_some_and(|ext| ext == "rkdb") {
                 return Err(usage(
@@ -171,7 +187,15 @@ pub fn execute_algebra(args: &AlgebraArgs) -> anyhow::Result<()> {
         format_version: args.format_version,
         overwrite: policy,
     };
-    let (summary, _) = execute_to_path(&expr, out, &cfg, &out_cfg, "algebra")?;
+    let (summary, _) = execute_to_path_with_labels(
+        &expr,
+        out,
+        &cfg,
+        &out_cfg,
+        "algebra",
+        args.labels,
+        args.labels_out.as_deref(),
+    )?;
     if !args.quiet {
         let mut stdout = std::io::stdout().lock();
         writeln!(
@@ -187,30 +211,27 @@ pub fn execute_algebra(args: &AlgebraArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Execute `rustkmer merge --op <op> -i ... -o ... [--param X] [--clamp-min]`.
-pub fn execute_merge_with_op(args: &MergeArgs, op_name: &str) -> anyhow::Result<()> {
+/// Build and statically validate the expression for `merge --op <op>` (23 SPEC operators only).
+pub(crate) fn build_merge_op_expr(args: &MergeArgs, op_name: &str) -> ProcessingResult<Expr> {
     let expr = if let Some(op) = NaryOp::from_name(op_name) {
         if args.param.is_some() {
             return Err(usage(format!(
                 "N-ary operator '{}' does not accept --param",
                 op.as_str()
-            ))
-            .into());
+            )));
         }
         if args.clamp_min && !op.allows_clamp_min() {
             return Err(usage(format!(
                 "--clamp-min is only supported with --op subtract or --op decrease (got '{}')",
                 op.as_str()
-            ))
-            .into());
+            )));
         }
         if args.input.is_empty() || args.input.len() > 256 {
             return Err(usage(format!(
                 "--op '{}' requires 1..=256 input databases, got {}",
                 op.as_str(),
                 args.input.len()
-            ))
-            .into());
+            )));
         }
         Expr::Nary {
             op,
@@ -229,16 +250,14 @@ pub fn execute_merge_with_op(args: &MergeArgs, op_name: &str) -> anyhow::Result<
             return Err(usage(format!(
                 "--clamp-min is only supported with --op subtract or --op decrease (got '{}')",
                 op.as_str()
-            ))
-            .into());
+            )));
         }
         if args.input.len() != 1 {
             return Err(usage(format!(
                 "unary operator '{}' expects exactly 1 input database via -i, got {}",
                 op.as_str(),
                 args.input.len()
-            ))
-            .into());
+            )));
         }
         Expr::Unary {
             op,
@@ -248,13 +267,18 @@ pub fn execute_merge_with_op(args: &MergeArgs, op_name: &str) -> anyhow::Result<
         }
     } else {
         return Err(usage(format!(
-            "unsupported --op '{}': expected one of the 23 SPEC algebra operators (or alias union-sum)",
+            "unsupported --op '{}': expected one of the 23 SPEC algebra operators (or alias union-sum; popcount and label-* run via algebra)",
             op_name
-        ))
-        .into());
+        )));
     };
 
     expr.validate_static()?;
+    Ok(expr)
+}
+
+/// Execute `rustkmer merge --op <op> -i ... -o ... [--param X] [--clamp-min]`.
+pub fn execute_merge_with_op(args: &MergeArgs, op_name: &str) -> anyhow::Result<()> {
+    let expr = build_merge_op_expr(args, op_name)?;
     let cfg = ExecConfig {
         k: None,
         canonical: None,
@@ -271,6 +295,67 @@ pub fn execute_merge_with_op(args: &MergeArgs, op_name: &str) -> anyhow::Result<
             stdout,
             "Merge --op {} completed: {} unique k-mers -> {} (format v{})",
             op_name,
+            summary.distinct_keys,
+            args.output.display(),
+            summary.format_version
+        )?;
+    }
+    Ok(())
+}
+
+/// Execute `merge` when `--labels` or `--labels-out` is given (SPEC §11.4–§11.6).
+pub(crate) fn execute_merge_with_labels(args: &MergeArgs) -> anyhow::Result<()> {
+    let (expr, format_version, producer) = match args.op.as_deref() {
+        Some(op_name) => {
+            let expr = build_merge_op_expr(args, op_name)?;
+            (expr, args.format_version, "merge --labels --op")
+        }
+        None => {
+            if args.param.is_some() || args.clamp_min {
+                return Err(
+                    usage("--param and --clamp-min on merge require --op <operator>").into(),
+                );
+            }
+            if args.input.len() < 2 {
+                return Err(anyhow::anyhow!(
+                    "At least 2 input databases are required for merging"
+                ));
+            }
+            let expr = Expr::nary(
+                NaryOp::Sum,
+                args.input.iter().map(|p| Expr::Db(p.clone())).collect(),
+            );
+            (
+                expr,
+                Some(args.format_version.unwrap_or(2)),
+                "merge --labels",
+            )
+        }
+    };
+
+    let cfg = ExecConfig {
+        k: None,
+        canonical: None,
+        threads: args.num_threads,
+    };
+    let out_cfg = OutputConfig {
+        format_version,
+        overwrite: overwrite_policy(args.no_clobber),
+    };
+    let (summary, _) = execute_to_path_with_labels(
+        &expr,
+        &args.output,
+        &cfg,
+        &out_cfg,
+        producer,
+        args.labels,
+        args.labels_out.as_deref(),
+    )?;
+    if !args.quiet {
+        let mut stdout = std::io::stdout().lock();
+        writeln!(
+            stdout,
+            "Merge --labels completed: {} unique k-mers -> {} (format v{})",
             summary.distinct_keys,
             args.output.display(),
             summary.format_version
