@@ -58,6 +58,37 @@ class P22InputGateHelpersTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.mod.parse_tsv_per_read("wrong\theader\n1\t2\n")
 
+    def test_zstd_compress_pure_python_block_structure(self):
+        for size in (0, 1, 255, 256, 70000):
+            payload = bytes((i * 37) % 256 for i in range(size))
+            frame = self.mod.zstd_compress(payload)
+            self.assertEqual(frame[:4], b"\x28\xb5\x2f\xfd")
+            # Reference decode if CPython 3.14+ compression.zstd exists; else verify raw-block framing lengths.
+            try:
+                from compression import zstd as cz  # type: ignore
+            except ModuleNotFoundError:
+                cz = None
+            if cz is not None:
+                self.assertEqual(cz.decompress(frame), payload)
+            else:
+                # Walk raw blocks from header end to verify exact payload reconstruction without a zstd library.
+                pos = 4
+                fhd = frame[pos]
+                pos += 1
+                pos += 1 if (fhd & 0x20) and (fhd >> 6) == 0 else (8 if (fhd >> 6) == 3 else 2)
+                out = bytearray()
+                while True:
+                    hdr = int.from_bytes(frame[pos : pos + 3], "little")
+                    pos += 3
+                    bsize = hdr >> 3
+                    self.assertEqual((hdr >> 1) & 3, 0)  # block_type == 0 (Raw)
+                    out.extend(frame[pos : pos + bsize])
+                    pos += bsize
+                    if hdr & 1:
+                        break
+                self.assertEqual(bytes(out), payload)
+                self.assertEqual(pos, len(frame))
+
     def test_check_baseline_structure(self):
         good = {
             "gate": self.mod.GATE_NAME,

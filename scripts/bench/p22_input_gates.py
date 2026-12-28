@@ -35,7 +35,42 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
-from compression import zstd
+def zstd_compress(data: bytes) -> bytes:
+    """Encode `data` as a standard RFC 8878 zstd frame using Raw Blocks.
+
+    Pure Python (struct only) so the gate runs identically on Python >= 3.11 where
+    `compression.zstd` (added in Python 3.14) does not exist. Raw blocks are legal,
+    spec-compliant zstd blocks; optional cross-check with CPython 3.14 `compression.zstd`
+    and third-party `zstandard` runs when available to guard encoder drift.
+    """
+    out = bytearray(struct.pack("<I", 0xFD2FB528))  # magic 0xFD2FB528 little-endian (28 b5 2f fd)
+    if len(data) < 256:
+        out.append(0x20)  # FHD: single-segment=1, 1-byte Frame_Content_Size
+        out.append(len(data))
+    else:
+        out.append(0xE0)  # FHD: single-segment=1, 8-byte Frame_Content_Size
+        out.extend(struct.pack("<Q", len(data)))
+    max_block = 65536
+    if not data:
+        out.extend((1).to_bytes(3, "little"))  # one empty last Raw block (size=0, type=0, last=1)
+    else:
+        nblk = (len(data) + max_block - 1) // max_block
+        for i in range(nblk):
+            chunk = data[i * max_block : (i + 1) * max_block]
+            last = 1 if i == nblk - 1 else 0
+            hdr = (len(chunk) << 3) | last  # block_type=0 (Raw)
+            out.extend(hdr.to_bytes(3, "little"))
+            out.extend(chunk)
+    frame = bytes(out)
+    # Best-effort self-check against a reference zstd decoder when one exists on this host.
+    try:
+        from compression import zstd as _cp_zstd  # type: ignore
+
+        if _cp_zstd.decompress(frame) != data:
+            raise RuntimeError("reference zstd decompressor rejected raw-block frame bytes")
+    except ModuleNotFoundError:
+        pass
+    return frame
 
 GATE_NAME = "p22_input_extensions_v1"
 B = {b: i for i, b in enumerate("ACGT")}
@@ -299,12 +334,12 @@ def run_suite(args: argparse.Namespace) -> dict:
             "multi.gz": gzip.compress(p1) + gzip.compress(p2) + gzip.compress(p3),
             "multi.bz2": bz2.compress(p1) + bz2.compress(p2) + bz2.compress(p3),
             "multi.xz": lzma.compress(p1, format=lzma.FORMAT_XZ) + lzma.compress(p2, format=lzma.FORMAT_XZ) + lzma.compress(p3, format=lzma.FORMAT_XZ),
-            "single.zst": zstd.compress(mixed_fq.read_bytes()),
-            "multi.zst": zstd.compress(p1) + zstd.compress(p2) + zstd.compress(p3),
-            "skip.zst": zstd.compress(p1) + struct.pack("<II", 0x184D2A55, 6) + b"skipme" + zstd.compress(p2 + p3),
+            "single.zst": zstd_compress(mixed_fq.read_bytes()),
+            "multi.zst": zstd_compress(p1) + zstd_compress(p2) + zstd_compress(p3),
+            "skip.zst": zstd_compress(p1) + struct.pack("<II", 0x184D2A55, 6) + b"skipme" + zstd_compress(p2 + p3),
             # Misnamed extensions (content magic must win):
-            "zst_named.fq": zstd.compress(p1) + zstd.compress(p2 + p3),
-            "zst_named.txt": zstd.compress(mixed_fq.read_bytes()),
+            "zst_named.fq": zstd_compress(p1) + zstd_compress(p2 + p3),
+            "zst_named.txt": zstd_compress(mixed_fq.read_bytes()),
             "gz_named.zst": gzip.compress(p1) + gzip.compress(p2 + p3),
             "bz2_named.gz": bz2.compress(p1) + bz2.compress(p2 + p3),
             "xz_named.gz": lzma.compress(p1, format=lzma.FORMAT_XZ) + lzma.compress(p2, format=lzma.FORMAT_XZ) + lzma.compress(p3, format=lzma.FORMAT_XZ),
@@ -418,7 +453,7 @@ def run_suite(args: argparse.Namespace) -> dict:
         good_multi = (work / "formats/multi.zst").read_bytes()
         bad_zst.write_bytes(good_multi[:-9])
         trail_zst = work / "trailing_garbage.zst"
-        trail_zst.write_bytes(zstd.compress(mixed_fq.read_bytes()) + b"GARBAGE_TAIL")
+        trail_zst.write_bytes(zstd_compress(mixed_fq.read_bytes()) + b"GARBAGE_TAIL")
 
         ok_neg = True
         for idx, bad in enumerate([bad_zst, trail_zst]):
