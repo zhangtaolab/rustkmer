@@ -69,53 +69,129 @@ def _walk_find(obj, key):
 
 def extract_rk_profile(report: dict) -> dict:
     selected = report.get("selected") if isinstance(report.get("selected"), dict) else {}
-    estimates = selected.get("estimates") or _walk_find(selected, "estimates") or {}
-    hl = estimates.get("haploid_length") if isinstance(estimates, dict) else None
-    hl_est = hl.get("estimate") if isinstance(hl, dict) else hl
-    grade = report.get("grade") or (report.get("reliability") or {}).get("grade") if isinstance(report.get("reliability"), dict) else report.get("grade")
-    if not isinstance(grade, str):
-        found_g = _walk_find(report, "grade")
-        grade = found_g if isinstance(found_g, str) else None
-    lam = selected.get("lambda") if selected.get("lambda") is not None else report.get("lambda")
-    het = selected.get("heterozygosity") if selected.get("heterozygosity") is not None else report.get("heterozygosity")
-    if het is None and isinstance(estimates, dict) and isinstance(estimates.get("heterozygosity"), dict):
-        het = estimates["heterozygosity"].get("estimate")
+    estimates = report.get("estimates") if isinstance(report.get("estimates"), dict) else {}
+    if not estimates and isinstance(selected.get("estimates"), dict):
+        estimates = selected["estimates"]
+
+    def est_of(key: str):
+        v = estimates.get(key)
+        if isinstance(v, dict):
+            return _finite_float(v.get("estimate"))
+        return _finite_float(v)
+
+    hl_obj = estimates.get("genome_haploid_length") if isinstance(estimates.get("genome_haploid_length"), dict) else {}
+    hl_est = est_of("genome_haploid_length") if estimates else None
+    if hl_est is None:
+        hl_est = _finite_float(selected.get("genome_haploid_length"))
+    grade = report.get("grade") if isinstance(report.get("grade"), str) else None
+    if grade is None and isinstance(report.get("reliability"), dict):
+        grade = report["reliability"].get("grade")
+    lam = est_of("lambda")
+    if lam is None:
+        lam = _finite_float(selected.get("lambda"))
+    het = est_of("heterozygosity")
+    if het is None:
+        het = _finite_float(selected.get("heterozygosity"))
+
+    scores = report.get("model_scores") if isinstance(report.get("model_scores"), dict) else {}
+    fit_all = (scores.get("all") or {}).get("l1_fit") if isinstance(scores.get("all"), dict) else None
+    fit_full = (scores.get("full") or {}).get("l1_fit") if isinstance(scores.get("full"), dict) else None
+    warnings = list(report.get("warnings") or []) if isinstance(report.get("warnings"), list) else []
+    rel = report.get("reliability") if isinstance(report.get("reliability"), dict) else {}
+    reasons = rel.get("reasons") if isinstance(rel.get("reasons"), list) else []
+    for r in reasons:
+        if r not in warnings:
+            warnings.append(r)
     return {
         "grade": grade,
         "converged": selected.get("converged"),
-        "lambda": _finite_float(lam),
-        "heterozygosity": _finite_float(het),
-        "haploid_length_bp": _finite_float(hl_est),
+        "lambda": lam,
+        "lambda_meaning": report.get("lambda_meaning"),
+        "heterozygosity": het,
+        "haploid_length_bp": hl_est,
+        "haploid_length_min_bp": _finite_float(hl_obj.get("min")),
+        "haploid_length_max_bp": _finite_float(hl_obj.get("max")),
+        "model_fit_all": _finite_float(fit_all),
+        "model_fit_full": _finite_float(fit_full),
+        "warnings": warnings,
     }
 
 
-def extract_gs_summary(summary_text: str) -> dict:
-    kv = {}
+def extract_gs_summary(summary_text: str, model_text: str = "") -> dict:
+    """Parse official GenomeScope 2.0 fixed-width summary.txt plus optional model.txt.
+
+    Official summary.txt table columns are `property`, `min`, `max` separated by >=2 spaces, e.g.:
+      Genome Haploid Length         89,980,457 bp     90,154,388 bp
+      Heterozygous (ab)             0.00355986%       0.0841205%
+    """
+    rows: dict[str, tuple[str, str, str]] = {}
+    pat = re.compile(r"^([A-Za-z][A-Za-z0-9 ()/_-]*?)\s{2,}([0-9][0-9,.eE+-]*%?)(?:\s+(Mbp|bp))?\s+([0-9][0-9,.eE+-]*%?)(?:\s+(Mbp|bp))?\s*$")
     for line in summary_text.splitlines():
-        if ":" in line:
-            k, _, v = line.partition(":")
-            kv[k.strip()] = v.strip()
-    def num_after_unit(s):
-        m = re.search(r"[-+0-9.eE]+", s.replace(",", ""))
-        return float(m.group(0)) if m else None
-    hl_mbp = None
-    if "Genome Haploid Length" in kv:
-        hl_mbp = num_after_unit(kv["Genome Haploid Length"])
-        if hl_mbp and "Mbp" not in kv["Genome Haploid Length"] and hl_mbp > 1e5:
-            hl_mbp = hl_mbp / 1e6
+        m = pat.match(line.strip())
+        if m and m.group(1).strip() != "property":
+            u1 = m.group(3) or ("% " if m.group(2).endswith("%") else "")
+            u2 = m.group(5) or ("% " if m.group(4).endswith("%") else "")
+            rows[m.group(1).strip()] = (m.group(2), m.group(4), (u1.strip() or u2.strip()))
+
+    def num(s: str) -> float | None:
+        s2 = s.replace(",", "").rstrip("%")
+        try:
+            return float(s2)
+        except ValueError:
+            return None
+
+    hl_bp = None
+    hl_range = None
+    for key in ("Genome Haploid Length", "Genome Haploid Length (bp)"):
+        if key in rows:
+            s1, s2, tail = rows[key]
+            v1, v2 = num(s1), num(s2)
+            if v1 is not None and v2 is not None:
+                mid = (v1 + v2) / 2.0
+                if "Mbp" in tail:
+                    hl_bp = mid * 1e6
+                else:
+                    hl_bp = mid
+                hl_range = f"{s1} .. {s2} {tail}".strip()
+            break
+
     het = None
-    if "Heterozygosity" in kv:
-        het = num_after_unit(kv["Heterozygosity"])
-        if het is not None and "%" in kv["Heterozygosity"]:
-            het = het / 100.0
-    fit = kv.get("Model Fit", "")
-    kcov = num_after_unit(kv.get("Kmer Coverage for Homozygous Peaks", kv.get("kcov", ""))) if any("Coverage" in k or "kcov" in k for k in kv) else None
+    for key in ("Heterozygous (ab)", "Heterozygosity"):
+        if key in rows:
+            s1, s2, _ = rows[key]
+            v1, v2 = num(s1), num(s2)
+            if v1 is not None and v2 is not None:
+                hmid = (v1 + v2) / 2.0
+                het = hmid / 100.0 if "%" in s1 else hmid
+            break
+
+    fit_str = ""
+    if "Model Fit" in rows:
+        s1, s2, _ = rows["Model Fit"]
+        fit_str = f"{s1} / {s2}"
+
+    kcov = None
+    if model_text:
+        mk = re.search(r"^kmercov\s+([0-9.eE+-]+)", model_text, flags=re.M)
+        if mk:
+            try:
+                kcov = float(mk.group(1))
+            except ValueError:
+                kcov = None
+
+    raw = {
+        "haploid_length_range": hl_range,
+        "model_fit_range": fit_str,
+        "all_properties": {k: f"{v[0]} / {v[1]}" for k, v in rows.items()},
+    }
     return {
-        "raw": kv,
-        "haploid_length_mbp": hl_mbp,
-        "haploid_length_bp": (hl_mbp * 1e6) if hl_mbp else None,
+        "raw": raw,
+        "haploid_length_mbp": round(hl_bp / 1e6, 3) if hl_bp else None,
+        "haploid_length_bp": hl_bp,
+        "haploid_length_min_bp": (num(rows["Genome Haploid Length"][0]) if "Genome Haploid Length" in rows else None),
+        "haploid_length_max_bp": (num(rows["Genome Haploid Length"][1]) if "Genome Haploid Length" in rows else None),
         "heterozygosity": het,
-        "model_fit": fit,
+        "model_fit": fit_str,
         "kcov": kcov,
     }
 
@@ -207,6 +283,8 @@ def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | N
         "scientific_name_latin": latin,
         "category_cn": category,
         "run_accession": run_acc,
+        "study_accession": summary.get("study_accession") if summary else None,
+        "sra_url": summary.get("sra_url") if summary else None,
         "model_ploidy_requested": model_p,
         "notes": [],
         "profile": {},
@@ -235,7 +313,9 @@ def run_one_species(rk_bin: Path, sdir: Path, work_root: Path, summary: dict | N
         gs_summary_files = list(gs_dir_host.rglob("summary.txt"))
         gs_parsed = {}
         if gs_summary_files:
-            gs_parsed = extract_gs_summary(gs_summary_files[0].read_text(errors="replace"))
+            mtxt_p = gs_summary_files[0].parent / "model.txt"
+            mtxt = mtxt_p.read_text(errors="replace") if mtxt_p.is_file() else ""
+            gs_parsed = extract_gs_summary(gs_summary_files[0].read_text(errors="replace"), mtxt)
         res["profile"]["genomescope"] = {"rc": p_gs.returncode, "parsed": gs_parsed, "stderr_tail": p_gs.stderr[-500:]}
 
         rk_prof_dir = sdir_out / "rk_profile"
@@ -340,11 +420,13 @@ def render_markdown(data: dict) -> str:
         "## 2. 预注册一致性分级标准（跑工具前冻结，不事后挪动阈值）",
         "",
         f"- `consistent`（长度一致）：双方均产出单倍体长度估计，且相对差异 `|L_rk - L_gs| / L_gs <= {int(LEN_CLOSE_REL * 100)}%`；",
-        f"- `partially_consistent`（部分一致）：长度相对差异在 `{int(LEN_CLOSE_REL * 100)}%–{int(LEN_MOD_REL * 100)}%` 区间（或存在模型阶数/低置信差异）；",
+        f"- `partially_consistent`（部分一致）：长度相对差异在 `{int(LEN_CLOSE_REL * 100)}%–{int(LEN_MOD_REL * 100)}%` 区间；低置信 (`grade=low`) 或模型阶数截断的差异另在逐物种说明中单独解释，不修改分级阈值；",
         f"- `divergent`（分歧）：长度相对差异 `> {int(LEN_MOD_REL * 100)}%`，或一方未给出有效长度估计 / 拟合失败。",
         "- Smudgeplot 侧按推断单倍体覆盖 `lambda` 相对差分为 `consistent_lambda`（≤25%）、`partially_consistent_lambda`（≤60%）、`divergent_lambda`（>60%）及 `incomplete_or_failed`（解析缺失/失败）。",
         "",
         "## 3. 数据集与物种覆盖总览",
+        "",
+        f"- **公开 SRA 真实测序 run 物种数：{sum(1 for s in data['species'] if str(s.get('run_accession') or '').startswith(('SRR', 'ERR', 'DRR')))} 个**（其余补充对照项 {sum(1 for s in data['species'] if not str(s.get('run_accession') or '').startswith(('SRR', 'ERR', 'DRR')))} 个仅作附加对照，不计入 ≥10 公开真实物种指标）。",
         "",
     ]
     rows = []
@@ -420,10 +502,12 @@ def render_markdown(data: dict) -> str:
         if pr.get("consistency_label") not in (None, "not_run"):
             gs = (pr.get("genomescope") or {}).get("parsed") or {}
             rk = pr.get("rustkmer") or {}
+            warn_txt = "；".join(str(w) for w in (rk.get("warnings") or [])) or "无"
             lines.append(
-                f"- **Profile 一致性 `{pr.get('consistency_label')}`**：RK 单倍体长度 `{(rk.get('haploid_length_bp') or 0)/1e6:.2f} Mbp`（λ=`{rk.get('lambda')}`，grade=`{rk.get('grade')}`），"
-                f"GenomeScope `{gs.get('haploid_length_mbp')} Mbp`（kcov=`{gs.get('kcov')}`，model_fit=`{gs.get('model_fit')}`，原始 summary 键：`{gs.get('raw')}`）。"
+                f"- **Profile 一致性 `{pr.get('consistency_label')}`**（长度相对差 `{pr.get('length_rel_diff')}`）：RK 单倍体长度 `{(rk.get('haploid_length_bp') or 0)/1e6:.3f} Mbp`（λ=`{rk.get('lambda')}`，grade=`{rk.get('grade')}`，model_fit(all/full)=`{rk.get('model_fit_all')}`/`{rk.get('model_fit_full')}`），"
+                f"GenomeScope `{gs.get('haploid_length_mbp')} Mbp`（原始范围 `{((gs.get('raw') or {}).get('haploid_length_range')) or '—'}`，kcov=`{gs.get('kcov')}`，model_fit=`{gs.get('model_fit')}`）。"
             )
+            lines.append(f"  - RK 可靠性/告警说明：`{warn_txt}`")
             if pr.get("consistency_label") == "consistent":
                 lines.append("  - 解释：在相同 JF 直方图上两者恢复的单倍体基因组大小差异在预注册 25% 内，说明核心混合模型峰位识别与有效覆盖归一化在该物种上相互印证。")
             else:
@@ -459,6 +543,110 @@ def _md_table(headers: list[str], rows: list[list]) -> list[str]:
     return out
 
 
+def reparse_from_work(work_root: Path, inputs_root: Path, extra_tuples: list[tuple[str, Path, int]]) -> list[dict]:
+    """Rebuild per-species parsed metrics from raw tool output files already on disk (no Docker/RK run)."""
+    extra_map = {slug: (p, ploidy) for slug, p, ploidy in extra_tuples}
+    results = []
+    for sdir_out in sorted(work_root.iterdir()):
+        if not sdir_out.is_dir():
+            continue
+        slug = sdir_out.name
+        summary = None
+        meta_path = inputs_root / slug / "summary.json"
+        if meta_path.is_file():
+            summary = json.loads(meta_path.read_text(encoding="utf-8"))
+            latin = summary.get("scientific_name_latin")
+            category = summary.get("category_cn")
+            run_acc = summary.get("run_accession")
+            gmb = summary.get("expected_genome_mb")
+            if gmb and gmb < 20:
+                model_p = 1
+            elif slug in ("Solanum_tuberosum", "Fragaria_ananassa"):
+                model_p = 4
+            else:
+                model_p = 2
+            hist_path = Path(summary["hist_path"])
+            smu_path = Path(summary["smu_path"]) if summary.get("smu_path") else None
+        elif slug in extra_map:
+            p, model_p = extra_map[slug]
+            latin, category, run_acc, hist_path, smu_path = p.stem, "公开直方图补充对照", "public fixture", p, None
+            summary = None
+        else:
+            continue
+
+        res = {
+            "slug": slug,
+            "scientific_name_latin": latin,
+            "category_cn": category,
+            "run_accession": run_acc,
+            "study_accession": summary.get("study_accession") if summary else None,
+            "sra_url": summary.get("sra_url") if summary else None,
+            "model_ploidy_requested": model_p,
+            "notes": [],
+            "profile": {},
+            "smudgeplot": {},
+            "inputs": {},
+            "reparsed_offline": True,
+        }
+        if slug == "Fragaria_ananassa":
+            res["notes"].append("八倍体物种：两个工具的显式倍性参数上限均为 6，此处两边统一传 p=4（四倍体模型）作近似对照，分歧解释已考虑倍性上限。")
+
+        gs_files = list((sdir_out / "genomescope_out").rglob("summary.txt")) if (sdir_out / "genomescope_out").exists() else []
+        rkj_p = sdir_out / "rk_profile" / "report.json"
+        if gs_files and rkj_p.is_file():
+            gsf = gs_files[0]
+            mtxt_p = gsf.parent / "model.txt"
+            mtxt = mtxt_p.read_text(errors="replace") if mtxt_p.is_file() else ""
+            gs_parsed = extract_gs_summary(gsf.read_text(errors="replace"), mtxt)
+            rk_parsed = extract_rk_profile(json.loads(rkj_p.read_text()))
+            if rk_parsed["haploid_length_bp"] is not None:
+                rk_parsed["haploid_length_mbp"] = round(rk_parsed["haploid_length_bp"] / 1e6, 3)
+            rk_parsed["rc"] = 0
+            res["inputs"]["hist_sha256"] = _sha256(hist_path) if hist_path and hist_path.is_file() else None
+            res["profile"]["genomescope"] = {"rc": 0, "parsed": gs_parsed, "reparsed_from_file": True}
+            res["profile"]["rustkmer"] = rk_parsed
+            cls, rel = classify_profile_consistency(rk_parsed, gs_parsed)
+            res["profile"]["consistency_label"] = cls
+            res["profile"]["length_rel_diff"] = rel
+        else:
+            res["profile"]["consistency_label"] = "not_run"
+
+        sm_err_p = sdir_out / "smudgeplot.stderr.txt"
+        rksm_j_p = sdir_out / "rk_smudgeplot" / "report.json"
+        out_pref = sdir_out / "official_smudge" / f"{slug}_sm"
+        sizes_file = Path(str(out_pref) + "_smudge_sizes.txt")
+        if sm_err_p.is_file() and rksm_j_p.is_file() and sizes_file.is_file():
+            sm_parsed = extract_official_smudge(sm_err_p.read_text(errors="replace"), out_pref)
+            rksm_j = json.loads(rksm_j_p.read_text())
+            if smu_path and smu_path.is_file():
+                res["inputs"]["smu_sha256"] = _sha256(smu_path)
+            res["smudgeplot"]["official"] = {"rc": 0, **sm_parsed}
+            res["smudgeplot"]["rustkmer"] = {
+                "rc": 0,
+                "lambda": _finite_float(rksm_j.get("lambda")),
+                "dominant_copy_number": rksm_j.get("dominant_copy_number"),
+                "dominant_fraction": _finite_float(rksm_j.get("dominant_fraction")),
+                "centrality_status": (rksm_j.get("centrality") or {}).get("status") if isinstance(rksm_j.get("centrality"), dict) else None,
+            }
+            lam_off = sm_parsed.get("inferred_lambda_cov")
+            lam_rk = res["smudgeplot"]["rustkmer"].get("lambda")
+            if lam_off is not None and lam_rk is not None and lam_off > 0 and lam_rk > 0:
+                lrel = abs(lam_rk - lam_off) / lam_off
+                if lrel <= 0.25:
+                    lbl = "consistent_lambda"
+                elif lrel <= 0.6:
+                    lbl = "partially_consistent_lambda"
+                else:
+                    lbl = "divergent_lambda"
+                res["smudgeplot"]["consistency_label"] = lbl
+                res["smudgeplot"]["lambda_rel_diff"] = round(lrel, 4)
+            else:
+                res["smudgeplot"]["consistency_label"] = "incomplete_or_failed"
+                res["smudgeplot"]["lambda_rel_diff"] = None
+        results.append(res)
+    return results
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--inputs-root", type=Path, default=Path("/tmp/p22d_species_inputs"))
@@ -468,6 +656,7 @@ def main() -> int:
     ap.add_argument("--md-out", type=Path, default=Path("docs/species-consistency-report.md"))
     ap.add_argument("--extra-hist", action="append", default=[], help="slug=path[:ploidy] extra public histogram only")
     ap.add_argument("--render-only", action="store_true", help="Re-render markdown from existing --json-out without running tools")
+    ap.add_argument("--reparse-work-dir", action="store_true", help="Re-parse already-produced raw tool outputs in --work-dir offline (no Docker/RK execution) and write --json-out/--md-out")
     args = ap.parse_args()
 
     if args.render_only:
@@ -475,6 +664,40 @@ def main() -> int:
         args.md_out.parent.mkdir(parents=True, exist_ok=True)
         args.md_out.write_text(render_markdown(data), encoding="utf-8")
         print(f"rendered {args.md_out} from {args.json_out}")
+        return 0
+
+    if args.reparse_work_dir:
+        extra_tuples = []
+        for item in args.extra_hist:
+            parts = item.split("=")
+            slug, rest = parts[0], parts[1]
+            ploidy = 2
+            if ":" in rest:
+                p, pp = rest.rsplit(":", 1)
+                rest = p
+                try:
+                    ploidy = int(pp)
+                except ValueError:
+                    pass
+            extra_tuples.append((slug, Path(rest).resolve(), ploidy))
+        results = reparse_from_work(args.work_dir.resolve(), args.inputs_root.resolve(), extra_tuples)
+        rk_version = subprocess.run([str(args.rk_bin.resolve()), "--version"], capture_output=True, text=True).stdout.strip()
+        data = {
+            "schema_version": 1,
+            "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "rk_version": rk_version,
+            "rk_binary_sha256": _sha256(args.rk_bin.resolve()),
+            "images": {"genomescope": GENOMESCOPE_IMAGE, "smudgeplot": SMUDGEPLOT_IMAGE},
+            "thresholds_preregistered": {"length_close_rel": LEN_CLOSE_REL, "length_mod_rel": LEN_MOD_REL},
+            "species_count": len(results),
+            "reparsed_offline_from_raw_outputs": True,
+            "species": results,
+        }
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        args.md_out.parent.mkdir(parents=True, exist_ok=True)
+        args.md_out.write_text(render_markdown(data), encoding="utf-8")
+        print(f"[species-consistency] re-parsed {len(results)} species offline into {args.json_out} and {args.md_out}", flush=True)
         return 0
 
     args.work_dir.mkdir(parents=True, exist_ok=True)

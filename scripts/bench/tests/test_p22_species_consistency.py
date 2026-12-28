@@ -21,35 +21,50 @@ class SpeciesConsistencyParsingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.m = load_mod()
 
-    def test_extract_gs_summary_parses_mbp_pct_kcov(self):
+    def test_extract_gs_summary_parses_official_fixed_width_table(self):
         txt = (
             "GenomeScope version 2.0\n"
-            "Genome Haploid Length: 151,980,000 bp\n"
-            "Heterozygosity: 1.04%\n"
-            "Model Fit: 99.1%\n"
-            "Kmer Coverage for Homozygous Peaks: 22.5\n"
+            "input file = /work_hist/sample.k21.hist\n"
+            "output directory = /work_gs/out\n"
+            "p = 2\n"
+            "k = 21\n\n"
+            "property                      min               max               \n"
+            "Homozygous (aa)               99.9159%          99.9964%          \n"
+            "Heterozygous (ab)             0.00355986%       0.0841205%        \n"
+            "Genome Haploid Length         89,980,457 bp     90,154,388 bp     \n"
+            "Genome Repeat Length          43,370,442 bp     43,454,277 bp     \n"
+            "Genome Unique Length          46,610,015 bp     46,700,112 bp     \n"
+            "Model Fit                     53.5761%          98.9741%          \n"
+            "Read Error Rate               0.128897%         0.128897%         \n"
         )
-        r = self.m.extract_gs_summary(txt)
-        self.assertAlmostEqual(r["haploid_length_mbp"], 151.98, places=2)
-        self.assertAlmostEqual(r["heterozygosity"], 0.0104, places=5)
+        mtxt = "Parameters:\n         Estimate Std. Error\nd       2.332e-02  7.33e-04\nkmercov 2.25e+01  8.19e-03\n"
+        r = self.m.extract_gs_summary(txt, mtxt)
+        self.assertAlmostEqual(r["haploid_length_mbp"], 90.067, places=3)
+        self.assertAlmostEqual(r["haploid_length_bp"], (89980457 + 90154388) / 2, places=1)
+        self.assertAlmostEqual(r["heterozygosity"], ((0.00355986 + 0.0841205) / 2) / 100.0, places=8)
         self.assertAlmostEqual(r["kcov"], 22.5)
-        self.assertEqual(r["model_fit"], "99.1%")
+        self.assertEqual(r["model_fit"], "53.5761% / 98.9741%")
+        self.assertEqual(r["raw"]["haploid_length_range"], "89,980,457 .. 90,154,388 bp")
 
-    def test_extract_rk_profile_nested_fields(self):
+    def test_extract_rk_profile_reads_report_estimates_structure(self):
         rep = {
             "grade": "high",
-            "selected": {
-                "lambda": 29.94,
-                "heterozygosity": 0.00324,
-                "converged": True,
-                "estimates": {"haploid_length": {"estimate": 154970000.0, "ci_low": 150000000, "ci_high": 160000000}},
+            "selected": {"lambda": 22.5, "heterozygosity": 0.0104, "converged": True},
+            "estimates": {
+                "genome_haploid_length": {"estimate": 151980000.0, "min": 151500000.0, "max": 152400000.0},
+                "lambda": {"estimate": 22.5},
+                "heterozygosity": {"estimate": 0.0104},
             },
+            "model_scores": {"all": {"l1_fit": 0.95}, "full": {"l1_fit": 0.991}},
+            "warnings": ["example warning"],
         }
         r = self.m.extract_rk_profile(rep)
         self.assertEqual(r["grade"], "high")
-        self.assertAlmostEqual(r["haploid_length_bp"], 154970000.0)
-        self.assertAlmostEqual(r["lambda"], 29.94)
-        self.assertAlmostEqual(r["heterozygosity"], 0.00324)
+        self.assertAlmostEqual(r["haploid_length_bp"], 151980000.0)
+        self.assertAlmostEqual(r["lambda"], 22.5)
+        self.assertAlmostEqual(r["heterozygosity"], 0.0104)
+        self.assertAlmostEqual(r["model_fit_full"], 0.991)
+        self.assertEqual(r["warnings"], ["example warning"])
 
     def test_extract_official_smudge_parses_stderr_and_sizes_file(self):
         import tempfile
