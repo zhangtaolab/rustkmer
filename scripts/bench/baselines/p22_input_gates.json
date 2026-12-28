@@ -1,7 +1,7 @@
 {
   "all_pass": true,
   "gate": "p22_input_extensions_v1",
-  "generated_at_epoch": 1798474746.2358167,
+  "generated_at_epoch": 1798475393.5905051,
   "rk_binary": "/home/forrest/Github/rustkmer/target/release/rustkmer",
   "rk_binary_sha256": "419d45733a8f76b9e3129eb83ed523bc5f25ad38503bd4709f2cb10efef282e9",
   "rk_binary_sha256_at_finalize": "419d45733a8f76b9e3129eb83ed523bc5f25ad38503bd4709f2cb10efef282e9",
@@ -113,6 +113,6 @@
     }
   },
   "src_worktree_clean_at_finalize": true,
-  "worktree_head": "418c659577f51e53da72111bc9d9fdab601a2d90",
-  "worktree_head_at_finalize": "418c659577f51e53da72111bc9d9fdab601a2d90"
+  "worktree_head": "f0574b85dfa2e32af4b42517c6196b51e188e710",
+  "worktree_head_at_finalize": "f0574b85dfa2e32af4b42517c6196b51e188e710"
 }
