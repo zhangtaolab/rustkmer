@@ -1,8 +1,10 @@
 # Phase 21 集合代数与 M2 收尾衔接方案（规划稿）
 
-> 状态：**待评审实施规划**（非已交付代码说明）。依据 master plan
-> `rustkmer_audit_reports/03_rustkmer_next_development_plan.md` 中 Phase 21 章节、§5.2 G10 门禁与
-> §5.3 L2 adoption 门禁整理，并对齐 `dev` 当前代码结构（Phase 20 已全部合入并通过退出硬门禁）。
+> 状态：**路线 A 已启动，21a（meryl golden 与算子语义 SPEC）已冻结交付**。算子键域、计数、零值省略、
+> 溢出/除零、兼容性、退出码、AST JSON Schema 与文本语法的权威规范见
+> [`docs/algebra-semantics-spec.md`](../algebra-semantics-spec.md)（`rustkmer-algebra-semantics-v1`，FROZEN for 21b–21d），
+> 实测 golden 位于 `tests/fixtures/algebra/p21a_meryl_golden.json`。
+> 本文其余部分仍是 21b–21d 的实施路线参考；凡与上述 SPEC 冲突的初步措辞一律以 SPEC 为准。
 
 ## 1. Phase 20 收尾状态与 Phase 21 起点
 
@@ -25,9 +27,9 @@ Phase 21 的目标是把这些集合与算术语义收敛到**单一 k 路流式
 
 ### 2.1 交付能力
 
-1. **集合算子**：`sum`（并集求和）、`union`（存在库数计数）、`union-min`、`union-max`、`intersect`（首库 count）、
-   `intersect-min`、`intersect-max`、`intersect-sum`、`difference`（首库 count）、`subtract`（首库减其余库和）、
-   `symmetric-difference`（奇偶 XOR）。
+1. **集合算子**：`sum`（并集求和，别名 `union-sum`）、`union`（存在库数计数）、`union-min`、`union-max`、`intersect`（首库 count）、
+   `intersect-min`、`intersect-max`、`intersect-sum`、`difference`（首库 count，集合成员排除）、`subtract`（首库减其余库和，`<=0` 默认丢键，支持 `--clamp-min` 截到 1）、
+   `symmetric-difference`（**恰好出现在 1 个输入**，非奇偶 XOR；3 库时与 meryl 一致保留唯一在场键的原 count，21a 已实测冻结）。
 2. **标签模式**：`--labels` 与 `label-and/or/xor/not`、`popcount >= K`（≤64 库用 `u64` 位图，>64 库用字节数组，
    计数输出 label popcount 或按 label 过滤后的 count，SPEC 冻结前先锁定语义）。
 3. **比较与阈值过滤**：`less-than`、`greater-than`、`equal-to`、`not-equal-to`、`at-least`、`at-most`。
@@ -89,13 +91,14 @@ Phase 21 的目标是把这些集合与算术语义收敛到**单一 k 路流式
 
 ## 4. 分子 PR 实施顺序（每步本地测试全绿后再开 PR）
 
-1. **21a：meryl 1.4.2 golden 采集与算子语义 SPEC 冻结**
-   - 在带 meryl 1.4.2 的固定容器（aarch64 本机交叉或 x86_64 runner/容器中固定镜像 digest）生成边界算子 golden
-     JSON（只把小型键值对文本 golden 作为测试夹具提交进 `tests/fixtures/algebra/`，脚本生成过程可复现）。
-   - 在 `docs/` 写算子语义冻结表（每个 `*` 项都附上 meryl 实测输出证据，禁止猜测边界）。
+1. **21a（已交付冻结）：meryl 1.4.2 golden 采集与算子语义 SPEC 冻结**
+   - 已生成 meryl 1.4.2（`h59c66c8_0`，linux-aarch64 本机实测二进制指纹入档）真实输出 golden：
+     `tests/fixtures/algebra/p21a_meryl_golden.json`（271 meryl 案例 + 32 spec-only u64 案例 + 24 JF 对拍 similarity 案例），
+     由 `scripts/bench/p21a_meryl_golden.py` 生成并支持 `--check` 字节级复现。
+   - 已冻结 `docs/algebra-semantics-spec.md`（每个 `*` 项附 meryl 实测证据、受控分歧白名单、AST 语法与求值顺序）。
 2. **21b：AST 解析器 + 单算子纯函数内核 + 流式 k 路执行器（不切换默认 `merge`）**
-   - 实现 `src/algebra/*`，配套 Rust 单测（AST 深度 128/129 边界、除零/溢出、空库/单库边界、`0` 与“不存在”区分）。
-   - 接入 `merge --op`、新子命令 `algebra` 和 `filter`；测试用 Python oracle 在 `tests/` 里生成 ≥1,000 随机嵌套 AST 对拍。
+   - 按 `docs/algebra-semantics-spec.md` §7 实现 `src/algebra/*`（AST JSON 与 golden 同构；静态校验 → 叶兼容 → 流式求值三阶段顺序），配套 Rust 单测（AST 深度 128/129、除零/溢出、空库/单库边界、`0` 与“不存在”区分）。
+   - 接入 `merge --op`（一元参数选项 `--param <u64>`，`--clamp-min`）、新子命令 `algebra` 和 `filter`；测试用 Python oracle 在 `tests/` 里生成 ≥1,000 随机嵌套 AST 对拍。
 3. **21c：`merge` 默认路由收敛与旧代码清理 + meryl/JF 全量对拍**
    - 默认 `merge` 切到统一执行器，删除旧三套重复合并实现与死分支，跑通 `merge` 相关全部集成测试、黄金测试与审计棘轮。
 4. **21d：标签 bitset、相似度与 G10 容器性能门禁 + 文档/CHANGELOG**
