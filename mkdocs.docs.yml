@@ -88,6 +88,7 @@ nav:
       - Smudgeplot: guides/smudgeplot.md
       - Migration from Jellyfish: migration-from-jellyfish.md
       - CLI Contract v1: cli-contract.md
+      - Set Algebra & Labels: user-guide/set-algebra.md
       - Release Runbook: release-runbook.md
   - API Reference:
       - Overview: api-reference/overview.md

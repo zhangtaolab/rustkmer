@@ -221,6 +221,20 @@ fn oracle_static(e: &Expr, depth: usize) -> Result<(), (i32, &'static str)> {
             }
             oracle_static(&args[0], depth + 1)
         }
+        Expr::Label { op, args, .. } => {
+            let ok_arity = if op.is_nary() {
+                !args.is_empty() && args.len() <= 256
+            } else {
+                args.len() == 1
+            };
+            if !ok_arity {
+                return Err((2, "USAGE_ERROR"));
+            }
+            for a in args {
+                oracle_static(a, depth + 1)?;
+            }
+            Ok(())
+        }
         Expr::Similarity { args, .. } => {
             if args.len() != 2 {
                 return Err((2, "USAGE_ERROR"));
@@ -476,6 +490,7 @@ fn oracle_eval(
             Ok(out)
         }
         Expr::Similarity { .. } => Err((2, "USAGE_ERROR")),
+        Expr::Label { .. } => unreachable!("oracle_eval only evaluates non-label ASTs"),
     }
 }
 
@@ -524,6 +539,11 @@ fn without_clamp(e: &Expr) -> Expr {
             args: args.iter().map(without_clamp).collect(),
             clamp_min: false,
         },
+        Expr::Label { op, param, args } => Expr::Label {
+            op: *op,
+            param: *param,
+            args: args.iter().map(without_clamp).collect(),
+        },
         Expr::Similarity { metric, args } => Expr::Similarity {
             metric: *metric,
             args: args.iter().map(without_clamp).collect(),
@@ -552,6 +572,16 @@ fn ast_to_text(e: &Expr) -> String {
             op, param, args, ..
         } => {
             format!("{}({}, {})", op.as_str(), param, ast_to_text(&args[0]))
+        }
+        Expr::Label { op, param, args } => {
+            if matches!(op, rustkmer::algebra::LabelOp::Popcount) {
+                format!("popcount({}, {})", param, ast_to_text(&args[0]))
+            } else if matches!(op, rustkmer::algebra::LabelOp::Not) {
+                format!("label-not({})", ast_to_text(&args[0]))
+            } else {
+                let inner: Vec<String> = args.iter().map(ast_to_text).collect();
+                format!("{}({})", op.as_str(), inner.join(", "))
+            }
         }
         Expr::Similarity { metric, args } => {
             format!(

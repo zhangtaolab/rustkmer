@@ -13,6 +13,8 @@ use crate::error::{ProcessingError, ProcessingResult};
 pub const MAX_NARY_INPUTS: usize = 256;
 /// Maximum AST depth (root node is at depth 1).
 pub const MAX_AST_DEPTH: usize = 128;
+/// Maximum root sample count for label-bitset expressions (`1 <= N_root <= 256`).
+pub const MAX_LABEL_SAMPLES: usize = 256;
 
 fn usage(msg: impl Into<String>) -> ProcessingError {
     ProcessingError::usage(msg)
@@ -164,6 +166,43 @@ impl UnaryOp {
     }
 }
 
+/// Label-bitset operators (SPEC §11): `label-and`/`label-or`/`label-xor`/`label-not`/`popcount`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LabelOp {
+    And,
+    Or,
+    Xor,
+    Not,
+    Popcount,
+}
+
+impl LabelOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::And => "label-and",
+            Self::Or => "label-or",
+            Self::Xor => "label-xor",
+            Self::Not => "label-not",
+            Self::Popcount => "popcount",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "label-and" => Some(Self::And),
+            "label-or" => Some(Self::Or),
+            "label-xor" => Some(Self::Xor),
+            "label-not" => Some(Self::Not),
+            "popcount" => Some(Self::Popcount),
+            _ => None,
+        }
+    }
+
+    pub fn is_nary(self) -> bool {
+        matches!(self, Self::And | Self::Or | Self::Xor)
+    }
+}
+
 /// Supported `similarity` metrics (§5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SimilarityMetric {
@@ -209,6 +248,12 @@ pub enum Expr {
         param: u64,
         args: Vec<Expr>,
         clamp_min: bool,
+    },
+    /// Label operator node; `param` is only meaningful for `LabelOp::Popcount`.
+    Label {
+        op: LabelOp,
+        param: u64,
+        args: Vec<Expr>,
     },
     Similarity {
         metric: SimilarityMetric,
@@ -313,6 +358,18 @@ impl Expr {
                 }
                 Value::Object(m)
             }
+            Self::Label { op, param, args } => {
+                let mut m = Map::new();
+                m.insert("op".to_string(), Value::String(op.as_str().to_string()));
+                if matches!(op, LabelOp::Popcount) {
+                    m.insert("param".to_string(), Value::from(*param));
+                }
+                m.insert(
+                    "args".to_string(),
+                    Value::Array(args.iter().map(Self::to_json_value).collect()),
+                );
+                Value::Object(m)
+            }
             Self::Similarity { metric, args } => {
                 let mut m = Map::new();
                 m.insert("op".to_string(), Value::String("similarity".to_string()));
@@ -396,6 +453,30 @@ impl Expr {
                     }
                     stack.push((&args[0], depth + 1));
                 }
+                Self::Label { op, args, .. } => {
+                    if op.is_nary() {
+                        if args.is_empty() || args.len() > MAX_NARY_INPUTS {
+                            return Err(usage(format!(
+                                "operator '{}' requires 1..={} inputs, got {}",
+                                op.as_str(),
+                                MAX_NARY_INPUTS,
+                                args.len()
+                            )));
+                        }
+                        for child in args.iter().rev() {
+                            stack.push((child, depth + 1));
+                        }
+                    } else {
+                        if args.len() != 1 {
+                            return Err(usage(format!(
+                                "operator '{}' requires exactly 1 input, got {}",
+                                op.as_str(),
+                                args.len()
+                            )));
+                        }
+                        stack.push((&args[0], depth + 1));
+                    }
+                }
                 Self::Similarity { args, .. } => {
                     if args.len() != 2 {
                         return Err(usage(format!(
@@ -420,6 +501,7 @@ impl Expr {
                 Self::Db(_) | Self::Count(_) => out.push(node),
                 Self::Nary { args, .. }
                 | Self::Unary { args, .. }
+                | Self::Label { args, .. }
                 | Self::Similarity { args, .. } => {
                     for child in args.iter().rev() {
                         stack.push(child);
@@ -428,6 +510,25 @@ impl Expr {
             }
         }
         out
+    }
+
+    /// Returns `true` if the AST contains at least one label operator node (`label-*` or `popcount`).
+    pub fn contains_label_op(&self) -> bool {
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            match node {
+                Self::Label { .. } => return true,
+                Self::Db(_) | Self::Count(_) => {}
+                Self::Nary { args, .. }
+                | Self::Unary { args, .. }
+                | Self::Similarity { args, .. } => {
+                    for child in args {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        false
     }
 }
 
@@ -539,6 +640,63 @@ fn build_json_node(value: &Value, depth: usize) -> ProcessingResult<Expr> {
             metric,
             args: vec![a0, a1],
         });
+    }
+
+    if let Some(op) = LabelOp::from_name(op_name) {
+        let raw_args = json_args_array(map)?;
+        match op {
+            LabelOp::And | LabelOp::Or | LabelOp::Xor => {
+                check_allowed_keys(map, &["op", "args"])?;
+                if raw_args.is_empty() || raw_args.len() > MAX_NARY_INPUTS {
+                    return Err(usage(format!(
+                        "operator '{}' requires 1..={} inputs, got {}",
+                        op.as_str(),
+                        MAX_NARY_INPUTS,
+                        raw_args.len()
+                    )));
+                }
+                let mut children = Vec::with_capacity(raw_args.len());
+                for item in raw_args {
+                    children.push(build_json_node(item, depth + 1)?);
+                }
+                return Ok(Expr::Label {
+                    op,
+                    param: 0,
+                    args: children,
+                });
+            }
+            LabelOp::Not => {
+                check_allowed_keys(map, &["op", "args"])?;
+                if raw_args.len() != 1 {
+                    return Err(usage(format!(
+                        "operator 'label-not' requires exactly 1 input, got {}",
+                        raw_args.len()
+                    )));
+                }
+                let child = build_json_node(&raw_args[0], depth + 1)?;
+                return Ok(Expr::Label {
+                    op,
+                    param: 0,
+                    args: vec![child],
+                });
+            }
+            LabelOp::Popcount => {
+                check_allowed_keys(map, &["op", "param", "args"])?;
+                let param = json_param_u64(map.get("param"))?;
+                if raw_args.len() != 1 {
+                    return Err(usage(format!(
+                        "operator 'popcount' requires exactly 1 input, got {}",
+                        raw_args.len()
+                    )));
+                }
+                let child = build_json_node(&raw_args[0], depth + 1)?;
+                return Ok(Expr::Label {
+                    op,
+                    param,
+                    args: vec![child],
+                });
+            }
+        }
     }
 
     if let Some(op) = NaryOp::from_name(op_name) {
@@ -860,6 +1018,25 @@ impl Parser {
                 clamp_min: false,
             });
         }
+        if let Some(op) = LabelOp::from_name(name) {
+            return match op {
+                LabelOp::And | LabelOp::Or | LabelOp::Xor | LabelOp::Not => {
+                    let args = self.parse_comma_args(depth)?;
+                    Ok(Expr::Label { op, param: 0, args })
+                }
+                LabelOp::Popcount => {
+                    let param = self.parse_param_token(name)?;
+                    self.expect(Token::Comma)?;
+                    let child = self.parse_expr(depth + 1)?;
+                    self.expect(Token::RParen)?;
+                    Ok(Expr::Label {
+                        op,
+                        param,
+                        args: vec![child],
+                    })
+                }
+            };
+        }
         if let Some(op) = UnaryOp::from_name(name) {
             let param = self.parse_param_token(name)?;
             self.expect(Token::Comma)?;
@@ -960,6 +1137,41 @@ impl Parser {
                 clamp_min: false,
             });
         }
+        if let Some(op) = LabelOp::from_name(&name) {
+            return match op {
+                LabelOp::And | LabelOp::Or | LabelOp::Xor => {
+                    let mut args = if matches!(self.peek(), Some(Token::LParen)) {
+                        self.bump(); // '('
+                        self.parse_comma_args(depth)?
+                    } else {
+                        Vec::new()
+                    };
+                    args.insert(0, lhs);
+                    Ok(Expr::Label { op, param: 0, args })
+                }
+                LabelOp::Not => {
+                    if matches!(self.peek(), Some(Token::LParen)) {
+                        self.bump(); // '('
+                        self.expect(Token::RParen)?;
+                    }
+                    Ok(Expr::Label {
+                        op,
+                        param: 0,
+                        args: vec![lhs],
+                    })
+                }
+                LabelOp::Popcount => {
+                    self.expect(Token::LParen)?;
+                    let param = self.parse_param_token(&name)?;
+                    self.expect(Token::RParen)?;
+                    Ok(Expr::Label {
+                        op,
+                        param,
+                        args: vec![lhs],
+                    })
+                }
+            };
+        }
         if let Some(op) = UnaryOp::from_name(&name) {
             self.expect(Token::LParen)?;
             let param = self.parse_param_token(&name)?;
@@ -983,6 +1195,7 @@ fn is_known_op_or_reserved(name: &str) -> bool {
         || name == "similarity"
         || NaryOp::from_name(name).is_some()
         || UnaryOp::from_name(name).is_some()
+        || LabelOp::from_name(name).is_some()
 }
 
 /// Parse a complete text expression per SPEC §7.2 (`rc=2` on any syntax/arity/parameter error).
@@ -1027,10 +1240,14 @@ pub fn parse_filter_expr(text: &str, input: &std::path::Path) -> ProcessingResul
         }
         lhs = p.parse_pipe_stage(lhs, stages + 2)?;
         match &lhs {
-            Expr::Unary { .. } => {}
+            Expr::Unary { .. }
+            | Expr::Label {
+                op: LabelOp::Popcount,
+                ..
+            } => {}
             _ => {
                 return Err(usage(
-                    "filter subcommand only accepts unary threshold/arithmetic stages",
+                    "filter subcommand only accepts unary threshold/arithmetic/popcount stages",
                 ))
             }
         }

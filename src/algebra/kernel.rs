@@ -5,8 +5,124 @@
 //! `counts[i] == 0` denotes *absence of input i at this key*, while `counts[i] >= 1` denotes
 //! presence with that exact count.
 
-use crate::algebra::expr::{NaryOp, SimilarityMetric, UnaryOp, MAX_NARY_INPUTS};
+use crate::algebra::expr::{LabelOp, NaryOp, SimilarityMetric, UnaryOp, MAX_NARY_INPUTS};
 use crate::error::{ProcessingError, ProcessingResult};
+
+/// Fixed-capacity 256-bit label bitmap backed by four little-endian-ordered `u64` words
+/// (SPEC §11.1): sample `i` is bit `i % 64` of word `i / 64`. Bits `>= n_samples` are always zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LabelBits(pub [u64; 4]);
+
+impl LabelBits {
+    pub const ZERO: Self = Self([0, 0, 0, 0]);
+
+    pub fn single_bit(idx: usize) -> Self {
+        assert!(idx < 256, "label bit index out of range: {idx}");
+        let mut w = [0u64; 4];
+        w[idx / 64] = 1u64 << (idx % 64);
+        Self(w)
+    }
+
+    /// Low `n` bits set (`full_mask` in SPEC §11.3), all bits `>= n` zero.
+    pub fn full_mask(n_samples: usize) -> Self {
+        let mut w = [0u64; 4];
+        for (i, slot) in w.iter_mut().enumerate() {
+            let base = 64 * i;
+            if n_samples >= base + 64 {
+                *slot = u64::MAX;
+            } else if n_samples > base {
+                *slot = (1u64 << (n_samples - base)) - 1;
+            } else {
+                *slot = 0;
+            }
+        }
+        Self(w)
+    }
+
+    pub fn count_ones(self) -> u32 {
+        self.0[0].count_ones()
+            + self.0[1].count_ones()
+            + self.0[2].count_ones()
+            + self.0[3].count_ones()
+    }
+
+    pub fn is_zero(self) -> bool {
+        self == Self::ZERO
+    }
+
+    /// Encode as `"0x"` + lowercase hex of the first `ceil(n_samples / 8)` little-endian bytes
+    /// (SPEC §11.1-4 fixed byte-array encoding; unused high bits must already be zero).
+    pub fn to_le_hex(self, n_samples: usize) -> String {
+        let byte_len = n_samples.div_ceil(8);
+        let mut bytes = [0u8; 32];
+        for (i, word) in self.0.iter().enumerate() {
+            bytes[i * 8..i * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        let mut out = String::with_capacity(2 + byte_len * 2);
+        out.push_str("0x");
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for &b in &bytes[..byte_len] {
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        out
+    }
+}
+
+impl std::ops::BitAnd for LabelBits {
+    type Output = Self;
+    fn bitand(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] & rhs.0[0],
+            self.0[1] & rhs.0[1],
+            self.0[2] & rhs.0[2],
+            self.0[3] & rhs.0[3],
+        ])
+    }
+}
+
+impl std::ops::BitOr for LabelBits {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] | rhs.0[0],
+            self.0[1] | rhs.0[1],
+            self.0[2] | rhs.0[2],
+            self.0[3] | rhs.0[3],
+        ])
+    }
+}
+
+impl std::ops::BitXor for LabelBits {
+    type Output = Self;
+    fn bitxor(self, rhs: Self) -> Self {
+        Self([
+            self.0[0] ^ rhs.0[0],
+            self.0[1] ^ rhs.0[1],
+            self.0[2] ^ rhs.0[2],
+            self.0[3] ^ rhs.0[3],
+        ])
+    }
+}
+
+/// Pure N-ary label bitset kernel (`label-and`/`label-or`/`label-xor`; SPEC §11.3).
+pub fn eval_label_nary_bits(op: LabelOp, slots: &[LabelBits]) -> LabelBits {
+    if slots.is_empty() {
+        return LabelBits::ZERO;
+    }
+    let mut acc = slots[0];
+    for s in &slots[1..] {
+        acc = match op {
+            LabelOp::And => acc & *s,
+            LabelOp::Or => acc | *s,
+            LabelOp::Xor => acc ^ *s,
+            LabelOp::Not | LabelOp::Popcount => {
+                unreachable!("non-nary label op passed to label N-ary kernel")
+            }
+        };
+    }
+    acc
+}
 
 fn usage(msg: impl Into<String>) -> ProcessingError {
     ProcessingError::usage(msg)

@@ -159,10 +159,21 @@ pub struct MergeArgs {
     /// Refuse to overwrite an existing output file (exit code 3 OUTPUT_EXISTS)
     #[arg(long = "no-clobber")]
     pub no_clobber: bool,
+
+    /// Output label bitset popcount (sample presence count for default merge) as count (SPEC §11.4)
+    #[arg(long = "labels")]
+    pub labels: bool,
+
+    /// Write per-key label bitset TSV details to this path (SPEC §11.5)
+    #[arg(long = "labels-out", value_name = "PATH.tsv")]
+    pub labels_out: Option<PathBuf>,
 }
 
 /// Execute merge command
 pub fn execute_merge(args: &MergeArgs) -> Result<()> {
+    if args.labels || args.labels_out.is_some() {
+        return crate::cli::commands::algebra::execute_merge_with_labels(args);
+    }
     if args.op.is_some() || args.param.is_some() || args.clamp_min || args.no_clobber {
         match args.op.as_deref() {
             Some(op_name) => {
@@ -835,6 +846,8 @@ mod tests {
             param: None,
             clamp_min: false,
             no_clobber: false,
+            labels: false,
+            labels_out: None,
         };
 
         // Execute merge

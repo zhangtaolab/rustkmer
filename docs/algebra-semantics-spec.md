@@ -409,7 +409,9 @@ meryl 1.4.2 本机 CLI 的 `merylCommandBuilder.C` 操作符字符串表及 `-he
 1. **标签通道激活条件（满足其一）**：AST 中包含任一 `label-and`/`label-or`/`label-xor`/`label-not`/`popcount` 节点；
    或 CLI 传入 `--labels` / `--labels-out`。标签通道激活时，阶段 1 静态校验额外要求 **`1 ≤ N_root ≤ 256`**
    （`N_root > 256` 或 `N_root = 0` → `rc=2 USAGE_ERROR`，在任何输入文件读取之前返回）。
-   **非标签表达式且未传 `--labels`/`--labels-out` 时不激活标签通道**，结果与 21b/21c 完全一致（不施加 `N_root ≤ 256` 的额外限制）。
+   **非标签表达式且未传 `--labels`/`--labels-out` 时不激活标签通道**，结果与 21b/21c 完全一致（不施加 `N_root ≤ 256` 的额外限制；
+   此时 Python 参考求值器 `eval_label_ast` 返回 `"labels": null`，Rust `LabelEvalResult.label_channel_active` 为 `false` 且 `labels` 为空向量，
+   仅为启用 `--labels-out` 才会在标签通道激活时对输出键生成位图 hex）。
 2. **节点同时携带 `(count_val, label)` 两个通道**；每个节点只输出满足其键域且 `count_val ≥ 1` 的键。
    **标签非零不变量**：任何节点在其输出键域内的键 `x` 都满足 `label(x) ≠ 0`（因所有叶标签非零且各算子规则保持），
    且所有标签位 `i ≥ N_root` 恒为 `0`。

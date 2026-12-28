@@ -420,12 +420,13 @@ def eval_label_ast(
         if out_c < 1:
             continue
         output.append([k, out_c])
-        labels.append([k, pc, label_hex_encode(lbl, n_samples)])
+        if label_active:
+            labels.append([k, pc, label_hex_encode(lbl, n_samples)])
 
     return {
         "status": "ok",
         "output": output,
-        "labels": labels,
+        "labels": labels if label_active else None,
         "n_samples": n_samples,
         "root_samples": root_lids,
     }
@@ -512,13 +513,17 @@ def _hex_to_label_set(hex_str: str, n_samples: int) -> set[int]:
     return {i for i in range(n_samples) if (val >> i) & 1}
 
 
-def assert_eval_matches_brute(ast: dict, profiles: dict, labels_flag: bool = False) -> dict:
-    ref = eval_label_ast(ast, profiles, labels_flag=labels_flag)
+def assert_eval_matches_brute(ast: dict, profiles: dict, labels_flag: bool = False, labels_out: bool = False) -> dict:
+    ref = eval_label_ast(ast, profiles, labels_flag=labels_flag, labels_out=labels_out)
     assert ref["status"] == "ok", f"reference evaluator error on expected-ok AST: {ref}"
     bf = brute_force_label_sets(ast, profiles, labels_flag=labels_flag)
     assert ref["output"] == bf["output"], f"output mismatch vs set oracle:\nref={ref['output'][:10]}\nbf={bf['output'][:10]}"
     assert ref["n_samples"] == bf["n_samples"] and ref["root_samples"] == root_sample_lids(ast)
-    assert len(ref["labels"]) == len(bf["label_sets"])
+    label_active = labels_flag or labels_out or contains_label_op(ast)
+    if not label_active:
+        assert ref["labels"] is None, "labels must be null when label channel is inactive"
+        return ref
+    assert isinstance(ref["labels"], list) and len(ref["labels"]) == len(bf["label_sets"])
     for (k1, pc, hx), (k2, s_sorted) in zip(ref["labels"], bf["label_sets"]):
         assert k1 == k2
         s_from_hex = _hex_to_label_set(hx, ref["n_samples"])
@@ -538,7 +543,7 @@ POOL_KEYS = [
     "ACGATCG", "ACGATCC", "TCGATCG", "GGATCGA", "TTAACGG", "CCGGATT", "ATCGGTA",
     "GCATCGA", "TTGGCAA", "CGTACGT", "AGTCCGA", "TGCAATG", "AACCGGT", "GGTTAAC",
     "CTAGCTA", "GATCGAT", "CCTAGGT", "TTACGGA", "AGCTAGC", "TGCATGC", "CGATGCA",
-    "AAGGCTT", "TTCGAA", "CGGAATT", "ATTAAGC",
+    "AAGGCTT", "TTCGAAT", "CGGAATT", "ATTAAGC",
 ]
 assert len(POOL_KEYS) == 25
 
@@ -584,6 +589,8 @@ def build_cases() -> list[dict]:
                 for ch in n.get("args", []) if isinstance(n.get("args"), list) else []:
                     stack.append(ch)
         prof = {k: v for k, v in raw_prof.items() if k in used_refs}
+        for p in prof.values():
+            assert all(len(s) == p["k"] for s in p["counts"]), f"profile key length != k in case {cid}"
         if expect_error is not None:
             cases.append({
                 "id": cid,
@@ -596,7 +603,7 @@ def build_cases() -> list[dict]:
                 "spec_expected": expect_error,
             })
             return
-        ref = assert_eval_matches_brute(ast, prof, labels_flag=label_mode)
+        ref = assert_eval_matches_brute(ast, prof, labels_flag=label_mode, labels_out=label_out)
         cases.append({
             "id": cid,
             "group": group,

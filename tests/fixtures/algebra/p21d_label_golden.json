@@ -41,7 +41,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -165,7 +165,7 @@
             "0x01"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ],
@@ -270,7 +270,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ],
           [
@@ -325,7 +325,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -449,7 +449,7 @@
             "0x01"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ],
@@ -554,7 +554,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ],
           [
@@ -609,7 +609,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -733,7 +733,7 @@
             "0x01"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ],
@@ -838,7 +838,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ],
           [
@@ -893,7 +893,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -1017,7 +1017,7 @@
             "0x01"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ],
@@ -1122,7 +1122,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ],
           [
@@ -1180,7 +1180,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -1211,7 +1211,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -1272,7 +1272,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -1303,7 +1303,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -1427,7 +1427,7 @@
             "0x03"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2,
             "0x03"
           ],
@@ -1532,7 +1532,7 @@
             2
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2
           ],
           [
@@ -1591,7 +1591,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -1622,7 +1622,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -1746,7 +1746,7 @@
             "0x03"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2,
             "0x03"
           ],
@@ -1851,7 +1851,7 @@
             2
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2
           ],
           [
@@ -1910,7 +1910,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -1941,7 +1941,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -2005,7 +2005,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -2036,7 +2036,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -2067,7 +2067,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -2132,7 +2132,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -2163,7 +2163,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -2194,7 +2194,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -2318,7 +2318,7 @@
             "0x07"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3,
             "0x07"
           ],
@@ -2423,7 +2423,7 @@
             3
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3
           ],
           [
@@ -2486,7 +2486,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -2517,7 +2517,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -2548,7 +2548,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -2672,7 +2672,7 @@
             "0x07"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3,
             "0x07"
           ],
@@ -2777,7 +2777,7 @@
             3
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3
           ],
           [
@@ -2840,7 +2840,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -2871,7 +2871,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -2902,7 +2902,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -2970,7 +2970,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -3001,7 +3001,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -3032,7 +3032,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -3063,7 +3063,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -3132,7 +3132,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -3163,7 +3163,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -3194,7 +3194,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -3225,7 +3225,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -3349,7 +3349,7 @@
             "0x0f"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x0f"
           ],
@@ -3454,7 +3454,7 @@
             4
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -3521,7 +3521,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -3552,7 +3552,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -3583,7 +3583,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -3614,7 +3614,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -3738,7 +3738,7 @@
             "0x0f"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x0f"
           ],
@@ -3843,7 +3843,7 @@
             4
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -3910,7 +3910,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -3941,7 +3941,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -3972,7 +3972,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -4003,7 +4003,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -4081,7 +4081,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -4112,7 +4112,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -4143,7 +4143,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -4174,7 +4174,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -4198,7 +4198,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -4242,7 +4242,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -4323,7 +4323,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -4354,7 +4354,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -4385,7 +4385,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -4416,7 +4416,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -4440,7 +4440,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -4484,7 +4484,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -4608,7 +4608,7 @@
             "0x6f"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             6,
             "0x5f"
           ],
@@ -4713,7 +4713,7 @@
             6
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             6
           ],
           [
@@ -4792,7 +4792,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -4823,7 +4823,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -4854,7 +4854,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -4885,7 +4885,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -4909,7 +4909,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -4953,7 +4953,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -5077,7 +5077,7 @@
             "0x6f"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             6,
             "0x5f"
           ],
@@ -5182,7 +5182,7 @@
             6
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             6
           ],
           [
@@ -5261,7 +5261,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -5292,7 +5292,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -5323,7 +5323,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -5354,7 +5354,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -5378,7 +5378,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -5422,7 +5422,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -5488,7 +5488,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -5554,7 +5554,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -5585,7 +5585,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -5616,7 +5616,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -5740,7 +5740,7 @@
             "0x07"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3,
             "0x07"
           ],
@@ -5845,7 +5845,7 @@
             3
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3
           ],
           [
@@ -5911,7 +5911,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -5942,7 +5942,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -5966,7 +5966,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -5987,7 +5987,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -6111,7 +6111,7 @@
             "0x0b"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x0f"
           ],
@@ -6216,7 +6216,7 @@
             3
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -6272,7 +6272,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         }
@@ -6328,7 +6328,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -6412,7 +6412,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -6443,7 +6443,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -6474,7 +6474,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -6505,7 +6505,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -6529,7 +6529,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -6573,7 +6573,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -6597,7 +6597,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         }
@@ -6720,7 +6720,7 @@
             "0x6f"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             7,
             "0xdf"
           ],
@@ -6825,7 +6825,7 @@
             66652
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1119
           ],
           [
@@ -6914,7 +6914,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -6945,7 +6945,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -6976,7 +6976,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -7007,7 +7007,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -7031,7 +7031,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -7075,7 +7075,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -7099,7 +7099,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         }
@@ -7222,7 +7222,7 @@
             "0x6f"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             7,
             "0xdf"
           ],
@@ -7327,7 +7327,7 @@
             66652
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1119
           ],
           [
@@ -7416,7 +7416,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -7447,7 +7447,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -7478,7 +7478,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -7509,7 +7509,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -7533,7 +7533,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -7577,7 +7577,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -7601,7 +7601,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         }
@@ -7689,7 +7689,7 @@
             "0xdf"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             7,
             "0xdf"
           ]
@@ -7761,7 +7761,7 @@
             66748
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1119
           ]
         ],
@@ -7846,7 +7846,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -7877,7 +7877,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -7908,7 +7908,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -7939,7 +7939,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -7963,7 +7963,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -8007,7 +8007,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -8031,7 +8031,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         }
@@ -8121,7 +8121,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -8152,7 +8152,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -8183,7 +8183,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -8214,7 +8214,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -8238,7 +8238,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -8282,7 +8282,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -8306,7 +8306,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         }
@@ -8396,7 +8396,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -8427,7 +8427,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -8458,7 +8458,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -8489,7 +8489,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -8513,7 +8513,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -8557,7 +8557,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -8581,7 +8581,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         }
@@ -8797,7 +8797,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -8828,7 +8828,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -8852,7 +8852,7 @@
             "GGTTAAC": 5,
             "TGCATGC": 2,
             "TTAACGG": 1,
-            "TTCGAA": 100
+            "TTCGAAT": 100
           },
           "k": 7
         },
@@ -8896,7 +8896,7 @@
             "TGCATGC": 9,
             "TTAACGG": 5,
             "TTACGGA": 2,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 65536
           },
           "k": 7
@@ -8920,7 +8920,7 @@
             "GGTTAAC": 1000,
             "TGCATGC": 100,
             "TTAACGG": 9,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -8964,7 +8964,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -8988,7 +8988,7 @@
             "GGTTAAC": 2,
             "TGCATGC": 1,
             "TTAACGG": 65536,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -9032,7 +9032,7 @@
             "TGCATGC": 5,
             "TTAACGG": 2,
             "TTACGGA": 1,
-            "TTCGAA": 1000,
+            "TTCGAAT": 1000,
             "TTGGCAA": 1000
           },
           "k": 7
@@ -9056,7 +9056,7 @@
             "GGTTAAC": 100,
             "TGCATGC": 9,
             "TTAACGG": 5,
-            "TTCGAA": 65536
+            "TTCGAAT": 65536
           },
           "k": 7
         },
@@ -9086,7 +9086,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -9131,7 +9131,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -9155,7 +9155,7 @@
             "GGTTAAC": 1,
             "TGCATGC": 65536,
             "TTAACGG": 1000,
-            "TTCGAA": 5
+            "TTCGAAT": 5
           },
           "k": 7
         },
@@ -9199,7 +9199,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -9224,7 +9224,7 @@
             "TGCAATG": 5,
             "TGCATGC": 2,
             "TTACGGA": 11,
-            "TTCGAA": 5
+            "TTCGAAT": 5
           },
           "k": 7
         },
@@ -9248,7 +9248,7 @@
             "TCGATCG": 8,
             "TTAACGG": 10,
             "TTACGGA": 12,
-            "TTCGAA": 6,
+            "TTCGAAT": 6,
             "TTGGCAA": 3
           },
           "k": 7
@@ -9298,7 +9298,7 @@
             "TGCAATG": 8,
             "TGCATGC": 5,
             "TTAACGG": 12,
-            "TTCGAA": 8,
+            "TTCGAAT": 8,
             "TTGGCAA": 5
           },
           "k": 7
@@ -9323,7 +9323,7 @@
             "TGCAATG": 9,
             "TGCATGC": 6,
             "TTACGGA": 4,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -9353,7 +9353,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -9378,7 +9378,7 @@
             "TCGATCG": 12,
             "TTAACGG": 3,
             "TTACGGA": 5,
-            "TTCGAA": 10,
+            "TTCGAAT": 10,
             "TTGGCAA": 7
           },
           "k": 7
@@ -9428,7 +9428,7 @@
             "TGCAATG": 12,
             "TGCATGC": 9,
             "TTAACGG": 5,
-            "TTCGAA": 12,
+            "TTCGAAT": 12,
             "TTGGCAA": 9
           },
           "k": 7
@@ -9453,7 +9453,7 @@
             "TGCAATG": 2,
             "TGCATGC": 10,
             "TTACGGA": 8,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -9477,7 +9477,7 @@
             "TCGATCG": 5,
             "TTAACGG": 7,
             "TTACGGA": 9,
-            "TTCGAA": 3,
+            "TTCGAAT": 3,
             "TTGGCAA": 11
           },
           "k": 7
@@ -9527,7 +9527,7 @@
             "TGCAATG": 5,
             "TGCATGC": 2,
             "TTAACGG": 9,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 2
           },
           "k": 7
@@ -9552,7 +9552,7 @@
             "TGCAATG": 6,
             "TGCATGC": 3,
             "TTACGGA": 12,
-            "TTCGAA": 6
+            "TTCGAAT": 6
           },
           "k": 7
         },
@@ -9576,7 +9576,7 @@
             "TCGATCG": 9,
             "TTAACGG": 11,
             "TTACGGA": 2,
-            "TTCGAA": 7,
+            "TTCGAAT": 7,
             "TTGGCAA": 4
           },
           "k": 7
@@ -9625,7 +9625,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -9649,7 +9649,7 @@
             "TGCAATG": 9,
             "TGCATGC": 6,
             "TTAACGG": 2,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 6
           },
           "k": 7
@@ -9674,7 +9674,7 @@
             "TGCAATG": 10,
             "TGCATGC": 7,
             "TTACGGA": 5,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -9698,7 +9698,7 @@
             "TCGATCG": 2,
             "TTAACGG": 4,
             "TTACGGA": 6,
-            "TTCGAA": 11,
+            "TTCGAAT": 11,
             "TTGGCAA": 8
           },
           "k": 7
@@ -9748,7 +9748,7 @@
             "TGCAATG": 2,
             "TGCATGC": 10,
             "TTAACGG": 6,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 10
           },
           "k": 7
@@ -9773,7 +9773,7 @@
             "TGCAATG": 3,
             "TGCATGC": 11,
             "TTACGGA": 9,
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -9797,7 +9797,7 @@
             "TCGATCG": 6,
             "TTAACGG": 8,
             "TTACGGA": 10,
-            "TTCGAA": 4,
+            "TTCGAAT": 4,
             "TTGGCAA": 12
           },
           "k": 7
@@ -9847,7 +9847,7 @@
             "TGCAATG": 6,
             "TGCATGC": 3,
             "TTAACGG": 10,
-            "TTCGAA": 6,
+            "TTCGAAT": 6,
             "TTGGCAA": 3
           },
           "k": 7
@@ -9872,7 +9872,7 @@
             "TGCAATG": 7,
             "TGCATGC": 4,
             "TTACGGA": 2,
-            "TTCGAA": 7
+            "TTCGAAT": 7
           },
           "k": 7
         },
@@ -9916,7 +9916,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -9940,7 +9940,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -9984,7 +9984,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -10108,7 +10108,7 @@
             "0x6fdbb6efeeee02"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             37,
             "0xdfb66d77777703"
           ],
@@ -10213,7 +10213,7 @@
             200085
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             133547
           ],
           [
@@ -10470,7 +10470,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -10501,7 +10501,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -10525,7 +10525,7 @@
             "GGTTAAC": 5,
             "TGCATGC": 2,
             "TTAACGG": 1,
-            "TTCGAA": 100
+            "TTCGAAT": 100
           },
           "k": 7
         },
@@ -10569,7 +10569,7 @@
             "TGCATGC": 9,
             "TTAACGG": 5,
             "TTACGGA": 2,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 65536
           },
           "k": 7
@@ -10593,7 +10593,7 @@
             "GGTTAAC": 1000,
             "TGCATGC": 100,
             "TTAACGG": 9,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -10637,7 +10637,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -10661,7 +10661,7 @@
             "GGTTAAC": 2,
             "TGCATGC": 1,
             "TTAACGG": 65536,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -10705,7 +10705,7 @@
             "TGCATGC": 5,
             "TTAACGG": 2,
             "TTACGGA": 1,
-            "TTCGAA": 1000,
+            "TTCGAAT": 1000,
             "TTGGCAA": 1000
           },
           "k": 7
@@ -10729,7 +10729,7 @@
             "GGTTAAC": 100,
             "TGCATGC": 9,
             "TTAACGG": 5,
-            "TTCGAA": 65536
+            "TTCGAAT": 65536
           },
           "k": 7
         },
@@ -10759,7 +10759,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -10804,7 +10804,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -10828,7 +10828,7 @@
             "GGTTAAC": 1,
             "TGCATGC": 65536,
             "TTAACGG": 1000,
-            "TTCGAA": 5
+            "TTCGAAT": 5
           },
           "k": 7
         },
@@ -10872,7 +10872,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -10897,7 +10897,7 @@
             "TGCAATG": 5,
             "TGCATGC": 2,
             "TTACGGA": 11,
-            "TTCGAA": 5
+            "TTCGAAT": 5
           },
           "k": 7
         },
@@ -10921,7 +10921,7 @@
             "TCGATCG": 8,
             "TTAACGG": 10,
             "TTACGGA": 12,
-            "TTCGAA": 6,
+            "TTCGAAT": 6,
             "TTGGCAA": 3
           },
           "k": 7
@@ -10971,7 +10971,7 @@
             "TGCAATG": 8,
             "TGCATGC": 5,
             "TTAACGG": 12,
-            "TTCGAA": 8,
+            "TTCGAAT": 8,
             "TTGGCAA": 5
           },
           "k": 7
@@ -10996,7 +10996,7 @@
             "TGCAATG": 9,
             "TGCATGC": 6,
             "TTACGGA": 4,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -11026,7 +11026,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -11051,7 +11051,7 @@
             "TCGATCG": 12,
             "TTAACGG": 3,
             "TTACGGA": 5,
-            "TTCGAA": 10,
+            "TTCGAAT": 10,
             "TTGGCAA": 7
           },
           "k": 7
@@ -11101,7 +11101,7 @@
             "TGCAATG": 12,
             "TGCATGC": 9,
             "TTAACGG": 5,
-            "TTCGAA": 12,
+            "TTCGAAT": 12,
             "TTGGCAA": 9
           },
           "k": 7
@@ -11126,7 +11126,7 @@
             "TGCAATG": 2,
             "TGCATGC": 10,
             "TTACGGA": 8,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -11150,7 +11150,7 @@
             "TCGATCG": 5,
             "TTAACGG": 7,
             "TTACGGA": 9,
-            "TTCGAA": 3,
+            "TTCGAAT": 3,
             "TTGGCAA": 11
           },
           "k": 7
@@ -11200,7 +11200,7 @@
             "TGCAATG": 5,
             "TGCATGC": 2,
             "TTAACGG": 9,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 2
           },
           "k": 7
@@ -11225,7 +11225,7 @@
             "TGCAATG": 6,
             "TGCATGC": 3,
             "TTACGGA": 12,
-            "TTCGAA": 6
+            "TTCGAAT": 6
           },
           "k": 7
         },
@@ -11249,7 +11249,7 @@
             "TCGATCG": 9,
             "TTAACGG": 11,
             "TTACGGA": 2,
-            "TTCGAA": 7,
+            "TTCGAAT": 7,
             "TTGGCAA": 4
           },
           "k": 7
@@ -11298,7 +11298,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -11322,7 +11322,7 @@
             "TGCAATG": 9,
             "TGCATGC": 6,
             "TTAACGG": 2,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 6
           },
           "k": 7
@@ -11347,7 +11347,7 @@
             "TGCAATG": 10,
             "TGCATGC": 7,
             "TTACGGA": 5,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -11371,7 +11371,7 @@
             "TCGATCG": 2,
             "TTAACGG": 4,
             "TTACGGA": 6,
-            "TTCGAA": 11,
+            "TTCGAAT": 11,
             "TTGGCAA": 8
           },
           "k": 7
@@ -11421,7 +11421,7 @@
             "TGCAATG": 2,
             "TGCATGC": 10,
             "TTAACGG": 6,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 10
           },
           "k": 7
@@ -11446,7 +11446,7 @@
             "TGCAATG": 3,
             "TGCATGC": 11,
             "TTACGGA": 9,
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -11470,7 +11470,7 @@
             "TCGATCG": 6,
             "TTAACGG": 8,
             "TTACGGA": 10,
-            "TTCGAA": 4,
+            "TTCGAAT": 4,
             "TTGGCAA": 12
           },
           "k": 7
@@ -11520,7 +11520,7 @@
             "TGCAATG": 6,
             "TGCATGC": 3,
             "TTAACGG": 10,
-            "TTCGAA": 6,
+            "TTCGAAT": 6,
             "TTGGCAA": 3
           },
           "k": 7
@@ -11545,7 +11545,7 @@
             "TGCAATG": 7,
             "TGCATGC": 4,
             "TTACGGA": 2,
-            "TTCGAA": 7
+            "TTCGAAT": 7
           },
           "k": 7
         },
@@ -11589,7 +11589,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -11613,7 +11613,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -11657,7 +11657,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -11781,7 +11781,7 @@
             "0x6fdbb6efeeee02"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             37,
             "0xdfb66d77777703"
           ],
@@ -11886,7 +11886,7 @@
             37
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             37
           ],
           [
@@ -12004,7 +12004,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -12028,7 +12028,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         }
@@ -12109,7 +12109,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -12140,7 +12140,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -12171,7 +12171,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -12318,7 +12318,7 @@
             "0x06"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ],
@@ -12423,7 +12423,7 @@
             2
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ],
           [
@@ -12490,7 +12490,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -12521,7 +12521,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -12645,7 +12645,7 @@
             "0x02"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x02"
           ],
@@ -12750,7 +12750,7 @@
             100
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             5
           ],
           [
@@ -12813,7 +12813,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -12974,7 +12974,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -13005,7 +13005,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -13036,7 +13036,7 @@
             "TGCATGC": 1,
             "TTAACGG": 65536,
             "TTACGGA": 1000,
-            "TTCGAA": 9,
+            "TTCGAAT": 9,
             "TTGGCAA": 9
           },
           "k": 7
@@ -13067,7 +13067,7 @@
             "TGCATGC": 2,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 100,
+            "TTCGAAT": 100,
             "TTGGCAA": 100
           },
           "k": 7
@@ -13091,7 +13091,7 @@
             "GGTTAAC": 9,
             "TGCATGC": 5,
             "TTAACGG": 2,
-            "TTCGAA": 1000
+            "TTCGAAT": 1000
           },
           "k": 7
         },
@@ -13135,7 +13135,7 @@
             "TGCATGC": 100,
             "TTAACGG": 9,
             "TTACGGA": 5,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -13159,7 +13159,7 @@
             "GGTTAAC": 65536,
             "TGCATGC": 1000,
             "TTAACGG": 100,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         }
@@ -13282,7 +13282,7 @@
             "0x6f"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             7,
             "0xdf"
           ],
@@ -13387,7 +13387,7 @@
             6
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             7
           ],
           [
@@ -13453,7 +13453,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -13484,7 +13484,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -13608,7 +13608,7 @@
             "0x03"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2,
             "0x03"
           ],
@@ -13713,7 +13713,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ],
           [
@@ -13772,7 +13772,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -13803,7 +13803,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -14030,7 +14030,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -14061,7 +14061,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -14342,7 +14342,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -14414,7 +14414,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -14594,7 +14594,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -14657,7 +14657,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -14965,7 +14965,7 @@
             "0x0004020008040010"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x0080400000810000"
           ],
@@ -15074,7 +15074,7 @@
             5
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -15558,7 +15558,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -15630,7 +15630,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -15810,7 +15810,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -15873,7 +15873,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -16190,7 +16190,7 @@
             "0x0004020008040010"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x0080400000810000"
           ],
@@ -16299,7 +16299,7 @@
             5
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -16787,7 +16787,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -16859,7 +16859,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -17039,7 +17039,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -17102,7 +17102,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -17428,7 +17428,7 @@
             "0x000402000804001000"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x008040000081000000"
           ],
@@ -17537,7 +17537,7 @@
             5
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -18320,7 +18320,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 12,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -18392,7 +18392,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 6
+            "TTCGAAT": 6
           },
           "k": 7
         },
@@ -18455,7 +18455,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -18527,7 +18527,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -18707,7 +18707,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -18770,7 +18770,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -18950,7 +18950,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 1,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -19022,7 +19022,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 8
+            "TTCGAAT": 8
           },
           "k": 7
         },
@@ -19202,7 +19202,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 13,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -19265,7 +19265,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 7
+            "TTCGAAT": 7
           },
           "k": 7
         },
@@ -19411,7 +19411,7 @@
             "0x00040200080400100800201000402000"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             10,
             "0x00804000008100000201000402000804"
           ],
@@ -19520,7 +19520,7 @@
             10
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             10
           ],
           [
@@ -20368,7 +20368,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 12,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -20440,7 +20440,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 6
+            "TTCGAAT": 6
           },
           "k": 7
         },
@@ -20512,7 +20512,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -20584,7 +20584,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -20764,7 +20764,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -20827,7 +20827,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -21007,7 +21007,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 1,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -21079,7 +21079,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 8
+            "TTCGAAT": 8
           },
           "k": 7
         },
@@ -21259,7 +21259,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 13,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -21322,7 +21322,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 7
+            "TTCGAAT": 7
           },
           "k": 7
         },
@@ -21468,7 +21468,7 @@
             "0x00040200080400100800201000402000"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             10,
             "0x00804000008100000201000402000804"
           ],
@@ -21577,7 +21577,7 @@
             10
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             10
           ],
           [
@@ -22429,7 +22429,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 12,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -22501,7 +22501,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 6
+            "TTCGAAT": 6
           },
           "k": 7
         },
@@ -22582,7 +22582,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -22654,7 +22654,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -22834,7 +22834,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -22897,7 +22897,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -23077,7 +23077,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 1,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -23149,7 +23149,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 8
+            "TTCGAAT": 8
           },
           "k": 7
         },
@@ -23329,7 +23329,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 13,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -23392,7 +23392,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 7
+            "TTCGAAT": 7
           },
           "k": 7
         },
@@ -23538,7 +23538,7 @@
             "0x0004020008040010080020100040200000"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             10,
             "0x0080400000810000020100040200080400"
           ],
@@ -23647,7 +23647,7 @@
             10
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             10
           ],
           [
@@ -24878,7 +24878,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 12,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -24950,7 +24950,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 6
+            "TTCGAAT": 6
           },
           "k": 7
         },
@@ -25130,7 +25130,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 11,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -25193,7 +25193,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 5
+            "TTCGAAT": 5
           },
           "k": 7
         },
@@ -25220,7 +25220,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -25373,7 +25373,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 10,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -25445,7 +25445,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 4
+            "TTCGAAT": 4
           },
           "k": 7
         },
@@ -25625,7 +25625,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 9,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -25688,7 +25688,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -25877,7 +25877,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 8,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -25922,7 +25922,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -25949,7 +25949,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -26129,7 +26129,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 7,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -26192,7 +26192,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -26417,7 +26417,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -26480,7 +26480,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -26660,7 +26660,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 1,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -26732,7 +26732,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 8
+            "TTCGAAT": 8
           },
           "k": 7
         },
@@ -26912,7 +26912,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 13,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -26975,7 +26975,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 7
+            "TTCGAAT": 7
           },
           "k": 7
         },
@@ -27121,7 +27121,7 @@
             "0x0004020008040010080020100040200080400000810000020100040200080400"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             20,
             "0x0080400000810000020100040200080400100800201000402000804000008100"
           ],
@@ -27230,7 +27230,7 @@
             20
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             20
           ],
           [
@@ -28590,7 +28590,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 12,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -28662,7 +28662,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 6
+            "TTCGAAT": 6
           },
           "k": 7
         },
@@ -28842,7 +28842,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 11,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -28905,7 +28905,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 5
+            "TTCGAAT": 5
           },
           "k": 7
         },
@@ -28932,7 +28932,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 3,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -29085,7 +29085,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 10,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -29157,7 +29157,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 4
+            "TTCGAAT": 4
           },
           "k": 7
         },
@@ -29337,7 +29337,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 9,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -29400,7 +29400,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -29589,7 +29589,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 8,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -29634,7 +29634,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 10
+            "TTCGAAT": 10
           },
           "k": 7
         },
@@ -29661,7 +29661,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -29841,7 +29841,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 7,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -29904,7 +29904,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -30138,7 +30138,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -30201,7 +30201,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 9
+            "TTCGAAT": 9
           },
           "k": 7
         },
@@ -30381,7 +30381,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 1,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -30453,7 +30453,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 8
+            "TTCGAAT": 8
           },
           "k": 7
         },
@@ -30633,7 +30633,7 @@
           "counts": {
             "CCCCCCC": 10,
             "GATCGAT": 13,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -30696,7 +30696,7 @@
           "counts": {
             "CCCCCCC": 10,
             "TTAACGG": 2,
-            "TTCGAA": 7
+            "TTCGAAT": 7
           },
           "k": 7
         },
@@ -30842,7 +30842,7 @@
             "0x0004020008040010080020100040200080400000810000020100040200080400"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             20,
             "0x0080400000810000020100040200080400100800201000402000804000008100"
           ],
@@ -30951,7 +30951,7 @@
             20
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             20
           ],
           [
@@ -31417,7 +31417,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -31448,7 +31448,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -31502,7 +31502,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -31556,7 +31556,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -31627,7 +31627,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -31684,7 +31684,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -31715,7 +31715,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -32536,7 +32536,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -32589,7 +32589,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -32643,7 +32643,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -32697,7 +32697,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -32751,7 +32751,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -32805,7 +32805,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -32862,7 +32862,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -32893,7 +32893,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -32948,7 +32948,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -33003,7 +33003,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -34000,7 +34000,7 @@
         "leaf_122": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -34189,7 +34189,7 @@
         "leaf_147": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -34385,7 +34385,7 @@
         "leaf_172": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -34574,7 +34574,7 @@
         "leaf_197": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -34756,7 +34756,7 @@
         "leaf_22": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -34777,7 +34777,7 @@
         "leaf_222": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -34966,7 +34966,7 @@
         "leaf_247": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -35204,7 +35204,7 @@
         "leaf_47": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -35400,7 +35400,7 @@
         "leaf_72": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -35589,7 +35589,7 @@
         "leaf_97": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -35609,133 +35609,7 @@
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AACCGGT",
-            10,
-            "0x001000002000004000008000000001000002000004000008000010000020000000"
-          ],
-          [
-            "AAGGCTT",
-            10,
-            "0x000020000040000080000000010000020000040000080000100000200000400000"
-          ],
-          [
-            "ACGATCC",
-            11,
-            "0x020000040000080000100000200000400000800000000100000200000400000800"
-          ],
-          [
-            "ACGATCG",
-            11,
-            "0x010000020000040000080000100000200000400000800000000100000200000400"
-          ],
-          [
-            "AGCTAGC",
-            10,
-            "0x000004000008000010000020000040000080000000010000020000040000080000"
-          ],
-          [
-            "AGTCCGA",
-            10,
-            "0x000400000800001000002000004000008000000001000002000004000008000000"
-          ],
-          [
-            "ATCGGTA",
-            11,
-            "0x400000800000000100000200000400000800001000002000004000008000000001"
-          ],
-          [
-            "ATTAAGC",
-            10,
-            "0x000000010000020000040000080000100000200000400000800000000100000200"
-          ],
-          [
-            "CCGGATT",
-            11,
-            "0x200000400000800000000100000200000400000800001000002000004000008000"
-          ],
-          [
-            "CCTAGGT",
-            10,
-            "0x000001000002000004000008000010000020000040000080000000010000020000"
-          ],
-          [
-            "CGATGCA",
-            10,
-            "0x000010000020000040000080000000010000020000040000080000100000200000"
-          ],
-          [
-            "CGGAATT",
-            10,
-            "0x000080000000010000020000040000080000100000200000400000800000000100"
-          ],
-          [
-            "CGTACGT",
-            10,
-            "0x000200000400000800001000002000004000008000000001000002000004000000"
-          ],
-          [
-            "CTAGCTA",
-            10,
-            "0x004000008000000001000002000004000008000010000020000040000080000000"
-          ],
-          [
-            "GATCGAT",
-            10,
-            "0x008000000001000002000004000008000010000020000040000080000000010000"
-          ],
-          [
-            "GCATCGA",
-            10,
-            "0x800000000100000200000400000800001000002000004000008000000001000000"
-          ],
-          [
-            "GGATCGA",
-            11,
-            "0x080000100000200000400000800000000100000200000400000800001000002000"
-          ],
-          [
-            "GGTTAAC",
-            10,
-            "0x002000004000008000000001000002000004000008000010000020000040000000"
-          ],
-          [
-            "TCGATCG",
-            11,
-            "0x040000080000100000200000400000800000000100000200000400000800001000"
-          ],
-          [
-            "TGCAATG",
-            10,
-            "0x000800001000002000004000008000000001000002000004000008000010000000"
-          ],
-          [
-            "TGCATGC",
-            10,
-            "0x000008000010000020000040000080000000010000020000040000080000100000"
-          ],
-          [
-            "TTAACGG",
-            11,
-            "0x100000200000400000800000000100000200000400000800001000002000004000"
-          ],
-          [
-            "TTACGGA",
-            10,
-            "0x000002000004000008000010000020000040000080000000010000020000040000"
-          ],
-          [
-            "TTCGAA",
-            10,
-            "0x000040000080000000010000020000040000080000100000200000400000800000"
-          ],
-          [
-            "TTGGCAA",
-            10,
-            "0x000100000200000400000800001000002000004000008000000001000002000000"
-          ]
-        ],
+        "labels": null,
         "n_samples": 257,
         "output": [
           [
@@ -35831,7 +35705,7 @@
             30
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             30
           ],
           [
@@ -37086,7 +36960,7 @@
         "leaf_122": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -37275,7 +37149,7 @@
         "leaf_147": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -37471,7 +37345,7 @@
         "leaf_172": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -37660,7 +37534,7 @@
         "leaf_197": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -37842,7 +37716,7 @@
         "leaf_22": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -37863,7 +37737,7 @@
         "leaf_222": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -38052,7 +37926,7 @@
         "leaf_247": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -38290,7 +38164,7 @@
         "leaf_47": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -38486,7 +38360,7 @@
         "leaf_72": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -38675,7 +38549,7 @@
         "leaf_97": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -39685,7 +39559,7 @@
         "leaf_122": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -39874,7 +39748,7 @@
         "leaf_147": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -40070,7 +39944,7 @@
         "leaf_172": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -40259,7 +40133,7 @@
         "leaf_197": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -40441,7 +40315,7 @@
         "leaf_22": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -40462,7 +40336,7 @@
         "leaf_222": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -40651,7 +40525,7 @@
         "leaf_247": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -40889,7 +40763,7 @@
         "leaf_47": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -41085,7 +40959,7 @@
         "leaf_72": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -41274,7 +41148,7 @@
         "leaf_97": {
           "canonical": true,
           "counts": {
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -41970,7 +41844,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -42662,7 +42536,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -42719,7 +42593,7 @@
             "TGCATGC": 1000,
             "TTAACGG": 100,
             "TTACGGA": 9,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -42750,7 +42624,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 1000,
             "TTACGGA": 100,
-            "TTCGAA": 5,
+            "TTCGAAT": 5,
             "TTGGCAA": 5
           },
           "k": 7
@@ -42975,105 +42849,14 @@
             "TGCATGC": 256,
             "TTAACGG": 256,
             "TTACGGA": 255,
-            "TTCGAA": 4294967295,
+            "TTCGAAT": 4294967295,
             "TTGGCAA": 65536
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AACCGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "AAGGCTT",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCC",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "AGCTAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "AGTCCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "CGATGCA",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GCATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTAACGG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTGGCAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -43141,7 +42924,7 @@
             255
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4294967295
           ],
           [
@@ -43374,7 +43157,7 @@
             "TGCAATG": 3,
             "TGCATGC": 65536,
             "TTAACGG": 65535,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 2
           },
           "k": 7
@@ -43426,64 +43209,13 @@
             "TGCATGC": 65536,
             "TTAACGG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 255
+            "TTCGAAT": 255
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GATCGAT",
-            1,
-            "0x01"
-          ],
-          [
-            "GCATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -43523,7 +43255,7 @@
             3855
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             15
           ]
         ],
@@ -43589,7 +43321,7 @@
             "TCGATCG": 65535,
             "TGCATGC": 65535,
             "TTAACGG": 4294967295,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 4294967295
           },
           "k": 7
@@ -43614,7 +43346,7 @@
             "TGCATGC": 256,
             "TTAACGG": 2,
             "TTACGGA": 255,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -43636,50 +43368,14 @@
             "TGCAATG": 65536,
             "TGCATGC": 4294967295,
             "TTACGGA": 256,
-            "TTCGAA": 4294967295,
+            "TTCGAAT": 4294967295,
             "TTGGCAA": 1
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AAGGCTT",
-            2,
-            "0x03"
-          ],
-          [
-            "AGTCCGA",
-            2,
-            "0x03"
-          ],
-          [
-            "CGATGCA",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            2,
-            "0x03"
-          ],
-          [
-            "TGCAATG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            2,
-            "0x03"
-          ],
-          [
-            "TTCGAA",
-            2,
-            "0x03"
-          ]
-        ],
+        "labels": null,
         "n_samples": 3,
         "output": [
           [
@@ -43707,7 +43403,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4294967294
           ]
         ],
@@ -43793,7 +43489,7 @@
             "TGCAATG": 65535,
             "TGCATGC": 1,
             "TTAACGG": 255,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 256
           },
           "k": 7
@@ -43817,7 +43513,7 @@
             "TGCAATG": 5000000000,
             "TTAACGG": 1,
             "TTACGGA": 255,
-            "TTCGAA": 65535,
+            "TTCGAAT": 65535,
             "TTGGCAA": 1
           },
           "k": 7
@@ -43862,7 +43558,7 @@
             "TGCATGC": 3,
             "TTAACGG": 256,
             "TTACGGA": 5000000000,
-            "TTCGAA": 3
+            "TTCGAAT": 3
           },
           "k": 7
         },
@@ -43880,7 +43576,7 @@
             "TCGATCG": 3,
             "TGCAATG": 2,
             "TGCATGC": 2,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         }
@@ -43933,7 +43629,7 @@
             "0x08"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2,
             "0x06"
           ]
@@ -43977,7 +43673,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2
           ]
         ],
@@ -44103,7 +43799,7 @@
             "TGCAATG": 4294967295,
             "TTAACGG": 255,
             "TTACGGA": 4294967295,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -44164,7 +43860,7 @@
             "TGCAATG": 256,
             "TGCATGC": 1,
             "TTAACGG": 2,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 2
           },
           "k": 7
@@ -44224,7 +43920,7 @@
             "TCGATCG": 255,
             "TGCAATG": 3,
             "TGCATGC": 3,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 5000000000
           },
           "k": 7
@@ -44246,7 +43942,7 @@
             "TCGATCG": 256,
             "TGCAATG": 3,
             "TTACGGA": 1,
-            "TTCGAA": 256,
+            "TTCGAAT": 256,
             "TTGGCAA": 3
           },
           "k": 7
@@ -44266,7 +43962,7 @@
             "GATCGAT": 65536,
             "TCGATCG": 5000000000,
             "TTAACGG": 65536,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 65535
           },
           "k": 7
@@ -44390,7 +44086,7 @@
             "0x1900"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3,
             "0x1500"
           ],
@@ -44495,7 +44191,7 @@
             2
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             256
           ],
           [
@@ -44582,54 +44278,13 @@
             "GCATCGA": 4294967295,
             "TGCAATG": 3,
             "TGCATGC": 3,
-            "TTCGAA": 255
+            "TTCGAAT": 255
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AACCGGT",
-            2,
-            "0x03"
-          ],
-          [
-            "AGCTAGC",
-            2,
-            "0x03"
-          ],
-          [
-            "ATCGGTA",
-            2,
-            "0x03"
-          ],
-          [
-            "CCGGATT",
-            2,
-            "0x03"
-          ],
-          [
-            "CCTAGGT",
-            2,
-            "0x03"
-          ],
-          [
-            "CGATGCA",
-            2,
-            "0x03"
-          ],
-          [
-            "GCATCGA",
-            2,
-            "0x03"
-          ],
-          [
-            "TGCAATG",
-            2,
-            "0x03"
-          ]
-        ],
+        "labels": null,
         "n_samples": 2,
         "output": [
           [
@@ -44829,7 +44484,7 @@
             "TCGATCG": 3,
             "TTAACGG": 256,
             "TTACGGA": 3,
-            "TTCGAA": 5000000000,
+            "TTCGAAT": 5000000000,
             "TTGGCAA": 255
           },
           "k": 7
@@ -44870,7 +44525,7 @@
             "GCATCGA": 255,
             "GGATCGA": 255,
             "GGTTAAC": 4294967295,
-            "TTCGAA": 4294967295
+            "TTCGAAT": 4294967295
           },
           "k": 7
         },
@@ -44889,7 +44544,7 @@
             "GGATCGA": 65536,
             "GGTTAAC": 3,
             "TTAACGG": 65535,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 2
           },
           "k": 7
@@ -44916,7 +44571,7 @@
             "TCGATCG": 5000000000,
             "TGCATGC": 65535,
             "TTACGGA": 256,
-            "TTCGAA": 65536
+            "TTCGAAT": 65536
           },
           "k": 7
         },
@@ -44941,7 +44596,7 @@
             "TGCATGC": 255,
             "TTAACGG": 255,
             "TTACGGA": 1,
-            "TTCGAA": 4294967295
+            "TTCGAAT": 4294967295
           },
           "k": 7
         }
@@ -45102,7 +44757,7 @@
             "TGCAATG": 65535,
             "TGCATGC": 5000000000,
             "TTAACGG": 65535,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 2
           },
           "k": 7
@@ -45121,7 +44776,7 @@
             "GATCGAT": 256,
             "GGTTAAC": 65535,
             "TTACGGA": 65535,
-            "TTCGAA": 65536
+            "TTCGAAT": 65536
           },
           "k": 7
         },
@@ -45188,7 +44843,7 @@
             "TGCAATG": 65536,
             "TGCATGC": 5000000000,
             "TTAACGG": 65535,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 255
           },
           "k": 7
@@ -45207,7 +44862,7 @@
             "TGCAATG": 65535,
             "TTAACGG": 65535,
             "TTACGGA": 2,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 4294967295
           },
           "k": 7
@@ -45331,7 +44986,7 @@
             "0x0a"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x0f"
           ],
@@ -45436,7 +45091,7 @@
             2
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -45495,64 +45150,13 @@
             "TCGATCG": 5000000000,
             "TTAACGG": 65535,
             "TTACGGA": 255,
-            "TTCGAA": 256
+            "TTCGAAT": 256
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCGGATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTAACGG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -45592,7 +45196,7 @@
             240
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             241
           ]
         ],
@@ -45689,7 +45293,7 @@
             "GCATCGA": 5000000000,
             "TGCATGC": 1,
             "TTACGGA": 65535,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -45734,7 +45338,7 @@
             "TGCAATG": 5000000000,
             "TGCATGC": 5000000000,
             "TTAACGG": 256,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 1
           },
           "k": 7
@@ -45757,7 +45361,7 @@
             "TGCAATG": 256,
             "TGCATGC": 255,
             "TTAACGG": 2,
-            "TTCGAA": 4294967295,
+            "TTCGAAT": 4294967295,
             "TTGGCAA": 2
           },
           "k": 7
@@ -45778,7 +45382,7 @@
             "TCGATCG": 3,
             "TGCAATG": 256,
             "TTACGGA": 255,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 65536
           },
           "k": 7
@@ -45856,7 +45460,7 @@
             "TGCATGC": 256,
             "TTAACGG": 256,
             "TTACGGA": 1,
-            "TTCGAA": 4294967295,
+            "TTCGAAT": 4294967295,
             "TTGGCAA": 3
           },
           "k": 7
@@ -45874,7 +45478,7 @@
             "GGTTAAC": 65535,
             "TCGATCG": 65536,
             "TTACGGA": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -45897,7 +45501,7 @@
             "TGCATGC": 65536,
             "TTAACGG": 3,
             "TTACGGA": 5000000000,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 256
           },
           "k": 7
@@ -45923,7 +45527,7 @@
             "TGCATGC": 255,
             "TTAACGG": 2,
             "TTACGGA": 256,
-            "TTCGAA": 65535,
+            "TTCGAAT": 65535,
             "TTGGCAA": 5000000000
           },
           "k": 7
@@ -45944,7 +45548,7 @@
             "GGATCGA": 65536,
             "TGCATGC": 3,
             "TTAACGG": 5000000000,
-            "TTCGAA": 5000000000,
+            "TTCGAAT": 5000000000,
             "TTGGCAA": 256
           },
           "k": 7
@@ -46053,90 +45657,14 @@
             "TCGATCG": 65536,
             "TGCAATG": 65535,
             "TTAACGG": 255,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 4294967295
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AAGGCTT",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCC",
-            1,
-            "0x01"
-          ],
-          [
-            "AGCTAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCTAGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGATGCA",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCAATG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTAACGG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTGGCAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -46192,7 +45720,7 @@
             255
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2
           ],
           [
@@ -46823,7 +46351,7 @@
             "GGATCGA": 256,
             "TGCAATG": 4294967295,
             "TTACGGA": 4294967295,
-            "TTCGAA": 256,
+            "TTCGAAT": 256,
             "TTGGCAA": 255
           },
           "k": 7
@@ -46848,7 +46376,7 @@
             "TGCATGC": 65535,
             "TTAACGG": 1,
             "TTACGGA": 5000000000,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 255
           },
           "k": 7
@@ -46871,7 +46399,7 @@
             "GGTTAAC": 65536,
             "TCGATCG": 1,
             "TTACGGA": 65536,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 65535
           },
           "k": 7
@@ -46890,7 +46418,7 @@
             "TCGATCG": 5000000000,
             "TGCATGC": 256,
             "TTAACGG": 5000000000,
-            "TTCGAA": 5000000000
+            "TTCGAAT": 5000000000
           },
           "k": 7
         },
@@ -46912,7 +46440,7 @@
             "TGCAATG": 65536,
             "TGCATGC": 256,
             "TTACGGA": 256,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         }
@@ -46960,105 +46488,14 @@
             "TGCAATG": 65536,
             "TTAACGG": 65536,
             "TTACGGA": 256,
-            "TTCGAA": 2,
+            "TTCGAAT": 2,
             "TTGGCAA": 5000000000
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AAGGCTT",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCC",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "AGTCCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCTAGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGGAATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GCATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCAATG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTAACGG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTGGCAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -47126,7 +46563,7 @@
             256
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             2
           ],
           [
@@ -47176,98 +46613,7 @@
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AACCGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "AAGGCTT",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "AGCTAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCGGATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CCTAGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGATGCA",
-            1,
-            "0x01"
-          ],
-          [
-            "CGGAATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GATCGAT",
-            1,
-            "0x01"
-          ],
-          [
-            "GCATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCAATG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTGGCAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -47421,7 +46767,7 @@
             "TGCATGC": 65535,
             "TTAACGG": 3,
             "TTACGGA": 2,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -47446,7 +46792,7 @@
             "TGCAATG": 65535,
             "TTAACGG": 3,
             "TTACGGA": 5000000000,
-            "TTCGAA": 5000000000,
+            "TTCGAAT": 5000000000,
             "TTGGCAA": 3
           },
           "k": 7
@@ -47512,104 +46858,13 @@
             "TCGATCG": 255,
             "TGCAATG": 4294967295,
             "TGCATGC": 255,
-            "TTCGAA": 4294967295
+            "TTCGAAT": 4294967295
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AAGGCTT",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "AGCTAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "AGTCCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCGGATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CCTAGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGATGCA",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GCATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCAATG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -47681,7 +46936,7 @@
             255
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4294967295
           ]
         ],
@@ -47718,89 +46973,13 @@
             "TGCATGC": 1,
             "TTAACGG": 1,
             "TTACGGA": 65535,
-            "TTCGAA": 65536
+            "TTCGAAT": 65536
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "ACGATCC",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "AGCTAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "AGTCCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCTAGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGGAATT",
-            1,
-            "0x01"
-          ],
-          [
-            "GATCGAT",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCAATG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTAACGG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -47860,7 +47039,7 @@
             65535
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             65536
           ]
         ],
@@ -47934,7 +47113,7 @@
             "GGTTAAC": 1,
             "TGCATGC": 4294967295,
             "TTACGGA": 1,
-            "TTCGAA": 5000000000,
+            "TTCGAAT": 5000000000,
             "TTGGCAA": 2
           },
           "k": 7
@@ -47959,7 +47138,7 @@
             "TGCAATG": 2,
             "TGCATGC": 4294967295,
             "TTACGGA": 256,
-            "TTCGAA": 256
+            "TTCGAAT": 256
           },
           "k": 7
         },
@@ -47982,7 +47161,7 @@
             "GGATCGA": 4294967295,
             "TCGATCG": 2,
             "TGCAATG": 65535,
-            "TTCGAA": 5000000000
+            "TTCGAAT": 5000000000
           },
           "k": 7
         },
@@ -48000,7 +47179,7 @@
             "TGCAATG": 2,
             "TGCATGC": 4294967295,
             "TTAACGG": 256,
-            "TTCGAA": 65536
+            "TTCGAAT": 65536
           },
           "k": 7
         }
@@ -48123,7 +47302,7 @@
             "0x0c"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4,
             "0x0f"
           ],
@@ -48228,7 +47407,7 @@
             2
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4
           ],
           [
@@ -48453,7 +47632,7 @@
             "TGCAATG": 65535,
             "TGCATGC": 1,
             "TTAACGG": 256,
-            "TTCGAA": 256
+            "TTCGAAT": 256
           },
           "k": 7
         }
@@ -48541,7 +47720,7 @@
             "0x01"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ]
@@ -48613,7 +47792,7 @@
             256
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             256
           ]
         ],
@@ -48653,7 +47832,7 @@
             "TCGATCG": 65536,
             "TGCAATG": 1,
             "TGCATGC": 3,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 5000000000
           },
           "k": 7
@@ -48747,7 +47926,7 @@
             "0x01"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ],
@@ -48828,7 +48007,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ],
           [
@@ -48915,7 +48094,7 @@
             "TGCAATG": 256,
             "TGCATGC": 1,
             "TTAACGG": 256,
-            "TTCGAA": 4294967295
+            "TTCGAAT": 4294967295
           },
           "k": 7
         },
@@ -48961,7 +48140,7 @@
             "TGCAATG": 65535,
             "TGCATGC": 3,
             "TTACGGA": 65535,
-            "TTCGAA": 1
+            "TTCGAAT": 1
           },
           "k": 7
         },
@@ -49003,7 +48182,7 @@
             "TGCAATG": 255,
             "TGCATGC": 65535,
             "TTAACGG": 65536,
-            "TTCGAA": 256
+            "TTCGAAT": 256
           },
           "k": 7
         }
@@ -49087,7 +48266,7 @@
             "CTAGCTA": 65536,
             "TGCAATG": 3,
             "TTAACGG": 5000000000,
-            "TTCGAA": 4294967295,
+            "TTCGAAT": 4294967295,
             "TTGGCAA": 3
           },
           "k": 7
@@ -49108,7 +48287,7 @@
             "TGCAATG": 65535,
             "TGCATGC": 2,
             "TTAACGG": 1,
-            "TTCGAA": 3,
+            "TTCGAAT": 3,
             "TTGGCAA": 2
           },
           "k": 7
@@ -49129,7 +48308,7 @@
             "TGCATGC": 4294967295,
             "TTAACGG": 65535,
             "TTACGGA": 1,
-            "TTCGAA": 2
+            "TTCGAAT": 2
           },
           "k": 7
         },
@@ -49188,7 +48367,7 @@
             "TGCAATG": 65535,
             "TGCATGC": 255,
             "TTACGGA": 5000000000,
-            "TTCGAA": 256,
+            "TTCGAAT": 256,
             "TTGGCAA": 5000000000
           },
           "k": 7
@@ -49208,7 +48387,7 @@
             "TGCAATG": 255,
             "TGCATGC": 65535,
             "TTACGGA": 65536,
-            "TTCGAA": 256,
+            "TTCGAAT": 256,
             "TTGGCAA": 5000000000
           },
           "k": 7
@@ -49235,7 +48414,7 @@
             "TGCATGC": 3,
             "TTAACGG": 65535,
             "TTACGGA": 5000000000,
-            "TTCGAA": 255,
+            "TTCGAAT": 255,
             "TTGGCAA": 4294967295
           },
           "k": 7
@@ -49396,7 +48575,7 @@
             "TGCATGC": 3,
             "TTAACGG": 2,
             "TTACGGA": 2,
-            "TTCGAA": 255,
+            "TTCGAAT": 255,
             "TTGGCAA": 256
           },
           "k": 7
@@ -49419,7 +48598,7 @@
             "TGCATGC": 3,
             "TTAACGG": 4294967295,
             "TTACGGA": 5000000000,
-            "TTCGAA": 256,
+            "TTCGAAT": 256,
             "TTGGCAA": 65536
           },
           "k": 7
@@ -49442,7 +48621,7 @@
             "TCGATCG": 1,
             "TGCATGC": 5000000000,
             "TTAACGG": 4294967295,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 4294967295
           },
           "k": 7
@@ -49464,7 +48643,7 @@
             "TCGATCG": 65535,
             "TGCATGC": 255,
             "TTAACGG": 255,
-            "TTCGAA": 4294967295
+            "TTCGAAT": 4294967295
           },
           "k": 7
         }
@@ -49629,55 +48808,14 @@
             "TGCATGC": 256,
             "TTAACGG": 3,
             "TTACGGA": 65536,
-            "TTCGAA": 5000000000,
+            "TTCGAAT": 5000000000,
             "TTGGCAA": 255
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCGGATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTGGCAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -49705,7 +48843,7 @@
             327680
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             25000000000
           ],
           [
@@ -49758,65 +48896,14 @@
             "TCGATCG": 4294967295,
             "TGCATGC": 255,
             "TTAACGG": 3,
-            "TTCGAA": 65536,
+            "TTCGAAT": 65536,
             "TTGGCAA": 3
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AAGGCTT",
-            1,
-            "0x01"
-          ],
-          [
-            "AGCTAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "AGTCCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "CCTAGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GATCGAT",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -49856,7 +48943,7 @@
             12
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             3276
           ]
         ],
@@ -49897,73 +48984,7 @@
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AACCGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "ATCGGTA",
-            1,
-            "0x01"
-          ],
-          [
-            "CCGGATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CCTAGGT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGGAATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGTACGT",
-            1,
-            "0x01"
-          ],
-          [
-            "GGATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTGGCAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -50085,7 +49106,7 @@
             "GGTTAAC": 65536,
             "TTAACGG": 5000000000,
             "TTACGGA": 1,
-            "TTCGAA": 1,
+            "TTCGAAT": 1,
             "TTGGCAA": 5000000000
           },
           "k": 7
@@ -50109,7 +49130,7 @@
             "TCGATCG": 2,
             "TGCAATG": 3,
             "TTAACGG": 5000000000,
-            "TTCGAA": 255,
+            "TTCGAAT": 255,
             "TTGGCAA": 255
           },
           "k": 7
@@ -50154,7 +49175,7 @@
             "GGATCGA": 1,
             "TGCAATG": 3,
             "TTAACGG": 1,
-            "TTCGAA": 255
+            "TTCGAAT": 255
           },
           "k": 7
         }
@@ -50212,7 +49233,7 @@
             "TGCAATG": 256,
             "TGCATGC": 4294967295,
             "TTACGGA": 256,
-            "TTCGAA": 65535
+            "TTCGAAT": 65535
           },
           "k": 7
         }
@@ -50300,7 +49321,7 @@
             "0x01"
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1,
             "0x01"
           ]
@@ -50372,7 +49393,7 @@
             1
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             1
           ]
         ],
@@ -50410,100 +49431,14 @@
             "TGCATGC": 3,
             "TTAACGG": 2,
             "TTACGGA": 5000000000,
-            "TTCGAA": 4294967295,
+            "TTCGAAT": 4294967295,
             "TTGGCAA": 4294967295
           },
           "k": 7
         }
       },
       "spec_expected": {
-        "labels": [
-          [
-            "AAGGCTT",
-            1,
-            "0x01"
-          ],
-          [
-            "ACGATCC",
-            1,
-            "0x01"
-          ],
-          [
-            "AGCTAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "ATTAAGC",
-            1,
-            "0x01"
-          ],
-          [
-            "CCGGATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CGGAATT",
-            1,
-            "0x01"
-          ],
-          [
-            "CTAGCTA",
-            1,
-            "0x01"
-          ],
-          [
-            "GATCGAT",
-            1,
-            "0x01"
-          ],
-          [
-            "GGATCGA",
-            1,
-            "0x01"
-          ],
-          [
-            "GGTTAAC",
-            1,
-            "0x01"
-          ],
-          [
-            "TCGATCG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCAATG",
-            1,
-            "0x01"
-          ],
-          [
-            "TGCATGC",
-            1,
-            "0x01"
-          ],
-          [
-            "TTAACGG",
-            1,
-            "0x01"
-          ],
-          [
-            "TTACGGA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTCGAA",
-            1,
-            "0x01"
-          ],
-          [
-            "TTGGCAA",
-            1,
-            "0x01"
-          ]
-        ],
+        "labels": null,
         "n_samples": 1,
         "output": [
           [
@@ -50567,7 +49502,7 @@
             5000000000
           ],
           [
-            "TTCGAA",
+            "TTCGAAT",
             4294967295
           ],
           [
