@@ -1,0 +1,37 @@
+name: RUSTKMER_QUERY_PER_READ
+description: Compute per-read hit-rate statistics (read_id, total_valid_windows, matched_windows, matched_fraction, mean_count) against a k-mer database.
+keywords:
+  - k-mer
+  - query
+  - per-read
+  - contamination
+  - rustkmer
+tools:
+  - rustkmer:
+      description: Fast, memory-budgeted k-mer counter and analysis toolkit in pure Rust
+      homepage: https://github.com/zhangtaolab/rustkmer
+      license: ["MIT"]
+input:
+  - meta:
+      type: map
+      description: Groovy Map containing sample metadata (must contain `id` unless `ext.prefix` is set)
+  - db:
+      type: file
+      description: Query target k-mer database (.rkdb, .jf, or KMC — sniffed via --db-format auto)
+  - fastqs:
+      type: file
+      description: One or more FASTA/FASTQ query sequence files (compressed or plain)
+output:
+  - meta:
+      type: map
+      description: Sample metadata propagated from input
+  - tsv:
+      type: file
+      description: TSV table with header read_id, total_valid_windows, matched_windows, matched_fraction, mean_count
+      pattern: "*.per_read.tsv"
+  - versions:
+      type: file
+      description: File containing software versions
+      pattern: "versions.yml"
+authors:
+  - "@zhangtaolab"

@@ -1,0 +1,35 @@
+name: RUSTKMER_COUNT
+description: Count k-mers from FASTA/FASTQ reads (plain, gz, bz2, xz, zst, magic-sniffed) into a rustkmer RKDB database.
+keywords:
+  - k-mer
+  - counting
+  - rustkmer
+  - rkdb
+tools:
+  - rustkmer:
+      description: Fast, memory-budgeted k-mer counter and analysis toolkit in pure Rust
+      homepage: https://github.com/zhangtaolab/rustkmer
+      documentation: https://github.com/zhangtaolab/rustkmer/blob/main/docs/cli-contract.md
+      license: ["MIT"]
+input:
+  - meta:
+      type: map
+      description: |
+        Groovy Map containing sample metadata (must contain `id` for output prefix unless `ext.prefix` is set).
+  - reads:
+      type: file
+      description: Input FASTA/FASTQ files (single or multiple; compression sniffed by magic bytes including zstd)
+output:
+  - meta:
+      type: map
+      description: Sample metadata propagated from input
+  - db:
+      type: file
+      description: RKDB v3 k-mer database
+      pattern: "*.rkdb"
+  - versions:
+      type: file
+      description: File containing software versions
+      pattern: "versions.yml"
+authors:
+  - "@zhangtaolab"

@@ -79,7 +79,7 @@ simple scalar overrides after `--config`, e.g. `--config k=31 canonical=False ou
 | Key | Default | Meaning |
 |---|---|---|
 | `rustkmer_bin` | `rustkmer` | Path to the `rustkmer` executable (uses `PATH` by default) |
-| `samples` | `["reads.fq"]` | List of FASTQ/FASTA inputs (plain or `.gz`/`.bz2`/`.xz`) |
+| `samples` | `["reads.fq"]` | List of FASTQ/FASTA inputs (plain or `.gz`/`.bz2`/`.xz`/`.zst` — compression and FASTA/FASTQ kind sniffed by content magic, not filename extension) |
 | `k` | `31` | K-mer length in `1..=64` |
 | `canonical` | `True` | Pass `-C` canonical counting to `count` |
 | `threads` | `2` | Threads passed to `count -t` |
