@@ -93,6 +93,7 @@ def build_snapshot(repo: str, tag: str, version: str, commit: str, out_dir: Path
     candidates = [
         repo_root / "docs" / "methodology-and-benchmarks.md",
         repo_root / "docs" / "species-consistency-report.md",
+        repo_root / "docs" / "benchmark-report.md",
         repo_root / "CITATION.cff",
     ]
     copied = []
