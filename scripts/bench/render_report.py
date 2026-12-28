@@ -507,6 +507,41 @@ def render_p22_a4_section(base: Path) -> list[str]:
     return lines
 
 
+def render_p22_l1_section(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    d = json.loads(path.read_text())
+    hgs = d.get("hard_gate_summary") or {}
+    hard_keys = [k for k in hgs if "stretch" not in k]
+    hard_pass = sum(1 for k in hard_keys if hgs[k] is True)
+    sections = d.get("sections") or {}
+    lines = [
+        "## 9. Phase 22 `1.0.0` L1 全量终验（同机同口径重跑 P20 退出门禁）",
+        "",
+        f"*本节由 `scripts/bench/render_report.py` 从 `{path.name}` 机械生成。22d 收官阶段在干净 `1.0.0` release 二进制与安静独占机器上，使用未修改的 `scripts/bench/p20_exit_gates.py` 完整重跑全部 10 个 section（G2–G9 与 cgroup/u64 全部硬门禁），测量平台：`{_s(d.get('arch_measured'))}`。*",
+        "",
+        f"- 归档：`{path.name}`；测量时 git commit：`{_s(d.get('git_commit'))}`；记录时间：`{_s(d.get('date'))}`。",
+        f"- `rk_binary_sha256`：`{_s(d.get('rk_binary_sha256'))}`；`jellyfish`：`{_s(d.get('jellyfish_version'))}`。",
+        f"- **10/10 section 全部通过**：`{_s(d.get('all_10_sections_pass'))}`；**13 项硬门禁通过**：**{hard_pass}/{len(hard_keys)}**（`stretch` 加分项单列、不计入硬门禁）。",
+        "",
+        "### 9.1 L1 硬门禁标志汇总（与 §5.2 G2–G9 及补充项一一对应）",
+        "",
+    ]
+    h_rows = [[k, hgs[k], "stretch 加分项（非硬线）" if "stretch" in k else "硬门禁"] for k in sorted(hgs.keys())]
+    lines += _table(["hard_gate_summary 键", "实测值", "性质"], h_rows)
+    lines += ["", "### 9.2 全部 10 个 section 终验结果", ""]
+    s_rows = []
+    for name in sorted(sections):
+        sec = sections[name] or {}
+        gates = sec.get("gates") or {}
+        g_pass = sum(1 for v in gates.values() if v is True)
+        pass_val = sec.get("all_pass") if "all_pass" in sec else sec.get("hard_gate_pass")
+        s_rows.append([name, pass_val, f"{g_pass}/{len(gates)}" if gates else "见 overall_summary", sec.get("elapsed_s")])
+    lines += _table(["section", "all_pass / hard_gate_pass", "gates 通过数", "elapsed_s (s)"], s_rows)
+    lines += [""]
+    return lines
+
+
 def render_text(baselines_dir: Path | None = None) -> str:
     base = Path(baselines_dir) if baselines_dir is not None else DEFAULT_BASELINES
     mt_paths = sorted((base / "multi_tool").glob("*.json")) if (base / "multi_tool").exists() else []
@@ -525,6 +560,7 @@ def render_text(baselines_dir: Path | None = None) -> str:
     lines += render_p20_exit_section(base / "benchmark_p20_exit.json")
     lines += render_p21_section(base / "p21_algebra_g10.json")
     lines += render_p22_a4_section(base)
+    lines += render_p22_l1_section(base / "p22_l1_final_gates.json")
 
     mech = base / "phase12_merge_mechanical_report.md"
     if mech.exists():

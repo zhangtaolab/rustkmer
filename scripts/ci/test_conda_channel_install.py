@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -171,6 +172,48 @@ def run_macos_ssh_test(
     }
 
 
+def run_macos_local_test(
+    channel_dir: Path,
+    mm_binary: Path,
+    version: str,
+    platform: str,
+    fixture_fq: Path,
+    timeout: int = 600,
+) -> dict:
+    """Run micromamba install verification directly on the current macOS host (no ssh)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="rk_conda_local_test_") as tmp:
+        base = Path(tmp)
+        local_pack = base / "ch.tar.gz"
+        subprocess.run(["tar", "-czf", str(local_pack), "-C", str(channel_dir), "."], check=True)
+        mm_dest = base / "micromamba"
+        shutil.copy2(mm_binary, mm_dest)
+        mm_dest.chmod(0o755)
+        shutil.copy2(fixture_fq, base / fixture_fq.name)
+        expected_map = python_canonical_counts(fixture_fq, 21)
+        exp_path = base / "expected.txt"
+        exp_path.write_text("".join(f"{k}\t{v}\n" for k, v in sorted(expected_map.items())), encoding="utf-8")
+        script = (
+            f"set -e; cd {base}; mkdir -p ch mm_root; tar -xzf {local_pack.name} -C ch; "
+            f"export MAMBA_ROOT_PREFIX={base}/mm_root; "
+            f"{mm_dest} create -y -q -p {base}/env --override-channels -c file://{base}/ch > /dev/null 2>&1; "
+            f"{mm_dest} install -y -p {base}/env --override-channels -c file://{base}/ch rustkmer={version}; "
+            f"{base}/env/bin/rustkmer --version; "
+            f"{base}/env/bin/rustkmer count -k 21 -C -i {fixture_fq.name} -o {base}/out.rkdb > /dev/null 2>&1; "
+            f"{base}/env/bin/rustkmer dump {base}/out.rkdb -f text | grep -v '^#' | sort > {base}/got.txt; "
+            f"diff -u {exp_path} {base}/got.txt && echo MACOS_CONDA_VERIFY_OK"
+        )
+        p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=timeout)
+    out = p.stdout + p.stderr
+    return {
+        "platform": platform,
+        "clean_env": f"local macOS native fresh temporary prefix (micromamba {platform}, cleaned up after run)",
+        "rc": p.returncode,
+        "pass": p.returncode == 0 and "MACOS_CONDA_VERIFY_OK" in out,
+        "stdout_tail": out[-1200:],
+    }
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", required=True)
@@ -205,12 +248,16 @@ def main(argv: list[str] | None = None) -> int:
             t = run_linux_container_test(plat, args.channel_dir, mm, args.version, args.fixture_fq, args.work_dir)
             entry.update(t)
         else:
-            if not args.mac_ssh_host:
-                entry.update({"pass": False, "skipped_reason": "macOS platform requested but --mac-ssh-host not given for clean macOS install test"})
+            mm_local = args.mm_osx_arm64 or Path("/tmp/p22d_mm/micromamba-osx-arm64")
+            if sys.platform == "darwin":
+                t = run_macos_local_test(args.channel_dir, mm_local, args.version, plat, args.fixture_fq)
+            elif not args.mac_ssh_host:
+                entry.update({"pass": False, "skipped_reason": "macOS platform requested on non-darwin host without --mac-ssh-host"})
+                results.append(entry)
+                continue
             else:
-                mm_local = args.mm_osx_arm64 or Path("/tmp/p22d_mm/micromamba-osx-arm64")
                 t = run_macos_ssh_test(args.mac_ssh_host, args.channel_dir, mm_local, args.version, plat, args.fixture_fq)
-                entry.update(t)
+            entry.update(t)
         results.append(entry)
         print(f"[conda-verify] {plat}: pass={entry.get('pass')} reason={entry.get('skipped_reason', 'ran')}", flush=True)
 
