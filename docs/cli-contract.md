@@ -97,6 +97,14 @@ Positional vs option conventions:
     - stderr explicitly labels values as approximate estimates and reports sampling rate, table size, occupancy and estimated totals.
 - `convert` uses **`-i/--input` and `-o/--output`** (no positional database argument).
 - **Output `.rkdb` format defaults (`count` and `merge`)**: both default to **RKDB v3** (`--format-version 3` explicit equals default byte-for-byte; `count --engine compact` defaults to v2 when `--format-version` is omitted). Legacy v2 remains selectable via `--format-version 2`.
+- **`count --preset <kmc|jf>`（非破坏性兼容预设，P26-3）**：仅 `count` 子命令支持的长参数；不传 `--preset` 时不写任何参数、不打印任何额外 stderr，行为与输出字节与旧版 100% 一致。预设只在 CLI 解析后、参数校验与后端分派（含 `--engine compact` / `--compress-blocks` / `k > 64` 大 k 分支）前填补**未显式指定**的默认值，显式标志永远优先：
+
+  | `--preset` | `canonical` | `min-count`（未显式传 `-L/--min-count` 时） | 说明 |
+  |---|---|---|---|
+  | `kmc` | `true`（强制设为 true） | `Some(2)` | 保留精确 `u64` 计数，**不**执行 KMC 默认 `-cs 255` 计数饱和截断（因为 rustkmer `--max-count` 语义是过滤而非饱和；如需过滤 >255 的键可显式传 `--max-count 255`）。例：`--preset kmc --min-count 5` 保持 `min-count=5` |
+  | `jf` | 保持当前值（默认 `false` 对齐 JF 原生默认；显式传 `-C` 则为 `true`） | `Some(1)` | 对齐 Jellyfish 原生 `count` 默认（保留 singleton、非 canonical，除非传 `-C`）；哈希容量仍自动选择（JF 强制的 `-s` 在 rustkmer 中为可选） |
+
+  生效时仅向 stderr 打印一行 `Preset '...'` 说明横幅（stdout 不受污染）。预设**不改变**默认输出容器（默认 RKDB v3、`--compress-blocks` 与 `--engine compact` 各自原有规则不变）与防覆盖/覆盖策略（`count` 默认允许覆盖已存在输出文件）。非法预设值（如 `--preset foo`）或把 `--preset` 传给非 `count` 子命令（如 `query`）由 clap 拒绝并返回退出码 **`rc=2`**。大 k（`k > 64`）路径原本不消费 `min_count`，其 `min-count` 行为遵循大 k 原有逻辑，`canonical` 照常生效。
 - **`--compress-blocks`** (`count`, `merge` default sum merge, `convert`; long-only): writes a directly queryable **per-block compressed `.rkdb` v3** (`header.codec = 2`, `info` shows `codec: "zlib-blocks"`). Unlike `convert --compress` (whole-file `codec=gzip` archive that must be decompressed before querying), compressed-block files can be queried **directly in compressed form** by `query`/`histogram`/`stats`/`dump`/`merge`/`algebra` and `PyDatabase` (no prior decompression needed). Constraints (`rc=2` on violation): cannot combine with `--format-version 2`; `count --compress-blocks` cannot combine with `--engine compact` or `-o -` (stdout); `convert --compress-blocks` cannot combine with `--compress`, `--decompress` or `.jf` output.
 - **防覆盖与覆盖策略矩阵（实测契约，`row05` 钉死）**：`count` 与 `query -o` 与 `convert` 默认**允许覆盖**已存在输出文件（返回 `rc=0`）；`convert --no-clobber` 在目标已存在时拒绝并返回 `rc=3`（`count` **不**支持 `--no-clobber`，传之报 `rc=2`）。`histogram -o` 默认**拒绝覆盖**（已存在返回 `rc=3`、`OUTPUT_EXISTS` 且原文件保持不变；`histogram` 不识别 `--overwrite`，传之报 `rc=2`）。`fastq-stats -o` 默认拒绝覆盖（`rc=3`），传 `--overwrite` 后覆盖（`rc=0`）。`profile -o <DIR>` 在非空目录且未加 `--overwrite` 时预检拒绝（`rc=3` 保留原目录内容）。`algebra` CLI 默认**允许覆盖**，传 `--no-clobber` 时拒绝覆盖（`rc=3`）——注意 Python API `algebra(...)` 的 `overwrite` 参数默认是 `False`（默认不覆盖），与 CLI 默认不同。
 - **`histogram --approximate -t/--threads`**（整数 `1..=1024`）：并行近似直方图抽样的 worker 线程数（默认遵循 `count` 线程解析链 `-t > RUSTKMER_THREADS > RAYON_NUM_THREADS > CPU 数`）。多线程通过有界字节批通道只回传抽中样本的桶下标并在单一 `2^r` 桶表上精确累加，因此 **不同线程数与 `.gz` 输入的输出直方图文件逐字节完全相同**（默认 `-t` 变化不改变估计数值）。
@@ -114,7 +122,7 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 
 | Subcommand | Short options (`-s` → `--long`) |
 |---|---|
-| `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select` (boolean interactive select — **not** size), `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--size`, `--memory`, `--file-list`, `--engine`, `--strict-engine`, `--db-format` is not on `count`) |
+| `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select` (boolean interactive select — **not** size), `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--size`, `--memory`, `--file-list`, `--engine`, `--strict-engine`, `--preset`, `--db-format` is not on `count`) |
 | `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load`, `-L/--no-load` (deprecated short, stderr warning), `-f/--format`, `-h/--help` (`--per-read`, `--per-read-min-count`, `--file-list`, `--db-format` are long-only) |
 | `histogram` | `-i/--input`, `-k/--kmer-length`, `-t/--threads` (parallel for `--approximate`), `-C/--canonical`, `-o/--output`, `-h/--help` (`--database`, `--db-format`, `--file-list`, `--approximate`, `--sample-bits`, `--resolution-bits`, `--max-coverage` are long-only; `--database` and `-i` and `--file-list` are mutually exclusive) |
 | `fastq-stats` | `-i/--input`, `-k/--kmer-length`, `-o/--output`, `-h/--help` (`--file-list` and `--overwrite` are long-only) |

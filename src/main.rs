@@ -11,7 +11,8 @@ use rustkmer::error::{KmerError, ProcessingError};
 fn main() {
     // Parse command line arguments (clap itself exits 0 on --help/--version and
     // 2 on CLI usage errors such as missing required flags).
-    let args = Args::parse();
+    let mut args = Args::parse();
+    args.command.apply_preset();
 
     if let Err(err) = execute_command(args) {
         let (code, error_code, is_broken_pipe) = classify_error(&err);
