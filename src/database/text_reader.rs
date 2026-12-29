@@ -44,6 +44,8 @@ pub enum DatabaseFileKind {
     Jellyfish,
     /// KMC `.kmc_pre`/`.kmc_suf` database, sniffed from `KMCP` marker.
     Kmc,
+    /// KFF v1 `.kff` database, sniffed from `KFF` leading signature.
+    Kff,
 }
 
 /// User-facing `--db-format` selector for database commands.
@@ -61,6 +63,9 @@ pub enum DbFormatArg {
     /// Require KMC `.kmc_pre`/`.kmc_suf` container (prefix, .kmc_pre, or .kmc_suf path)
     #[value(name = "kmc")]
     Kmc,
+    /// Require KFF (K-mer File Format) `.kff` container
+    #[value(name = "kff")]
+    Kff,
 }
 
 /// Detect database kind and enforce an optional explicit `--db-format` constraint.
@@ -71,6 +76,7 @@ pub fn resolve_db_kind(path: &Path, hint: DbFormatArg) -> ProcessingResult<Datab
         DbFormatArg::Rkdb => matches!(kind, DatabaseFileKind::Binary | DatabaseFileKind::BinaryV3),
         DbFormatArg::Jf => kind == DatabaseFileKind::Jellyfish,
         DbFormatArg::Kmc => kind == DatabaseFileKind::Kmc,
+        DbFormatArg::Kff => kind == DatabaseFileKind::Kff,
     };
     if !ok {
         return Err(ProcessingError::invalid_input(format!(
@@ -125,6 +131,9 @@ pub fn detect_database_file_kind(path: &Path) -> ProcessingResult<DatabaseFileKi
     }
     if crate::database::jf_format::is_jf_magic(&head[..n]) {
         return Ok(DatabaseFileKind::Jellyfish);
+    }
+    if crate::database::kff_format::is_kff_magic(&head[..n]) {
+        return Ok(DatabaseFileKind::Kff);
     }
 
     // Non-RKDB: must begin with a strictly valid text header line.

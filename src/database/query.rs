@@ -361,6 +361,12 @@ impl UnifiedQueryReader {
                 info.sorted = true;
                 Ok(Self::SortedExternal { info, pairs })
             }
+            DatabaseFileKind::Kff => {
+                let (kh, pairs) = crate::database::kff_format::read_kff_pairs(p)?;
+                let info =
+                    crate::database::kff_format::kff_database_header(&kh, pairs.len() as u64);
+                Ok(Self::SortedExternal { info, pairs })
+            }
         }
     }
 

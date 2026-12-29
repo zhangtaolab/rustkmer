@@ -51,7 +51,7 @@ fn dump_database(
         DatabaseFileKind::Binary => dump_rkdb_database(path, output_path)?,
         DatabaseFileKind::BinaryV3 => dump_v3_database(path, output_path)?,
         DatabaseFileKind::Text => dump_text_database(path, output_path)?,
-        DatabaseFileKind::Jellyfish | DatabaseFileKind::Kmc => {
+        DatabaseFileKind::Jellyfish | DatabaseFileKind::Kmc | DatabaseFileKind::Kff => {
             dump_external_database(path, output_path, format, db_format)?
         }
     }
@@ -205,10 +205,10 @@ fn dump_external_database(
 ) -> ProcessingResult<()> {
     let info = crate::database::pairs_io::read_db_summary_info_with_format(path, db_format)?;
     let pairs = crate::database::pairs_io::read_db_pairs_u64_with_format(path, db_format)?;
-    let format_name = if format == DatabaseFileKind::Jellyfish {
-        "JF"
-    } else {
-        "KMC"
+    let format_name = match format {
+        DatabaseFileKind::Jellyfish => "JF",
+        DatabaseFileKind::Kff => "KFF",
+        _ => "KMC",
     };
 
     eprintln!("Database info:");

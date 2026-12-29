@@ -252,7 +252,9 @@ fn read_database(
         crate::database::resolve_db_kind(path, db_format).map_err(|e| anyhow!(e.to_string()))?;
     if matches!(
         kind,
-        crate::database::DatabaseFileKind::Jellyfish | crate::database::DatabaseFileKind::Kmc
+        crate::database::DatabaseFileKind::Jellyfish
+            | crate::database::DatabaseFileKind::Kmc
+            | crate::database::DatabaseFileKind::Kff
     ) {
         let pairs = crate::database::pairs_io::read_db_pairs_u64_with_format(path, db_format)
             .map_err(|e| anyhow!(e.to_string()))?;

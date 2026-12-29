@@ -68,7 +68,7 @@ pub struct HistogramArgs {
     #[arg(short = 'o', long)]
     pub output: std::path::PathBuf,
 
-    /// Database container format for --database (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+    /// Database container format for --database (auto sniffs .rkdb v2/v3, .jf, .kmc, .kff by magic/header)
     #[arg(long = "db-format", value_enum, default_value = "auto")]
     pub db_format: crate::database::DbFormatArg,
 
