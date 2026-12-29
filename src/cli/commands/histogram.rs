@@ -72,29 +72,106 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
             max_coverage: args.max_coverage.unwrap_or(DEFAULT_MAX_COVERAGE),
         };
         let table_bytes = 8usize * params.bucket_count();
-        let mut estimator = NtCardEstimator::new(params).map_err(|e| anyhow!(e))?;
-        for path in &exp.paths {
-            let mut stream = SequenceStream::open(path)
-                .map_err(|e| anyhow!(e.to_string()))
-                .with_context(|| format!("Failed to open sequence input {}", path.display()))?;
-            let mut rec = SequenceRecord::new_fasta(String::new(), None, Vec::new());
-            while stream
-                .next_into(&mut rec)
-                .map_err(|e| anyhow!(e.to_string()))
-                .with_context(|| format!("Failed to read sequence record in {}", path.display()))?
-            {
-                rec.check()
-                    .map_err(|e| anyhow!("Invalid sequence record in {}: {}", path.display(), e))?;
-                estimator
-                    .add_sequence(rec.seq())
-                    .map_err(|e| anyhow!(e.to_string()))?;
+        let mut estimator = NtCardEstimator::new(params).map_err(anyhow::Error::new)?;
+        let threads =
+            crate::cli::commands::count::resolve_thread_count(args.threads.map(|t| t as usize)).max(1);
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global();
+
+        // Parallel sampling with fixed multiplicity memory: the primary `2^r` bucket table lives
+        // only in `estimator`; parallel workers receive 2 MiB record batches (sequences separated
+        // by `N` so windows never cross records) and emit only subsampled hit bucket indices
+        // (expected windows / 2^s). Merging exact integer hit counts is order-independent and
+        // produces the exact same table and histogram as sequential single-thread processing.
+        const TARGET_BATCH_BYTES: usize = 2 * 1024 * 1024;
+        let chunk_sampler = estimator.chunk_sampler();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, ProcessingError>>(threads.max(2));
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let shared_error = std::sync::Arc::new(std::sync::Mutex::new(None::<ProcessingError>));
+        let partial_results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        std::thread::scope(|tscope| {
+            // IO thread constructs and owns SequenceStream locally on its own stack (never moved).
+            tscope.spawn(move || {
+                let mut reader = ApproxBatchReader::new(exp.paths);
+                loop {
+                    match reader.next_batch(TARGET_BATCH_BYTES) {
+                        Some(buf) => {
+                            if tx.send(Ok(buf)).is_err() {
+                                break;
+                            }
+                        }
+                        None => {
+                            if let Some(pe) = reader.take_error() {
+                                let _ = tx.send(Err(pe));
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+
+            // Parallel consumers run on the global rayon pool. `rayon::scope` joins by helping run
+            // spawned tasks, so this never deadlocks even if invoked from inside a rayon worker.
+            let rx_ref = &rx;
+            let err_ref = &shared_error;
+            let res_ref = &partial_results;
+            rayon::scope(|rscope| {
+                for _ in 0..threads {
+                    rscope.spawn(move |_| {
+                        let mut local: Vec<(u64, u64, Vec<u32>)> = Vec::new();
+                        loop {
+                            let msg = match rx_ref.lock() {
+                                Ok(guard) => guard.recv(),
+                                Err(_) => break,
+                            };
+                            match msg {
+                                Ok(Ok(buf)) => local.push(chunk_sampler.sample_chunk(&buf)),
+                                Ok(Err(pe)) => {
+                                    if let Ok(mut guard) = err_ref.lock() {
+                                        if guard.is_none() {
+                                            *guard = Some(pe);
+                                        }
+                                    }
+                                    return;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        if let Ok(mut guard) = res_ref.lock() {
+                            guard.push(local);
+                        }
+                    });
+                }
+            });
+        });
+
+        if let Some(pe) = shared_error.lock().ok().and_then(|mut g| g.take()) {
+            return Err(anyhow::Error::new(pe));
+        }
+
+        let mut tot_windows = 0u64;
+        let mut tot_sampled = 0u64;
+        let mut all_hits: Vec<u32> = Vec::new();
+        if let Ok(mut groups) = partial_results.lock() {
+            for group in groups.drain(..) {
+                for (w, s, mut hits) in group {
+                    tot_windows = tot_windows.saturating_add(w);
+                    tot_sampled = tot_sampled.saturating_add(s);
+                    all_hits.append(&mut hits);
+                }
             }
         }
-        let est = estimator.estimate().map_err(|e| anyhow!(e))?;
+        estimator
+            .merge_sample_hits(tot_windows, tot_sampled, &all_hits)
+            .map_err(anyhow::Error::new)?;
+
+        let est = estimator.estimate().map_err(anyhow::Error::new)?;
         write_histogram(&args.output, &est.frequencies, est.max_coverage)?;
 
         eprintln!(
-            "ntCard approximate histogram (estimates, not exact counts): sample_bits={} (rate 1/{}), resolution_bits={} ({} buckets, {:.1} MiB fixed table), sampled_occurrences={}/{} valid windows, bucket_occupancy={:.5}",
+            "ntCard approximate histogram (estimates, not exact counts): sample_bits={} (rate 1/{}), resolution_bits={} ({} buckets, {:.1} MiB fixed table), sampled_occurrences={}/{} valid windows, bucket_occupancy={:.5}, threads={}",
             est.params.sample_bits,
             (1u64 << est.params.sample_bits.min(62)),
             est.params.resolution_bits,
@@ -103,6 +180,7 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
             est.sampled_occurrences,
             est.total_windows,
             est.bucket_occupancy,
+            threads,
         );
         if est.estimated_distinct == 0 && est.total_windows > 0 {
             eprintln!(
@@ -463,4 +541,85 @@ fn write_histogram(
         }
     })?;
     Ok(())
+}
+
+/// Serial stream-to-batch adapter: pulls validated sequence records into ~2 MiB contiguous byte
+/// buffers separated by `b'N'` (non-ACGT resets rolling k-mer state, preventing cross-record windows).
+struct ApproxBatchReader {
+    paths: std::vec::IntoIter<PathBuf>,
+    stream: Option<SequenceStream>,
+    rec: SequenceRecord,
+    done: bool,
+    error: Option<ProcessingError>,
+}
+
+impl ApproxBatchReader {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths: paths.into_iter(),
+            stream: None,
+            rec: SequenceRecord::new_fasta(String::new(), None, Vec::new()),
+            done: false,
+            error: None,
+        }
+    }
+
+    fn take_error(&mut self) -> Option<ProcessingError> {
+        self.error.take()
+    }
+
+    fn fail(&mut self, pe: ProcessingError) -> Option<Vec<u8>> {
+        self.error = Some(pe);
+        self.done = true;
+        None
+    }
+
+    fn next_batch(&mut self, target_bytes: usize) -> Option<Vec<u8>> {
+        if self.done || self.error.is_some() {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(target_bytes);
+        loop {
+            if self.stream.is_none() {
+                match self.paths.next() {
+                    Some(path) => match SequenceStream::open(&path) {
+                        Ok(stream) => self.stream = Some(stream),
+                        Err(pe) => {
+                            return self.fail(ProcessingError::invalid_input(format!(
+                                "Failed to open sequence input {}: {}",
+                                path.display(),
+                                pe
+                            )));
+                        }
+                    },
+                    None => {
+                        self.done = true;
+                        return if buf.is_empty() { None } else { Some(buf) };
+                    }
+                }
+            }
+            let stream = self.stream.as_mut().expect("stream just initialized");
+            match stream.next_into(&mut self.rec) {
+                Ok(true) => {
+                    if let Err(e) = self.rec.check() {
+                        return self.fail(ProcessingError::invalid_input(format!(
+                            "Invalid sequence record: {}",
+                            e
+                        )));
+                    }
+                    buf.extend_from_slice(self.rec.seq());
+                    buf.push(b'N');
+                    if buf.len() >= target_bytes {
+                        return Some(buf);
+                    }
+                }
+                Ok(false) => {
+                    self.stream = None;
+                }
+                Err(pe) => {
+                    return self.fail(pe);
+                }
+            }
+        }
+    }
 }

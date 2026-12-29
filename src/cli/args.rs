@@ -91,6 +91,10 @@ pub struct HistogramArgs {
     /// Maximum coverage bin emitted in --approximate mode (default 2000; trailing all-zero bins beyond the last nonzero bin are omitted)
     #[arg(long = "max-coverage", value_name = "N")]
     pub max_coverage: Option<u64>,
+
+    /// Worker threads for --approximate parallel sampling (default follows count thread resolution: -t > RUSTKMER_THREADS > RAYON_NUM_THREADS > CPU count; output is identical for any thread count)
+    #[arg(short = 't', long = "threads", value_parser = clap::value_parser!(u32).range(1..=1024))]
+    pub threads: Option<u32>,
 }
 
 #[derive(ClapArgs, Debug, Clone)]

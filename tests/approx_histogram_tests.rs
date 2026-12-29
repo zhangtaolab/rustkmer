@@ -266,3 +266,68 @@ fn approximate_flag_guards_and_noclobber_contracts() {
         stderr(&r)
     );
 }
+
+#[test]
+fn approximate_parallel_threads_and_gzip_produce_byte_identical_output() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let fq = tmp.path().join("input.fq");
+    {
+        let mut f = std::fs::File::create(&fq).unwrap();
+        let mut x: u64 = 0x1234_5678_9ABC_DEF0;
+        for i in 0..60_000usize {
+            let mut seq = String::with_capacity(140);
+            for _ in 0..120 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                seq.push(b"ACGTN"[x as usize % 5] as char);
+            }
+            if i % 7 == 0 {
+                seq.make_ascii_lowercase();
+            }
+            writeln!(f, "@r{i}\n{}\n+\n{}", seq, "I".repeat(seq.len())).unwrap();
+        }
+    }
+    let gz = tmp.path().join("input.fq.gz");
+    {
+        let mut gz_w = flate2::write::GzEncoder::new(
+            std::fs::File::create(&gz).unwrap(),
+            flate2::Compression::fast(),
+        );
+        gz_w.write_all(&std::fs::read(&fq).unwrap()).unwrap();
+        gz_w.finish().unwrap();
+    }
+
+    let run = |input: &std::path::Path, out_name: &str, threads: usize, extra: &[&str]| -> Vec<u8> {
+        let out = tmp.path().join(out_name);
+        let _ = std::fs::remove_file(&out);
+        let mut args: Vec<String> = vec![
+            "histogram".into(),
+            "--approximate".into(),
+            "-i".into(),
+            input.to_string_lossy().into_owned(),
+            "-k".into(),
+            "31".into(),
+            "-o".into(),
+            out.to_string_lossy().into_owned(),
+            "--threads".into(),
+            threads.to_string(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        let res = run(&args);
+        assert!(res.status.success(), "failed: {}", stderr(&res));
+        std::fs::read(&out).unwrap()
+    };
+
+    for extra in [&[][..], &["-C"][..]] {
+        let b1 = run(&fq, "t1.hist", 1, extra);
+        let b4 = run(&fq, "t4.hist", 4, extra);
+        let b12 = run(&fq, "t12.hist", 12, extra);
+        let bgz = run(&gz, "t6_gz.hist", 6, extra);
+        assert!(!b1.is_empty());
+        assert_eq!(b1, b4, "t=1 and t=4 must be byte-identical");
+        assert_eq!(b1, b12, "t=1 and t=12 must be byte-identical");
+        assert_eq!(b1, bgz, "plain and gzip parallel runs must be byte-identical");
+    }
+}
