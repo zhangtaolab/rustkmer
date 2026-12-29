@@ -221,6 +221,8 @@ fn cli_smoke_both_routes_and_mismatch_rejection() {
     let status = Command::new(bin)
         .args([
             "merge",
+            "--format-version",
+            "2",
             // MergeArgs declares `num_args = 2..` on --input: ONE `-i`
             // followed by both paths (the module doc's usage shape).
             "-i",
@@ -242,6 +244,8 @@ fn cli_smoke_both_routes_and_mismatch_rejection() {
     let status = Command::new(bin)
         .args([
             "merge",
+            "--format-version",
+            "2",
             "-i",
             as_str(&a),
             as_str(&b),

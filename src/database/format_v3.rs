@@ -36,6 +36,13 @@ pub const DEFAULT_BLOCK_KEYS: u32 = 512;
 pub const PREFIX_BITS_DEFAULT: u8 = 14;
 pub const CODEC_NONE: u8 = 0;
 pub const CODEC_GZIP: u8 = 1;
+/// Per-block delta+zlib compressed v3 codec. Unlike `CODEC_GZIP` (whole-file archive),
+/// blocks stay independently addressable via `RKIX` and support direct point lookup.
+pub const CODEC_ZLIB_BLOCKS: u8 = 2;
+/// `V3Metadata.compress_param` value marking block-delta-zlib v3 files.
+pub const BLOCK_ZLIB_COMPRESS_PARAM: &str = "block-delta-zlib";
+const CBLK_SUBVER: u8 = 1;
+const CBLK_SUBVER_RAW: u8 = 2;
 
 pub const V3_FLAG_SORTED: u8 = 1;
 pub const V3_FLAG_CANONICAL: u8 = 2;
@@ -276,9 +283,9 @@ impl V3Header {
                 self.default_block_keys
             )));
         }
-        if self.codec != CODEC_NONE && self.codec != CODEC_GZIP {
+        if self.codec != CODEC_NONE && self.codec != CODEC_GZIP && self.codec != CODEC_ZLIB_BLOCKS {
             return Err(invalid(format!(
-                "v3 unsupported codec byte {} (expected 0=none or 1=gzip)",
+                "v3 unsupported codec byte {} (expected 0=none, 1=gzip or 2=zlib-blocks)",
                 self.codec
             )));
         }
@@ -1157,23 +1164,15 @@ fn parse_v3_structure(data: &[u8]) -> ProcessingResult<ParsedV3> {
         // Validate each block header and exact packing from block offsets (no record scan).
         let mut acc_records: u64 = 0;
         let mut prev_rel_end: Option<u64> = None;
+        let mut prev_cblock_first_key: Option<u128> = None;
         for (j, &rel) in rels.iter().enumerate() {
             let block_abs_u64 = b
                 .data_offset
                 .checked_add(u64::from(rel))
                 .ok_or_else(|| invalid("block absolute offset overflow"))?;
             let block_abs = to_usize(block_abs_u64)?;
-            let bh = need(data, block_abs, V3_BLOCK_HEADER_SIZE)?;
-            let cw = bh[0];
-            if cw != 1 && cw != 2 && cw != 4 && cw != 8 {
-                return Err(invalid(format!(
-                    "invalid block count_width {} in block {}",
-                    cw, j
-                )));
-            }
-            if bh[1] != 0 {
-                return Err(invalid("block reserved header byte must be zero"));
-            }
+            let kb = usize::from(header.key_bytes);
+            let bh = need(data, block_abs, V3_BLOCK_HEADER_SIZE + kb)?;
             let rec_cnt = rd_u16(bh, 2)?;
             if rec_cnt == 0 || u32::from(rec_cnt) > header.default_block_keys {
                 return Err(invalid(
@@ -1185,18 +1184,81 @@ fn parse_v3_structure(data: &[u8]) -> ProcessingResult<ParsedV3> {
                     "non-final block in bucket must contain default_block_keys records",
                 ));
             }
-            let stride = u32::from(header.key_bytes)
-                .checked_add(u32::from(cw))
-                .ok_or_else(|| invalid("record stride overflow"))?;
-            let expected_block_bytes =
-                V3_BLOCK_HEADER_SIZE as u64 + u64::from(rec_cnt) * u64::from(stride);
-            let actual_block_bytes = u64::from(rd_u32(bh, 4)?);
-            if actual_block_bytes != expected_block_bytes {
-                return Err(invalid(format!(
-                    "block_bytes {} != expected {} (rec_count={}, cw={}, key_bytes={})",
-                    actual_block_bytes, expected_block_bytes, rec_cnt, cw, header.key_bytes
-                )));
-            }
+            let actual_block_bytes: u64 = if header.codec == CODEC_ZLIB_BLOCKS {
+                if bh[0] != 0 || (bh[1] != CBLK_SUBVER && bh[1] != CBLK_SUBVER_RAW) {
+                    return Err(invalid(format!(
+                        "invalid compressed block magic/subversion bytes ({}, {})",
+                        bh[0], bh[1]
+                    )));
+                }
+                let body_len = u64::from(rd_u32(bh, 4)?);
+                if body_len < 1 + u64::from(rec_cnt) {
+                    return Err(invalid(
+                        "compressed block body length smaller than record minimum",
+                    ));
+                }
+                let phys_span = if j + 1 < rels.len() {
+                    u64::from(rels[j + 1] - rel)
+                } else {
+                    b.byte_len - u64::from(rel)
+                };
+                if bh[1] == CBLK_SUBVER_RAW {
+                    if phys_span != (V3_BLOCK_HEADER_SIZE + kb) as u64 + body_len {
+                        return Err(invalid(
+                            "raw compressed-codec block physical span != header + body_len",
+                        ));
+                    }
+                } else if phys_span < (V3_BLOCK_HEADER_SIZE + kb) as u64 + 9 {
+                    return Err(invalid(
+                        "compressed block byte span too small to hold header and stream",
+                    ));
+                }
+                // Block first_key lives at byte offset 8 (same offset as plain blocks).
+                let mut full = [0u8; 16];
+                full[16 - kb..].copy_from_slice(&bh[8..8 + kb]);
+                let ckey = u128::from_be_bytes(full);
+                let expected_ckey = if j == 0 {
+                    Some(b.first_key)
+                } else {
+                    prev_cblock_first_key
+                };
+                if let Some(pk) = expected_ckey {
+                    if (j == 0 && ckey != pk) || (j > 0 && ckey <= pk) {
+                        return Err(invalid("compressed block first_key values are not strictly ascending or mismatch bucket first_key"));
+                    }
+                }
+                if bucket_id_of(ckey, header.kmer_size, header.prefix_bits) != b.bucket_id {
+                    return Err(invalid(
+                        "compressed block first_key falls outside its bucket prefix interval",
+                    ));
+                }
+                prev_cblock_first_key = Some(ckey);
+                phys_span
+            } else {
+                let cw = bh[0];
+                if cw != 1 && cw != 2 && cw != 4 && cw != 8 {
+                    return Err(invalid(format!(
+                        "invalid block count_width {} in block {}",
+                        cw, j
+                    )));
+                }
+                if bh[1] != 0 {
+                    return Err(invalid("block reserved header byte must be zero"));
+                }
+                let stride = u32::from(header.key_bytes)
+                    .checked_add(u32::from(cw))
+                    .ok_or_else(|| invalid("record stride overflow"))?;
+                let expected_block_bytes =
+                    V3_BLOCK_HEADER_SIZE as u64 + u64::from(rec_cnt) * u64::from(stride);
+                let actual = u64::from(rd_u32(bh, 4)?);
+                if actual != expected_block_bytes {
+                    return Err(invalid(format!(
+                        "block_bytes {} != expected {} (rec_count={}, cw={}, key_bytes={})",
+                        actual, expected_block_bytes, rec_cnt, cw, header.key_bytes
+                    )));
+                }
+                actual
+            };
             if let Some(prev_end) = prev_rel_end {
                 if u64::from(rel) != prev_end {
                     return Err(invalid(
@@ -1257,6 +1319,54 @@ use crate::database::probe::{probe_sorted_slice, IndexStatsAtomic, KeyByteOrder}
 /// Point lookup path: O(log buckets) bucket locate + O(log blocks) binary search over block
 /// `first_key`s using O(1) block-offset subtable reads (never scanning block headers) +
 /// one `probe_sorted_slice` binary search inside the located block's contiguous record slice.
+type CBlockCacheSlot = Option<(u64, Vec<(u128, u64)>)>;
+
+pub(crate) struct CBlockCache {
+    slots: std::sync::Mutex<[CBlockCacheSlot; 16]>,
+    next: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for CBlockCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CBlockCache {
+    pub fn new() -> Self {
+        Self {
+            slots: std::sync::Mutex::new(std::array::from_fn(|_| None)),
+            next: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn with_block<T>(
+        &self,
+        block_id: u64,
+        load: impl FnOnce() -> ProcessingResult<Vec<(u128, u64)>>,
+        visit: impl FnOnce(&[(u128, u64)]) -> T,
+    ) -> ProcessingResult<T> {
+        if let Ok(guard) = self.slots.lock() {
+            if let Some(slot) = guard.iter().flatten().find(|(id, _)| *id == block_id) {
+                return Ok(visit(&slot.1));
+            }
+        }
+        let pairs = load()?;
+        let mut guard = self
+            .slots
+            .lock()
+            .map_err(|_| invalid("compressed block cache mutex poisoned"))?;
+        if let Some(slot) = guard.iter_mut().flatten().find(|(id, _)| *id == block_id) {
+            return Ok(visit(&slot.1));
+        }
+        let idx = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % guard.len();
+        guard[idx] = Some((block_id, pairs));
+        Ok(visit(
+            guard[idx].as_ref().map(|s| s.1.as_slice()).unwrap_or(&[]),
+        ))
+    }
+}
+
 pub(crate) struct V3SliceView<'a> {
     pub data: &'a [u8],
     pub data_base_offset: u64,
@@ -1266,6 +1376,7 @@ pub(crate) struct V3SliceView<'a> {
     pub bucket_block_start: &'a [usize],
     pub bucket_prefix_distinct: &'a [u64],
     pub stats: Option<&'a IndexStatsAtomic>,
+    pub cblock_cache: Option<&'a CBlockCache>,
 }
 
 fn decode_le_count(bytes: &[u8]) -> ProcessingResult<u64> {
@@ -1432,6 +1543,69 @@ impl<'a> V3SliceView<'a> {
         Ok((ls, le, stride))
     }
 
+    fn with_cblock<T>(
+        &self,
+        b_idx: usize,
+        block_idx: usize,
+        visit: impl FnOnce(&[(u128, u64)]) -> T,
+    ) -> ProcessingResult<T> {
+        let b = self
+            .buckets
+            .get(b_idx)
+            .ok_or_else(|| invalid("bucket index out of range"))?;
+        let bc = to_usize(u64::from(b.block_count))?;
+        if block_idx >= bc {
+            return Err(invalid("block index out of range in bucket"));
+        }
+        let block_id = self
+            .bucket_block_start
+            .get(b_idx)
+            .copied()
+            .and_then(|s| s.checked_add(block_idx))
+            .ok_or_else(|| invalid("global block index overflow"))? as u64;
+        if let Some(cache) = self.cblock_cache {
+            cache.with_block(block_id, || self.decode_cblock(b_idx, block_idx), visit)
+        } else {
+            let pairs = self.decode_cblock(b_idx, block_idx)?;
+            Ok(visit(&pairs))
+        }
+    }
+
+    fn decode_cblock(&self, b_idx: usize, block_idx: usize) -> ProcessingResult<Vec<(u128, u64)>> {
+        let b = self
+            .buckets
+            .get(b_idx)
+            .ok_or_else(|| invalid("bucket index out of range"))?;
+        let bc = to_usize(u64::from(b.block_count))?;
+        if block_idx >= bc {
+            return Err(invalid("block index out of range in bucket"));
+        }
+        let rel_j = u64::from(self.rel_at(b_idx, block_idx, false)?);
+        let rel_end = if block_idx + 1 < bc {
+            u64::from(self.rel_at(b_idx, block_idx + 1, false)?)
+        } else {
+            b.byte_len
+        };
+        let abs_start = b
+            .data_offset
+            .checked_add(rel_j)
+            .ok_or_else(|| invalid("compressed block start overflow"))?;
+        let ls = self.local_start(abs_start, 0)?;
+        let le = self.local_start(abs_start + (rel_end - rel_j), 0)?;
+        if le < ls {
+            return Err(invalid("compressed block span inverted"));
+        }
+        let slice = self
+            .data
+            .get(ls..le)
+            .ok_or_else(|| invalid("compressed block slice out of bounds"))?;
+        decode_zlib_block_bytes(
+            slice,
+            usize::from(self.header.key_bytes),
+            self.header.default_block_keys,
+        )
+    }
+
     /// Single point lookup: binary-search bucket -> binary-search block via O(1) offset table
     /// -> `probe_sorted_slice` on the located block's contiguous fixed-stride record slice.
     pub fn probe(&self, key: u128) -> ProcessingResult<Option<u64>> {
@@ -1485,6 +1659,17 @@ impl<'a> V3SliceView<'a> {
         let target_block = lo_bl - 1;
 
         // Exactly one fixed-stride slice supplied to the single point-lookup primitive.
+        if self.header.codec == CODEC_ZLIB_BLOCKS {
+            if let Some(s) = self.stats {
+                s.inc_probe_sorted_slice_calls();
+            }
+            return self.with_cblock(b_idx, target_block, |pairs| {
+                pairs
+                    .binary_search_by_key(&key, |&(k, _)| k)
+                    .ok()
+                    .map(|pos| pairs[pos].1)
+            });
+        }
         let (ls, le, stride) = self.block_record_span(b_idx, target_block, true)?;
         let rec_slice = self
             .data
@@ -1523,6 +1708,11 @@ impl<'a> V3SliceView<'a> {
         let dbk = u64::from(self.header.default_block_keys);
         let block_idx = to_usize(idx_in_bucket / dbk)?;
         let in_block = to_usize(idx_in_bucket % dbk)?;
+        if self.header.codec == CODEC_ZLIB_BLOCKS {
+            return self
+                .with_cblock(b_idx, block_idx, |pairs| pairs.get(in_block).copied())?
+                .ok_or_else(|| invalid("in_block index out of range for compressed block"));
+        }
         let (ls, le, stride) = self.block_record_span(b_idx, block_idx, false)?;
         let kb = usize::from(self.header.key_bytes);
         let cw = stride - kb;
@@ -1564,16 +1754,31 @@ impl<'a> V3SliceView<'a> {
                 let first_blk = to_usize(local_lo / dbk)?;
                 let last_blk = to_usize((local_hi - 1) / dbk)?;
                 for blk in first_blk..=last_blk {
+                    let blk_first_local = u64::try_from(blk)
+                        .map_err(|_| invalid("block index u64 conversion"))?
+                        .checked_mul(dbk)
+                        .ok_or_else(|| invalid("block record base overflow"))?;
+                    if self.header.codec == CODEC_ZLIB_BLOCKS {
+                        self.with_cblock(bi, blk, |pairs| -> ProcessingResult<()> {
+                            for (r, &(key, cnt)) in pairs.iter().enumerate() {
+                                let local_idx = blk_first_local
+                                    .checked_add(u64::try_from(r).map_err(|_| invalid("r u64"))?)
+                                    .ok_or_else(|| invalid("local index overflow"))?;
+                                if local_idx < local_lo || local_idx >= local_hi {
+                                    continue;
+                                }
+                                visit(key, cnt)?;
+                            }
+                            Ok(())
+                        })??;
+                        continue;
+                    }
                     let (ls, le, stride) = self.block_record_span(bi, blk, false)?;
                     let rec_slice = self
                         .data
                         .get(ls..le)
                         .ok_or_else(|| invalid("block slice out of bounds"))?;
                     let cw = stride - kb;
-                    let blk_first_local = u64::try_from(blk)
-                        .map_err(|_| invalid("block index u64 conversion"))?
-                        .checked_mul(dbk)
-                        .ok_or_else(|| invalid("block record base overflow"))?;
                     for r in 0..(le - ls) / stride {
                         let local_idx = blk_first_local
                             .checked_add(u64::try_from(r).map_err(|_| invalid("r u64"))?)
@@ -1604,6 +1809,7 @@ pub struct V3FileReader {
     pub(crate) bucket_prefix_distinct: Vec<u64>,
     pub(crate) info_view: DatabaseHeader,
     pub(crate) stats: IndexStatsAtomic,
+    pub(crate) cblock_cache: CBlockCache,
 }
 
 impl std::fmt::Debug for V3FileReader {
@@ -1654,6 +1860,7 @@ impl V3FileReader {
             bucket_prefix_distinct: parsed.bucket_prefix_distinct,
             info_view,
             stats: IndexStatsAtomic::default(),
+            cblock_cache: CBlockCache::default(),
         })
     }
 
@@ -1680,6 +1887,7 @@ impl V3FileReader {
             bucket_block_start: &self.bucket_block_start,
             bucket_prefix_distinct: &self.bucket_prefix_distinct,
             stats,
+            cblock_cache: Some(&self.cblock_cache),
         }
     }
 
@@ -3114,6 +3322,555 @@ where
     Ok(cur.into_inner())
 }
 
+// ---------------------------------------------------------------------------
+// Per-block compressed v3 (`codec=CODEC_ZLIB_BLOCKS`): prefix-delta + count varint/LE
+// packed per 512-key block, compressed with pure-Rust zlib (flate2 `zlib-rs` backend).
+// Each compressed block starts with an 8-byte header
+//   [0: magic=0x00, 1: subver=1, 2..4: record_count u16 LE, 4..8: uncompressed_body_bytes u32 LE]
+// followed by `key_bytes` plain big-endian bytes holding `first_key` (at byte offset 8, matching
+// plain blocks so `block_first_key` binary search works identically), followed by the zlib stream.
+// Compressed blocks are packed contiguously with no trailing alignment padding; per-block byte
+// spans come from the `RKIX` relative-offset subtable exactly as for plain v3.
+// ---------------------------------------------------------------------------
+
+fn put_le_count_into(buf: &mut Vec<u8>, c: u64, cw: usize) -> ProcessingResult<()> {
+    if c == 0 {
+        return Err(invalid("v3 compressed block count must be >= 1"));
+    }
+    match cw {
+        1 => {
+            let v = u8::try_from(c).map_err(|_| invalid("count overflows u8 width"))?;
+            buf.push(v);
+        }
+        2 => {
+            let v = u16::try_from(c).map_err(|_| invalid("count overflows u16 width"))?;
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        4 => {
+            let v = u32::try_from(c).map_err(|_| invalid("count overflows u32 width"))?;
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        8 => buf.extend_from_slice(&c.to_le_bytes()),
+        _ => return Err(invalid("invalid compressed block count width")),
+    }
+    Ok(())
+}
+
+fn put_varint_u128(buf: &mut Vec<u8>, mut v: u128) {
+    loop {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn read_varint_u128(data: &[u8], pos: &mut usize) -> ProcessingResult<u128> {
+    let mut result: u128 = 0;
+    for shift_idx in 0..19u32 {
+        let b = *data
+            .get(*pos)
+            .ok_or_else(|| invalid("truncated varint in compressed block"))?;
+        *pos += 1;
+        let shift = shift_idx * 7;
+        if shift_idx == 18 && (b & 0x7f) > 1 {
+            return Err(invalid("u128 varint overflow in compressed block"));
+        }
+        result |= u128::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            return Ok(result);
+        }
+    }
+    Err(invalid("overlong u128 varint in compressed block"))
+}
+
+fn read_le_count_cw(data: &[u8], pos: &mut usize, cw: usize) -> ProcessingResult<u64> {
+    let end = pos
+        .checked_add(cw)
+        .ok_or_else(|| invalid("count read position overflow"))?;
+    let slice = data
+        .get(*pos..end)
+        .ok_or_else(|| invalid("truncated count bytes in compressed block"))?;
+    *pos = end;
+    let c = decode_le_count(slice)?;
+    if c == 0 {
+        return Err(invalid(
+            "compressed block decoded count == 0 (invalid v3 record)",
+        ));
+    }
+    Ok(c)
+}
+
+/// Decode one physical compressed v3 block (starting at the block's byte 0).
+/// `expected_default_keys` enforces the non-final block size rule when `is_nonfinal` is true.
+pub(crate) fn decode_zlib_block_bytes(
+    block: &[u8],
+    kb: usize,
+    expected_default_keys: u32,
+) -> ProcessingResult<Vec<(u128, u64)>> {
+    use std::io::Read;
+
+    if block.len() < V3_BLOCK_HEADER_SIZE + kb + 2 {
+        return Err(invalid("compressed block shorter than fixed header"));
+    }
+    if block[0] != 0 || (block[1] != CBLK_SUBVER && block[1] != CBLK_SUBVER_RAW) {
+        return Err(invalid("compressed block magic or subversion mismatch"));
+    }
+    let rec_n = usize::from(u16::from_le_bytes([block[2], block[3]]));
+    if rec_n == 0 || rec_n > expected_default_keys as usize {
+        return Err(invalid("compressed block record_count out of range"));
+    }
+    let body_expect = u32::from_le_bytes([block[4], block[5], block[6], block[7]]) as usize;
+    if body_expect > 64 * 1024 * 1024 {
+        return Err(invalid(
+            "compressed block uncompressed body exceeds 64 MiB sanity cap",
+        ));
+    }
+    let mut full = [0u8; 16];
+    full[16 - kb..].copy_from_slice(&block[8..8 + kb]);
+    let first_key = u128::from_be_bytes(full);
+
+    let mut body = Vec::with_capacity(body_expect.min(65536));
+    if block[1] == CBLK_SUBVER_RAW {
+        let raw = &block[V3_BLOCK_HEADER_SIZE + kb..];
+        if raw.len() != body_expect {
+            return Err(invalid("raw block byte length != declared body_len"));
+        }
+        body.extend_from_slice(raw);
+    } else {
+        let zslice = &block[V3_BLOCK_HEADER_SIZE + kb..];
+        let dec = flate2::read::ZlibDecoder::new(zslice);
+        let mut limited = dec.take((body_expect as u64).saturating_add(1));
+        limited
+            .read_to_end(&mut body)
+            .map_err(|e| invalid(format!("zlib decompression failed in v3 block: {e}")))?;
+    }
+    if body.len() != body_expect || body.is_empty() {
+        return Err(invalid(format!(
+            "decompressed block body length {} != declared {}",
+            body.len(),
+            body_expect
+        )));
+    }
+    let cw = usize::from(body[0]);
+    if cw != 1 && cw != 2 && cw != 4 && cw != 8 {
+        return Err(invalid(
+            "compressed block body has invalid count width byte",
+        ));
+    }
+    let mut pos = 1usize;
+    let mut out = Vec::with_capacity(rec_n);
+    let mut key = first_key;
+    let mut count = read_le_count_cw(&body, &mut pos, cw)?;
+    out.push((key, count));
+    for _ in 1..rec_n {
+        let delta = read_varint_u128(&body, &mut pos)?;
+        if delta == 0 {
+            return Err(invalid(
+                "non-positive key delta in compressed block (keys must strictly increase)",
+            ));
+        }
+        key = key
+            .checked_add(delta)
+            .ok_or_else(|| invalid("key delta addition overflow in compressed block"))?;
+        count = read_le_count_cw(&body, &mut pos, cw)?;
+        out.push((key, count));
+    }
+    if pos != body.len() {
+        return Err(invalid(
+            "trailing unused bytes after decoding compressed block body",
+        ));
+    }
+    Ok(out)
+}
+
+fn encode_zlib_block_bytes(keys: &[u128], counts: &[u64], kb: usize) -> ProcessingResult<Vec<u8>> {
+    use std::io::Write;
+
+    let rec_n = keys.len();
+    if rec_n == 0 || rec_n != counts.len() || rec_n > DEFAULT_BLOCK_KEYS as usize {
+        return Err(invalid(
+            "invalid keys/counts length for compressed v3 block",
+        ));
+    }
+    let max_c = counts.iter().copied().max().unwrap_or(1);
+    let cw = usize::from(count_width_for_max(max_c));
+    let mut body = Vec::with_capacity(1 + rec_n * (cw + 3));
+    body.push(cw as u8);
+    for i in 0..rec_n {
+        if i > 0 {
+            if keys[i] <= keys[i - 1] {
+                return Err(invalid("compressed block keys not strictly increasing"));
+            }
+            put_varint_u128(&mut body, keys[i] - keys[i - 1]);
+        }
+        put_le_count_into(&mut body, counts[i], cw)?;
+    }
+    let body_len_u32 = u32::try_from(body.len())
+        .map_err(|_| invalid("compressed block body exceeds u32 length"))?;
+
+    let mut encoder = flate2::write::ZlibEncoder::new(
+        Vec::with_capacity(body.len() / 2 + 64),
+        flate2::Compression::new(3),
+    );
+    encoder.write_all(&body)?;
+    let compressed = encoder.finish()?;
+
+    // Store uncompressed compact body when zlib does not shrink it (avoids header overhead on tiny/incompressible blocks).
+    let use_zlib = compressed.len() < body.len();
+    let payload: &[u8] = if use_zlib { &compressed } else { &body };
+    let mut out = Vec::with_capacity(V3_BLOCK_HEADER_SIZE + kb + payload.len());
+    out.push(0u8);
+    out.push(if use_zlib {
+        CBLK_SUBVER
+    } else {
+        CBLK_SUBVER_RAW
+    });
+    let rec_n_u16 = u16::try_from(rec_n).map_err(|_| invalid("block record count > u16"))?;
+    out.extend_from_slice(&rec_n_u16.to_le_bytes());
+    out.extend_from_slice(&body_len_u32.to_le_bytes());
+    let full_be = keys[0].to_be_bytes();
+    out.extend_from_slice(&full_be[16 - kb..]);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Streaming canonical v3 block-compressed writer (`codec=2`, directly queryable without full decompression).
+pub struct V3CompressedBlockWriter<W: Write + Seek> {
+    w: W,
+    header: V3Header,
+    meta: V3Metadata,
+    meta_placeholder_len: usize,
+    data_offset: u64,
+    offset: u64,
+    block_keys: Vec<u128>,
+    block_counts: Vec<u64>,
+    cur_bucket: Option<CurrentBucket>,
+    entries: Vec<V3BucketEntry>,
+    block_rel_offsets: Vec<u32>,
+    last_key: Option<u128>,
+    total_distinct: u64,
+    total_observations: u64,
+}
+
+impl<W: Write + Seek> V3CompressedBlockWriter<W> {
+    pub fn new(
+        mut w: W,
+        kmer_size: u16,
+        canonical: bool,
+        mut meta: V3Metadata,
+    ) -> ProcessingResult<Self> {
+        meta.kmer_size = kmer_size;
+        meta.canonical = canonical;
+        meta.compress_param = BLOCK_ZLIB_COMPRESS_PARAM.to_string();
+        meta.input_digests
+            .sort_by(|a, b| a.sha256.cmp(&b.sha256).then(a.size.cmp(&b.size)));
+        let mut header = V3Header::new(kmer_size, canonical)?;
+        header.codec = CODEC_ZLIB_BLOCKS;
+        if meta.strand.is_empty() {
+            meta.strand = if canonical { "both" } else { "forward" }.to_string();
+        }
+        meta.bucket_count = 0;
+        meta.split_tree_hash = 0;
+        meta.bucket_skew_max_mean = 0.0;
+        meta.empty_bucket_count = 0;
+        meta.archive_uncompressed_size = None;
+        meta.archive_uncompressed_sha256 = None;
+        let meta_bytes = meta.encode_data_tlv()?;
+        let meta_len = meta_bytes.len();
+
+        w.write_all(&header.encode_fixed())?;
+        w.write_all(&meta_bytes)?;
+        let after_meta = (FIXED_HEADER_SIZE as u64) + (meta_len as u64);
+        let data_offset = align8(after_meta);
+        let pad_len = to_usize(data_offset - after_meta)?;
+        let zeros = [0u8; 8];
+        w.write_all(&zeros[..pad_len])?;
+        w.flush()?;
+
+        Ok(Self {
+            w,
+            header,
+            meta,
+            meta_placeholder_len: meta_len,
+            data_offset,
+            offset: data_offset,
+            block_keys: Vec::with_capacity(DEFAULT_BLOCK_KEYS as usize),
+            block_counts: Vec::with_capacity(DEFAULT_BLOCK_KEYS as usize),
+            cur_bucket: None,
+            entries: Vec::new(),
+            block_rel_offsets: Vec::new(),
+            last_key: None,
+            total_distinct: 0,
+            total_observations: 0,
+        })
+    }
+
+    fn write_data_bytes(&mut self, bytes: &[u8]) -> ProcessingResult<()> {
+        self.w.write_all(bytes)?;
+        self.offset = self
+            .offset
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| invalid("compressed v3 output byte offset overflow"))?;
+        Ok(())
+    }
+
+    fn flush_block(&mut self) -> ProcessingResult<()> {
+        if self.block_keys.is_empty() {
+            return Ok(());
+        }
+        let kb = usize::from(self.header.key_bytes);
+        let buf = encode_zlib_block_bytes(&self.block_keys, &self.block_counts, kb)?;
+        let block_bytes = buf.len() as u64;
+        let cur = self
+            .cur_bucket
+            .as_mut()
+            .ok_or_else(|| invalid("missing current bucket during compressed block flush"))?;
+        let rel_u32 = u32::try_from(cur.byte_len)
+            .map_err(|_| invalid("compressed bucket block relative offset exceeds u32"))?;
+        self.block_rel_offsets.push(rel_u32);
+        cur.byte_len = cur
+            .byte_len
+            .checked_add(block_bytes)
+            .ok_or_else(|| invalid("compressed bucket byte_len overflow"))?;
+        cur.block_count = cur
+            .block_count
+            .checked_add(1)
+            .ok_or_else(|| invalid("compressed bucket block_count overflow"))?;
+        cur.record_count = cur
+            .record_count
+            .checked_add(self.block_keys.len() as u64)
+            .ok_or_else(|| invalid("compressed bucket record_count overflow"))?;
+
+        self.write_data_bytes(&buf)?;
+        self.block_keys.clear();
+        self.block_counts.clear();
+        Ok(())
+    }
+
+    fn close_bucket(&mut self) -> ProcessingResult<()> {
+        if let Some(cur) = self.cur_bucket.take() {
+            if cur.record_count == 0 {
+                return Err(invalid("cannot close an empty compressed bucket"));
+            }
+            self.entries.push(V3BucketEntry {
+                bucket_id: cur.bucket_id,
+                block_count: cur.block_count,
+                record_count: cur.record_count,
+                data_offset: cur.start_offset,
+                byte_len: cur.byte_len,
+                first_key: cur.first_key,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn push(&mut self, key: u128, count: u64) -> ProcessingResult<()> {
+        if !key_in_k_range(key, self.header.kmer_size) {
+            return Err(invalid(format!(
+                "key {} exceeds 2k={} bit width for k={}",
+                key,
+                2 * self.header.kmer_size,
+                self.header.kmer_size
+            )));
+        }
+        if count == 0 {
+            return Err(invalid("v3 compressed entries must have count >= 1"));
+        }
+        if let Some(prev) = self.last_key {
+            if key <= prev {
+                return Err(invalid(
+                    "v3 compressed writer requires strictly increasing unique keys",
+                ));
+            }
+        }
+        let bid = bucket_id_of(key, self.header.kmer_size, self.header.prefix_bits);
+        let need_new_bucket = match &self.cur_bucket {
+            None => true,
+            Some(cur) => cur.bucket_id != bid,
+        };
+        if need_new_bucket {
+            self.flush_block()?;
+            self.close_bucket()?;
+            if let Some(last_entry) = self.entries.last() {
+                if bid <= last_entry.bucket_id {
+                    return Err(invalid(
+                        "bucket_id decreased while keys ascended (internal error)",
+                    ));
+                }
+            }
+            self.cur_bucket = Some(CurrentBucket {
+                bucket_id: bid,
+                first_key: key,
+                record_count: 0,
+                byte_len: 0,
+                block_count: 0,
+                start_offset: self.offset,
+            });
+        }
+
+        self.block_keys.push(key);
+        self.block_counts.push(count);
+        self.total_distinct = self
+            .total_distinct
+            .checked_add(1)
+            .ok_or_else(|| ProcessingError::overflow("compressed v3 total_distinct overflow"))?;
+        self.total_observations = self.total_observations.checked_add(count).ok_or_else(|| {
+            ProcessingError::overflow("compressed v3 total_observations overflow")
+        })?;
+        self.last_key = Some(key);
+
+        if self.block_keys.len() >= self.header.default_block_keys as usize {
+            self.flush_block()?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> ProcessingResult<(W, V3Header, V3Metadata)> {
+        self.flush_block()?;
+        self.close_bucket()?;
+        if self.entries.is_empty() {
+            self.offset = self.data_offset;
+        }
+
+        let bucket_count_u32 =
+            u32::try_from(self.entries.len()).map_err(|_| invalid("bucket count exceeds u32"))?;
+        let total_blocks: u64 = self.entries.iter().map(|e| u64::from(e.block_count)).sum();
+        if total_blocks != self.block_rel_offsets.len() as u64 {
+            return Err(invalid(
+                "internal compressed block offset count mismatch with entries",
+            ));
+        }
+        let index_offset = self.offset;
+        let index_total_u64 = (V3_DIR_HEADER_SIZE as u64)
+            .checked_add(u64::from(bucket_count_u32) * (V3_DIR_ENTRY_SIZE as u64))
+            .and_then(|v| v.checked_add(total_blocks * 4))
+            .ok_or_else(|| invalid("index total byte size overflow"))?;
+        let index_total_u32 = u32::try_from(index_total_u64).map_err(|_| {
+            ProcessingError::overflow("compressed v3 index section exceeds 4 GiB u32 limit")
+        })?;
+
+        let mut dir_hdr = [0u8; V3_DIR_HEADER_SIZE];
+        dir_hdr[0..4].copy_from_slice(b"RKIX");
+        put_u16(&mut dir_hdr, 4, DIR_VERSION);
+        put_u16(&mut dir_hdr, 6, V3_DIR_ENTRY_SIZE as u16);
+        put_u32(&mut dir_hdr, 8, bucket_count_u32);
+        put_u32(&mut dir_hdr, 12, index_total_u32);
+        self.write_data_bytes(&dir_hdr)?;
+
+        let mut entries_buf = Vec::with_capacity(self.entries.len() * V3_DIR_ENTRY_SIZE);
+        for e in &self.entries {
+            entries_buf.extend_from_slice(&e.to_bytes());
+        }
+        self.write_data_bytes(&entries_buf)?;
+
+        let mut rel_buf = Vec::with_capacity(self.block_rel_offsets.len() * 4);
+        for &r in &self.block_rel_offsets {
+            rel_buf.extend_from_slice(&r.to_le_bytes());
+        }
+        self.write_data_bytes(&rel_buf)?;
+
+        let (hash, skew) = compute_layout_hash_and_skew(&self.entries, self.total_distinct);
+        self.meta.bucket_count = bucket_count_u32;
+        self.meta.split_tree_hash = hash;
+        self.meta.bucket_skew_max_mean = skew;
+        let initial_intervals = 1u64 << u32::from(self.header.prefix_bits);
+        self.meta.empty_bucket_count =
+            initial_intervals.saturating_sub(u64::from(bucket_count_u32));
+        self.meta
+            .input_digests
+            .sort_by(|a, b| a.sha256.cmp(&b.sha256).then(a.size.cmp(&b.size)));
+        let final_meta = self.meta.encode_data_tlv()?;
+        if final_meta.len() != self.meta_placeholder_len {
+            return Err(invalid(
+                "internal compressed Meta TLV byte length changed between placeholder and final",
+            ));
+        }
+
+        self.header.data_offset = self.data_offset;
+        self.header.index_offset = index_offset;
+        self.header.file_size = self.offset;
+        self.header.total_distinct = self.total_distinct;
+        self.header.total_observations = self.total_observations;
+        self.header.bucket_count = bucket_count_u32;
+        self.header.split_tree_hash = hash;
+        self.header.bucket_skew_max_mean = skew;
+
+        self.w.seek(SeekFrom::Start(0))?;
+        self.w.write_all(&self.header.encode_fixed())?;
+        self.w.write_all(&final_meta)?;
+        self.w.flush()?;
+
+        Ok((self.w, self.header, self.meta))
+    }
+}
+
+/// Write already-sorted unique `(u128, u64)` pairs atomically as a queryable compressed-block v3 file.
+pub fn write_v3_zlib_blocks_to_file_with_policy<I>(
+    path: &Path,
+    kmer_size: u16,
+    canonical: bool,
+    meta: V3Metadata,
+    pairs: I,
+    policy: OverwritePolicy,
+) -> ProcessingResult<V3Header>
+where
+    I: IntoIterator<Item = (u128, u64)>,
+{
+    let mut atomic = AtomicFileWriter::new(path, policy)?;
+    let fh = atomic.duplicate_file_handle()?;
+    let buf = BufWriter::with_capacity(4 * 1024 * 1024, fh);
+    let mut vw = V3CompressedBlockWriter::new(buf, kmer_size, canonical, meta)?;
+    for (k, c) in pairs {
+        vw.push(k, c)?;
+    }
+    let (mut out_buf, header, _meta) = vw.finish()?;
+    out_buf.flush()?;
+    drop(out_buf);
+    atomic.commit()?;
+    Ok(header)
+}
+
+/// Stream an existing v3 `.rkdb` file (`codec=0` or `codec=2`) into a queryable compressed-block v3
+/// file at `dst_path` without loading all records into memory.
+pub fn transcode_v3_to_zlib_blocks_file(
+    src_v3_path: &Path,
+    dst_path: &Path,
+    policy: OverwritePolicy,
+) -> ProcessingResult<V3Header> {
+    let vr = V3FileReader::open(src_v3_path)?;
+    let k = vr.header().kmer_size;
+    let canon = vr.header().is_canonical();
+    let meta = vr.metadata().clone();
+
+    let mut atomic = AtomicFileWriter::new(dst_path, policy)?;
+    let fh = atomic.duplicate_file_handle()?;
+    let buf = BufWriter::with_capacity(4 * 1024 * 1024, fh);
+    let mut vw = V3CompressedBlockWriter::new(buf, k, canon, meta)?;
+    let mut write_err: Option<ProcessingError> = None;
+    vr.for_each_entry(|key, count| {
+        if write_err.is_some() {
+            return Ok(());
+        }
+        if let Err(e) = vw.push(key, count) {
+            write_err = Some(e);
+        }
+        Ok(())
+    })?;
+    if let Some(e) = write_err {
+        return Err(e);
+    }
+    let (mut out_buf, header, _meta) = vw.finish()?;
+    out_buf.flush()?;
+    drop(out_buf);
+    atomic.commit()?;
+    Ok(header)
+}
 fn sha256_hex(d: &[u8; 32]) -> String {
     use std::fmt::Write as _;
     let mut s = String::with_capacity(64);
@@ -3132,17 +3889,24 @@ pub fn sha256_and_size_of_files(
         .par_iter()
         .map(|p| {
             let f = File::open(p).map_err(|e| {
-                ProcessingError::with_context(
-                    format!("Failed to open input for SHA-256 {}", p.display()),
-                    e,
-                )
+                ProcessingError::invalid_input(format!(
+                    "Failed to open input for SHA-256 {}: {}",
+                    p.display(),
+                    e
+                ))
             })?;
             let mut file = f;
             let mut hasher = Sha256::new();
             let mut total: u64 = 0;
             let mut buf = vec![0u8; 4 * 1024 * 1024];
             loop {
-                let n = file.read(&mut buf)?;
+                let n = file.read(&mut buf).map_err(|e| {
+                    ProcessingError::invalid_input(format!(
+                        "Failed to read input for SHA-256 {}: {}",
+                        p.display(),
+                        e
+                    ))
+                })?;
                 if n == 0 {
                     break;
                 }

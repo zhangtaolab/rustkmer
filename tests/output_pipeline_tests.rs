@@ -80,6 +80,8 @@ fn run_count(
     let mut command = Command::new(env!("CARGO_BIN_EXE_rustkmer"));
     command
         .arg("count")
+        .arg("--format-version")
+        .arg("2")
         .arg("-k")
         .arg(k.to_string())
         .arg("-i")

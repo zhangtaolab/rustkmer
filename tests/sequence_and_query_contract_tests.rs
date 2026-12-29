@@ -75,6 +75,8 @@ fn build_dbs(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let unsorted = dir.join("unsorted.rkdb");
     let o2 = run(&[
         "count",
+        "--format-version",
+        "2",
         "-k",
         "5",
         "--no-sort",
@@ -727,6 +729,8 @@ fn multi_member_bz2_reads_all_members_and_matches_plain_bytes() {
     ] {
         let res = run(&[
             "count",
+            "--format-version",
+            "2",
             "-k",
             "21",
             "-i",

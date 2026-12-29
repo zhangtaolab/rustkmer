@@ -46,10 +46,29 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
         format,
         engine,
         memory,
+        compress_blocks,
         ..
     } = &args.command
     {
-        if format_version.unwrap_or(2) == 3 {
+        if *compress_blocks && *format_version == Some(2) {
+            return Err(ProcessingError::usage(
+                "--compress-blocks writes RKDB v3 block-compressed output; cannot combine with --format-version 2"
+                    .to_string(),
+            ));
+        }
+        if *compress_blocks && matches!(engine, crate::cli::args::EngineArg::Compact) {
+            return Err(ProcessingError::usage(
+                "--compress-blocks is not supported with --engine compact (compact writes v2 only)"
+                    .to_string(),
+            ));
+        }
+        let is_compact_engine = matches!(engine, crate::cli::args::EngineArg::Compact);
+        let eff_preflight_fv = if *compress_blocks {
+            3u16
+        } else {
+            format_version.unwrap_or(if is_compact_engine { 2 } else { 3 })
+        };
+        if eff_preflight_fv == 3 {
             if *no_sort {
                 return Err(ProcessingError::usage(
                     "v3 databases are always lexicographically sorted; use --format-version 2 for legacy unsorted output",
@@ -120,11 +139,29 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             show_warnings,
             format_version,
             engine: _engine,
+            compress_blocks,
             memory,
             memory_report,
             strict_engine: _,
             file_list,
         } => {
+            let eff_format_version: u16 = if *compress_blocks {
+                3
+            } else {
+                format_version.unwrap_or(
+                    if matches!(_engine, crate::cli::args::EngineArg::Compact) {
+                        2
+                    } else {
+                        3
+                    },
+                )
+            };
+            if *compress_blocks && output.as_deref().map(|o| o == "-").unwrap_or(false) {
+                return Err(ProcessingError::usage(
+                    "--compress-blocks requires a file --output path (cannot write to stdout)"
+                        .to_string(),
+                ));
+            }
             // Validate k-mer size (u128 supports k up to 64)
             if !crate::cli::common_args::is_valid_k(*k) {
                 return Err(KmerError::InvalidKmerSize(*k as u32).into());
@@ -211,20 +248,56 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
 
             if external_requested {
                 let filter = args.command.create_count_filter();
+                let out_final = output.as_deref();
+                let mut stage_holder = None;
+                let ext_out_path: Option<String> = if *compress_blocks {
+                    let outp = out_final.ok_or_else(|| {
+                        ProcessingError::usage(
+                            "--compress-blocks requires -o output path".to_string(),
+                        )
+                    })?;
+                    let parent = Path::new(outp)
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    let st = tempfile::Builder::new()
+                        .prefix(".rk-count-ext-cblock-")
+                        .tempfile_in(parent)
+                        .map_err(|e| {
+                            ProcessingError::with_context("Failed to create staging file", e)
+                        })?;
+                    let p = st.path().to_string_lossy().into_owned();
+                    stage_holder = Some(st);
+                    Some(p)
+                } else {
+                    out_final.map(str::to_string)
+                };
                 let ext_params = ExternalCountCliParams {
                     k: *k,
                     canonical: *canonical,
                     threads: resolved_threads,
                     files_to_process: &files_to_process,
-                    output: output.as_deref(),
-                    format_version: format_version.unwrap_or(2),
+                    output: ext_out_path.as_deref(),
+                    format_version: eff_format_version,
                     filter: &filter,
                     memory: memory.as_deref(),
                     memory_report: memory_report.as_deref(),
                     quiet: *quiet,
                     verbose: *verbose,
                 };
-                return execute_count_external(&ext_params);
+                execute_count_external(&ext_params)?;
+                if *compress_blocks {
+                    let st = stage_holder
+                        .as_ref()
+                        .expect("staging set for compress-blocks");
+                    let outp = out_final.expect("validated output");
+                    crate::database::format_v3::transcode_v3_to_zlib_blocks_file(
+                        st.path(),
+                        Path::new(outp),
+                        crate::io::atomic::OverwritePolicy::AllowOverwrite,
+                    )?;
+                }
+                return Ok(());
             }
 
             // Phase 7: every resolved thread count counts through the shared
@@ -264,28 +337,19 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                 }
             }
 
-            let v3_digest_handle: Option<
-                std::thread::JoinHandle<
-                    ProcessingResult<Vec<crate::database::format_v3::V3InputDigest>>,
-                >,
-            > = if format.as_str() == "binary"
-                && format_version.unwrap_or(2) == 3
-                && output.as_deref().is_some_and(|o| o != "-")
-            {
-                let hash_paths = files_to_process.clone();
-                Some(
-                    std::thread::Builder::new()
-                        .name("rk-v3-input-digest".to_string())
-                        .spawn(move || {
-                            crate::database::format_v3::sha256_and_size_of_files(&hash_paths)
-                        })
-                        .map_err(|e| {
-                            ProcessingError::with_context("Failed to spawn v3 digest worker", e)
-                        })?,
-                )
-            } else {
-                None
-            };
+            // Compute input SHA-256 provenance synchronously on the main thread: avoids spawning
+            // extra OS threads that would violate the PROF-02 counting-thread budget contract.
+            let v3_digest_handle: Option<Vec<crate::database::format_v3::V3InputDigest>> =
+                if format.as_str() == "binary"
+                    && eff_format_version == 3
+                    && output.as_deref().is_some_and(|o| o != "-")
+                {
+                    Some(crate::database::format_v3::sha256_and_size_of_files(
+                        &files_to_process,
+                    )?)
+                } else {
+                    None
+                };
 
             let start_time = Instant::now();
             let timing_enabled = std::env::var_os("RUSTKMER_TIMING_JSON").is_some();
@@ -378,7 +442,7 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                         )?;
                     }
                     _ => {
-                        if format_version.unwrap_or(2) == 3 {
+                        if eff_format_version == 3 {
                             let v3_opts = V3WriteOptions {
                                 input_paths: &files_to_process,
                                 kmer_size: *k as u16,
@@ -387,14 +451,43 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                                 max_count: *max_count,
                                 threads: resolved_threads,
                             };
-                            output_v3_format(
-                                count_result,
-                                output_path,
-                                *quiet,
-                                &filter,
-                                &v3_opts,
-                                v3_digest_handle,
-                            )?;
+                            if *compress_blocks {
+                                let parent = Path::new(output_path)
+                                    .parent()
+                                    .filter(|p| !p.as_os_str().is_empty())
+                                    .unwrap_or_else(|| Path::new("."));
+                                let stage = tempfile::Builder::new()
+                                    .prefix(".rk-count-cblock-")
+                                    .tempfile_in(parent)
+                                    .map_err(|e| {
+                                        ProcessingError::with_context(
+                                            "Failed to create staging file",
+                                            e,
+                                        )
+                                    })?;
+                                output_v3_format(
+                                    count_result,
+                                    stage.path(),
+                                    *quiet,
+                                    &filter,
+                                    &v3_opts,
+                                    v3_digest_handle,
+                                )?;
+                                crate::database::format_v3::transcode_v3_to_zlib_blocks_file(
+                                    stage.path(),
+                                    Path::new(output_path),
+                                    crate::io::atomic::OverwritePolicy::AllowOverwrite,
+                                )?;
+                            } else {
+                                output_v3_format(
+                                    count_result,
+                                    output_path,
+                                    *quiet,
+                                    &filter,
+                                    &v3_opts,
+                                    v3_digest_handle,
+                                )?;
+                            }
                         } else {
                             output_binary_format(
                                 count_result,
@@ -657,9 +750,7 @@ fn output_v3_format(
     quiet: bool,
     filter: &Option<CountFilter>,
     opts: &V3WriteOptions<'_>,
-    digest_handle: Option<
-        std::thread::JoinHandle<ProcessingResult<Vec<crate::database::format_v3::V3InputDigest>>>,
-    >,
+    precomputed_digests: Option<Vec<crate::database::format_v3::V3InputDigest>>,
 ) -> ProcessingResult<()> {
     use std::io::Write as _;
 
@@ -668,13 +759,6 @@ fn output_v3_format(
     }
 
     let th0 = Instant::now();
-    let precomputed_digests =
-        match digest_handle {
-            Some(h) => Some(h.join().map_err(|_| {
-                ProcessingError::new("v3 input digest background worker panicked")
-            })??),
-            None => None,
-        };
     crate::count::sorted_write::record_meta_hash_s(th0.elapsed().as_secs_f64());
 
     let count_result = if output_path.as_os_str() != "-" && opts.kmer_size <= 32 {

@@ -276,7 +276,9 @@ impl DatabaseReader {
         let file_size = vr.header().file_size;
 
         match mode {
-            ReaderLoadMode::Pread => {
+            ReaderLoadMode::Pread
+                if vr.header().codec != crate::database::format_v3::CODEC_ZLIB_BLOCKS =>
+            {
                 let V3FileReader {
                     mmap,
                     _file,
@@ -322,14 +324,16 @@ impl DatabaseReader {
                     stats: IndexStatsAtomic::default(),
                 })
             }
-            ReaderLoadMode::MemoryMapped | ReaderLoadMode::Lazy => Ok(Self {
-                header: info,
-                file_size,
-                backend: ReaderBackend::V3Mmap(Box::new(vr)),
-                preloaded_bytes: None,
-                preloaded_base_offset: 0,
-                stats: IndexStatsAtomic::default(),
-            }),
+            ReaderLoadMode::MemoryMapped | ReaderLoadMode::Lazy | ReaderLoadMode::Pread => {
+                Ok(Self {
+                    header: info,
+                    file_size,
+                    backend: ReaderBackend::V3Mmap(Box::new(vr)),
+                    preloaded_bytes: None,
+                    preloaded_base_offset: 0,
+                    stats: IndexStatsAtomic::default(),
+                })
+            }
         }
     }
 

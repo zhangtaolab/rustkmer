@@ -230,10 +230,10 @@ class TestV3NativeContract(unittest.TestCase):
                     dmap = {x.kmer: x.count for x in db.get_all_kmers()}
                     self.assertEqual(dmap[key_dna], 5_000_000_000)
 
-        # Default legacy v2 merge keeps the u32 overflow guard (rc=5).
-        m2 = self.tmp / "m25_default_v2.rkdb"
-        mv2 = run_cli(["merge", "-i", str(a), str(b), "-o", str(m2), "-q"])
-        self.assertEqual(mv2.returncode, 5, f"default v2 merge overflow must stay rc=5, got {mv2.returncode}: {mv2.stderr}")
+        # Explicit legacy v2 merge keeps the u32 overflow guard (rc=5); default merge now writes v3 u64.
+        m2 = self.tmp / "m25_explicit_v2.rkdb"
+        mv2 = run_cli(["merge", "--format-version", "2", "-i", str(a), str(b), "-o", str(m2), "-q"])
+        self.assertEqual(mv2.returncode, 5, f"explicit v2 merge overflow must stay rc=5, got {mv2.returncode}: {mv2.stderr}")
 
     def test_04_compressed_fastq_inputs_exactness_on_v3(self):
         rng = random.Random(7)

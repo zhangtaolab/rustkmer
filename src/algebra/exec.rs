@@ -272,6 +272,7 @@ impl PairStream for V3MmapStream {
                 bucket_block_start: &self.data.bucket_block_start,
                 bucket_prefix_distinct: &self.data.bucket_prefix_distinct,
                 stats: None,
+                cblock_cache: None,
             };
             let buf = &mut self.buf;
             view.for_each_range(start, end, &mut |k, c| {

@@ -143,6 +143,10 @@ pub struct MergeArgs {
     #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
     pub format_version: Option<u16>,
 
+    /// Write directly queryable per-block compressed RKDB v3 output (implies v3; cannot combine with --format-version 2)
+    #[arg(long = "compress-blocks")]
+    pub compress_blocks: bool,
+
     /// Set-algebra operator for Phase 21 streaming merge (23 SPEC operators or alias `union-sum`).
     /// When omitted, legacy default merge routes are unchanged (Phase 21b does not switch default merge).
     #[arg(long = "op", value_name = "OP")]
@@ -171,6 +175,22 @@ pub struct MergeArgs {
 
 /// Execute merge command
 pub fn execute_merge(args: &MergeArgs) -> Result<()> {
+    if args.compress_blocks {
+        if args.format_version == Some(2) {
+            return Err(crate::error::ProcessingError::usage(
+                "--compress-blocks writes RKDB v3 block-compressed output; cannot combine with --format-version 2"
+                    .to_string(),
+            )
+            .into());
+        }
+        if args.op.is_some() || args.param.is_some() || args.labels || args.labels_out.is_some() {
+            return Err(crate::error::ProcessingError::usage(
+                "--compress-blocks on merge currently supports default sum merge only; run convert --compress-blocks on algebra outputs"
+                    .to_string(),
+            )
+            .into());
+        }
+    }
     if args.labels || args.labels_out.is_some() {
         return crate::cli::commands::algebra::execute_merge_with_labels(args);
     }
@@ -196,7 +216,7 @@ pub fn execute_merge(args: &MergeArgs) -> Result<()> {
         ));
     }
 
-    let target_format = args.format_version.unwrap_or(2);
+    let target_format = args.format_version.unwrap_or(3);
     let any_v3_input = args.input.iter().any(|p| {
         matches!(
             crate::database::detect_database_file_kind(p),
@@ -433,8 +453,30 @@ fn execute_unified_sum_merge(
         format_version: Some(target_format),
         overwrite: crate::io::atomic::OverwritePolicy::AllowOverwrite,
     };
-    let (summary, _) =
-        crate::algebra::exec::execute_to_path(&expr, &args.output, &cfg, &out_cfg, "merge")?;
+    let summary = if args.compress_blocks {
+        let parent = args
+            .output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let stage = tempfile::Builder::new()
+            .prefix(".rk-merge-cblock-")
+            .tempfile_in(parent)
+            .map_err(|e| anyhow::anyhow!(format!("Failed to create staging temp file: {e}")))?;
+        let stage_path = stage.path().to_path_buf();
+        let (s, _) =
+            crate::algebra::exec::execute_to_path(&expr, &stage_path, &cfg, &out_cfg, "merge")?;
+        crate::database::format_v3::transcode_v3_to_zlib_blocks_file(
+            &stage_path,
+            &args.output,
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+        )?;
+        s
+    } else {
+        let (s, _) =
+            crate::algebra::exec::execute_to_path(&expr, &args.output, &cfg, &out_cfg, "merge")?;
+        s
+    };
 
     if !args.quiet {
         print_legacy_merge_summary(
@@ -841,7 +883,8 @@ mod tests {
             batch_size: 50000,
             num_threads: 0,
             merge_mode: "auto".to_string(),
-            format_version: None,
+            format_version: Some(2),
+            compress_blocks: false,
             op: None,
             param: None,
             clamp_min: false,

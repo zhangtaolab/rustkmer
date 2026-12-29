@@ -336,6 +336,8 @@ fn merge_u32_overflow_returns_5_across_all_routes_without_partial_output() {
         let out_path = dir.path().join(format!("out_{}.rkdb", idx));
         let mut args = strings(&[
             "merge",
+            "--format-version",
+            "2",
             "-i",
             db1.to_str().unwrap(),
             db2.to_str().unwrap(),

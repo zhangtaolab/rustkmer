@@ -266,7 +266,7 @@ fn v3_header_layout_counts_probe_and_sorted_invariants() {
 }
 
 #[test]
-fn default_and_explicit_v2_unchanged_and_v3_nosort_rc2() {
+fn default_is_v3_explicit_v3_equal_and_explicit_v2_preserved() {
     let dir = TempDir::new().unwrap();
     let seqs = sample_seqs();
     let fq = dir.path().join("in.fq");
@@ -291,7 +291,7 @@ fn default_and_explicit_v2_unchanged_and_v3_nosort_rc2() {
     let p2 = run(&[
         "count",
         "--format-version",
-        "2",
+        "3",
         "-k",
         "21",
         "-C",
@@ -306,9 +306,27 @@ fn default_and_explicit_v2_unchanged_and_v3_nosort_rc2() {
     assert_eq!(
         fs::read(&v2_default).unwrap(),
         fs::read(&v2_explicit).unwrap(),
-        "default v2 == --format-version 2 byte-for-byte"
+        "default format == --format-version 3 byte-for-byte"
     );
-    assert_eq!(read_u16_le(&fs::read(&v2_default).unwrap(), 4), 2);
+    assert_eq!(read_u16_le(&fs::read(&v2_default).unwrap(), 4), 3);
+
+    let v2_only = dir.path().join("only_v2.rkdb");
+    let p_v2 = run(&[
+        "count",
+        "--format-version",
+        "2",
+        "-k",
+        "21",
+        "-C",
+        "-i",
+        fq.to_str().unwrap(),
+        "-o",
+        v2_only.to_str().unwrap(),
+        "-t",
+        "2",
+    ]);
+    assert!(p_v2.status.success(), "{}", stderr_str(&p_v2));
+    assert_eq!(read_u16_le(&fs::read(&v2_only).unwrap(), 4), 2);
 
     let p_uns = run(&[
         "count",
@@ -620,6 +638,8 @@ fn block_count_widths_1_2_4_8_and_merge_u64_five_billion() {
     // v2 output on merge that overflows u32 still fails overflow rc=5 (P15 contract preserved).
     let m_v2 = run(&[
         "merge",
+        "--format-version",
+        "2",
         "-i",
         v2_a.to_str().unwrap(),
         v2_b.to_str().unwrap(),
@@ -652,6 +672,8 @@ fn convert_v2_v3_roundtrip_compress_decompress_and_info() {
     let v2 = dir.path().join("orig_v2.rkdb");
     let c = run(&[
         "count",
+        "--format-version",
+        "2",
         "-k",
         "31",
         "-C",

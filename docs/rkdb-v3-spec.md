@@ -8,9 +8,11 @@ No `bincode`, no C/C++.
 ## 1. Versioning, defaults, and invariants
 
 - Magic: 4 ASCII bytes `RKDB` (`52 4b 44 42`). `version: u16 LE = 3` at bytes `4..6`.
-- Crate `0.6.x` CLI default for `count`/`merge` output remains **v2** (`--format-version 2` explicit equals
-  default v2 byte-for-byte). `--format-version 3` selects v3. At the `1.0.0` release boundary the default
-  switches to v3 per master plan §3.3.
+- Current CLI default for `count`/`merge` output is **v3** (`--format-version 3` explicit equals default
+  v3 byte-for-byte; `--engine compact` without an explicit `--format-version` still defaults to `2` because
+  the compact backend writes legacy v2). `--format-version 2` selects legacy v2 (`20 B`/key, `u32` counts).
+  `--compress-blocks` (on `count`, `merge`, `convert`) writes the queryable per-block compressed v3 codec
+  `codec=2` (`CODEC_ZLIB_BLOCKS`), which supports point lookup without full-file decompression.
 - v3 databases are **always globally sorted ascending by numeric key** (`sorted` flag bit 0 must be `1`).
   `key_order = lex`: with 2-bit alphabet `A=0, C=1, G=2, T=3` packed MSB-first (first base in the most
   significant 2 bits), numeric `u64`/`u128` key order equals DNA lexicographic order (`A<C<G<T`).
@@ -471,17 +473,35 @@ and computes identity as follows:
     `--format-version=...` has `--format-version 2` appended before `exec`.
   - Explicit `--format-version <v>` / `--format-version=<v>` and all other subcommands are passed through
     unchanged via `exec` (preserving stdout, stderr, and exit code).
-  - Before invoking upstream scripts, `run_gate.py` self-checks `gate_bin_v2` and `gate_bin_v2_dbg` on the
-    real binary (default `count`/`merge` produce v2; explicit `--format-version 3` produces v3;
-    non-`count`/`merge` exit codes and stdout are identical to direct invocation).
+  - Before invoking upstream scripts, `run_gate.py` self-checks `gate_bin_v2` and `gate_bin_v2_dbg` through
+    the wrappers (wrapper-pinned `count`/`merge` produce v2; explicit `--format-version 3` produces v3;
+    non-`count`/`merge` exit codes and stdout are identical to direct invocation). Without the wrapper,
+    the real binary defaults to v3 for `count`/`merge`.
   - Pass `--inject-format-version none` for pure passthrough (not the CI default).
 - Because the pinned scripts run on the v2 track, `run_gate.py` also executes the native v3 invariant
   suite `tests/test_v3_contract.py` against the **real, unwrapped** release binary and the current PyO3
   extension inside the isolated venv. The gate only passes (`ok: true`, exit `0`) when:
   - upstream audit/ratchet/`P17` invariants pass (`expected 28/28` / `buggy 8/28` at `P17`), **and**
   - `tests/test_v3_contract.py` passes all tests with `0` skipped, `0` failures, `0` errors.
-- Default `count`/`merge` format version stays `2` while `Cargo.toml` version is `0.6.0`; `1.0.0` switches
-  the default write format to v3 (Phase 22 version bump) without changing `run_gate.py`'s v2 script track.
+- Since the post-`1.0.0` storage update, default `count`/`merge` writes **v3** (`run_gate.py` keeps its
+  explicit `--inject-format-version 2` wrapper for the frozen upstream scripts and runs the native v3
+  invariant suite unwrapped on the default binary).
+
+#### 11.3.1 Queryable block-compressed v3 (`codec = 2`, `CODEC_ZLIB_BLOCKS`)
+
+Introduced for directly queryable compressed `.rkdb` storage (`--compress-blocks` on `count`/`merge`/`convert`):
+
+- Header byte `10` (`codec`) is `2`; `V3Metadata.compress_param` is `"block-delta-zlib"` (and `TAG_BUILD_PARAMS.compress` matches).
+  Meta section uses the standard data TLV (`RKMT`) and `RKIX` directory has the exact same 16-byte header, 48-byte bucket entries and `u32` relative block-offset subtable as `codec=0`.
+- Bucketing and block partitioning are unchanged: keys are strictly ascending globally, blocks never cross `bucket_id` intervals, and every non-final block in a bucket holds `default_block_keys` records.
+- Per-block physical layout (packed contiguously with no alignment padding; per-block byte span derived from adjacent `rel_offsets` or `b.byte_len`):
+  - bytes `0`: `0x00` marker (distinguishes from plain `count_width` ∈ {1,2,4,8});
+  - byte `1`: sub-format byte (`1` = zlib-compressed body; `2` = raw stored compact body used automatically when zlib does not shrink a block);
+  - bytes `2..4`: `record_count: u16 LE` (`1..=default_block_keys`);
+  - bytes `4..8`: `uncompressed_body_bytes: u32 LE` (exact length of the encoded logical body);
+  - bytes `8..8+key_bytes`: **plain `first_key` in big-endian** (same byte offset `8` as plain v3 blocks, so block binary-search reads `first_key` without decompressing);
+  - remaining bytes: zlib stream (sub-format `1`, pure-Rust `zlib-rs` via `flate2`) or the verbatim logical body (sub-format `2`).
+- Logical body format (decompressed or raw): byte `0` is `count_width` (`1/2/4/8`), followed by `count[0]` in `count_width` LE bytes, then for `i = 1..record_count` an unsigned LEB128 varint `delta_key = key[i] - key[i-1]` (`>= 1`) and `count[i]` in `count_width` LE bytes. Decoded key count and byte length must match the header exactly; readers cap decompression to `uncompressed_body_bytes + 1` bytes to reject malformed bomb streams, and a small thread-safe multi-slot block cache avoids re-decompressing the same block on neighboring point queries.
 
 ### 11.4 Frozen v3 byte-identity golden
 

@@ -96,6 +96,8 @@ Positional vs option conventions:
     - `--approximate` rejects `--database` (`rc=2`); `--sample-bits`/`--resolution-bits`/`--max-coverage` without `--approximate` are usage errors (`rc=2`). Output overwrite behavior is unchanged (`rc=3` if `-o` exists, no `--overwrite` flag).
     - stderr explicitly labels values as approximate estimates and reports sampling rate, table size, occupancy and estimated totals.
 - `convert` uses **`-i/--input` and `-o/--output`** (no positional database argument).
+- **Output `.rkdb` format defaults (`count` and `merge`)**: both default to **RKDB v3** (`--format-version 3` explicit equals default byte-for-byte; `count --engine compact` defaults to v2 when `--format-version` is omitted). Legacy v2 remains selectable via `--format-version 2`.
+- **`--compress-blocks`** (`count`, `merge` default sum merge, `convert`; long-only): writes a directly queryable **per-block compressed `.rkdb` v3** (`header.codec = 2`, `info` shows `codec: "zlib-blocks"`). Unlike `convert --compress` (whole-file `codec=gzip` archive that must be decompressed before querying), compressed-block files can be queried **directly in compressed form** by `query`/`histogram`/`stats`/`dump`/`merge`/`algebra` and `PyDatabase` (no prior decompression needed). Constraints (`rc=2` on violation): cannot combine with `--format-version 2`; `count --compress-blocks` cannot combine with `--engine compact` or `-o -` (stdout); `convert --compress-blocks` cannot combine with `--compress`, `--decompress` or `.jf` output.
 - `query` uses positional `<DATABASE>` and takes k-mers positionally, sequence input via `-s/--sequence`, or interactive mode via `-i/--interactive`.
 
 ## 7. Short-option quick-reference table (per subcommand)
@@ -112,7 +114,7 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 | `profile` | `-i/--input`, `-o/--output-dir`, `-k/--kmer-length` (required), `-p/--ploidy` (required), `-t/--topology`, `-h/--help` (`--threads`, `--lambda`, `--write-low-confidence`, `--strict-bio`, `--hist-format`, `--overwrite` are long-only) |
 | `smudgeplot` | `-o/--output-dir`, `-L/--lower-count` (min canonical count, requires `--database`), `-h/--help` |
 | `dump` | `-o/--output`, `-f/--format` (`text` default, or `fasta`), `-h/--help` (`--db-format` is long-only) |
-| `convert` | `-i/--input`, `-o/--output`, `-h/--help` (`--format-version`, `--compress`, `--decompress`, `--no-clobber`, `--db-format`, `--output-format` are long-only) |
+| `convert` | `-i/--input`, `-o/--output`, `-h/--help` (`--format-version`, `--compress`, `--compress-blocks`, `--decompress`, `--no-clobber`, `--db-format`, `--output-format` are long-only) |
 | `stats` | `-f/--format`, `-o/--output`, `-p/--progress`, `-h/--help` (`--db-format` is long-only) |
 | `info` | `-h/--help` (`--format text\|json`, `--json`, `--db-format` are all long-only) |
 | `fuzzy-query` | `-m/--mutations`, `-M/--max-variants`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` |

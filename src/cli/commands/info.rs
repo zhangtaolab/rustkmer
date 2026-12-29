@@ -6,7 +6,7 @@ use std::io::Write as _;
 use serde_json::Value;
 
 use crate::database::format_v3::{
-    read_v3_header_and_meta, V3FileReader, V3Metadata, CODEC_GZIP, CODEC_NONE,
+    read_v3_header_and_meta, V3FileReader, V3Metadata, CODEC_GZIP, CODEC_NONE, CODEC_ZLIB_BLOCKS,
 };
 use crate::database::pairs_io::read_db_summary_info;
 use crate::database::text_reader::{resolve_db_kind, DatabaseFileKind, DbFormatArg};
@@ -77,6 +77,7 @@ pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
             let codec_str = match h.codec {
                 CODEC_NONE => "none",
                 CODEC_GZIP => "gzip",
+                CODEC_ZLIB_BLOCKS => "zlib-blocks",
                 _ => "unknown",
             };
             root.insert("format_version".into(), serde_json::json!(3));
@@ -103,7 +104,7 @@ pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
             root.insert("index_offset".into(), serde_json::json!(h.index_offset));
             root.insert("file_size".into(), serde_json::json!(h.file_size));
 
-            if h.codec == CODEC_NONE {
+            if h.codec == CODEC_NONE || h.codec == CODEC_ZLIB_BLOCKS {
                 let reader = V3FileReader::open(&args.database)?;
                 let total_blocks: u64 = reader
                     .buckets()
