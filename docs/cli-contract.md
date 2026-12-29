@@ -90,6 +90,11 @@ All report writers render complete output into a temporary sibling location and 
 Positional vs option conventions:
 - `dump`, `query`, `info`, `stats` take the database as **positional `<DATABASE>`**.
 - `histogram` takes a database via **`--database <db>`** (positional `<db>` is rejected with `rc=2`); sequence input uses `-i` or `--file-list`.
+  - `histogram --approximate` (long-only) estimates the coverage histogram via the fixed-memory **ntCard** statistical model (Mohamadi et al. 2017) from sequence inputs (`-i`/`--file-list`) without building a full k-mer table:
+    - Output is the standard two-column `coverage<TAB>frequency` format directly accepted by `profile -i` (`coverage` strictly increasing, trailing all-zero bins omitted; default cap `--max-coverage 2000`).
+    - Fixed table memory is `8 * 2^r` bytes (`--resolution-bits`, default `24` → 128 MiB); sampling rate is `2^-s` (`--sample-bits`, default `10` → 1/1024).
+    - `--approximate` rejects `--database` (`rc=2`); `--sample-bits`/`--resolution-bits`/`--max-coverage` without `--approximate` are usage errors (`rc=2`). Output overwrite behavior is unchanged (`rc=3` if `-o` exists, no `--overwrite` flag).
+    - stderr explicitly labels values as approximate estimates and reports sampling rate, table size, occupancy and estimated totals.
 - `convert` uses **`-i/--input` and `-o/--output`** (no positional database argument).
 - `query` uses positional `<DATABASE>` and takes k-mers positionally, sequence input via `-s/--sequence`, or interactive mode via `-i/--interactive`.
 
@@ -101,7 +106,7 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 |---|---|
 | `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select` (boolean interactive select — **not** size), `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--size`, `--memory`, `--file-list`, `--engine`, `--strict-engine`, `--db-format` is not on `count`) |
 | `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load`, `-L/--no-load` (deprecated short, stderr warning), `-f/--format`, `-h/--help` (`--per-read`, `--per-read-min-count`, `--file-list`, `--db-format` are long-only) |
-| `histogram` | `-i/--input`, `-k/--kmer-length`, `-C/--canonical`, `-o/--output`, `-h/--help` (`--database`, `--db-format`, `--file-list` are long-only; `--database` and `-i` and `--file-list` are mutually exclusive) |
+| `histogram` | `-i/--input`, `-k/--kmer-length`, `-C/--canonical`, `-o/--output`, `-h/--help` (`--database`, `--db-format`, `--file-list`, `--approximate`, `--sample-bits`, `--resolution-bits`, `--max-coverage` are long-only; `--database` and `-i` and `--file-list` are mutually exclusive) |
 | `fastq-stats` | `-i/--input`, `-k/--kmer-length`, `-o/--output`, `-h/--help` (`--file-list` and `--overwrite` are long-only) |
 | `lineage-audit` | `-o/--output`, `-h/--help` (`--fastq-stats`, `--database`, `--histogram`, `--expected-reads`, `--expected-bases`, `--overwrite` are long-only; reads `.rkdb`) |
 | `profile` | `-i/--input`, `-o/--output-dir`, `-k/--kmer-length` (required), `-p/--ploidy` (required), `-t/--topology`, `-h/--help` (`--threads`, `--lambda`, `--write-low-confidence`, `--strict-bio`, `--hist-format`, `--overwrite` are long-only) |

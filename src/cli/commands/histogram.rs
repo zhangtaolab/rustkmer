@@ -23,6 +23,104 @@ struct HistogramSummary {
 
 /// Execute the histogram command.
 pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
+    use crate::profile::ntcard::{
+        NtCardEstimator, NtCardParams, DEFAULT_MAX_COVERAGE, DEFAULT_RESOLUTION_BITS,
+        DEFAULT_SAMPLE_BITS,
+    };
+
+    if !args.approximate
+        && (args.sample_bits.is_some()
+            || args.resolution_bits.is_some()
+            || args.max_coverage.is_some())
+    {
+        return Err(anyhow!(ProcessingError::usage(
+            "--sample-bits, --resolution-bits and --max-coverage require --approximate".to_string(),
+        )));
+    }
+
+    if args.approximate {
+        if args.database.is_some() {
+            return Err(anyhow!(ProcessingError::usage(
+                "--approximate only supports sequence input (-i/--input or --file-list), not --database"
+                    .to_string(),
+            )));
+        }
+        let k = args.kmer_length.ok_or_else(|| {
+            anyhow!(ProcessingError::usage(
+                "-k/--kmer-length is required with -i direct sequence input".to_string(),
+            ))
+        })?;
+        let raw_in: Vec<String> = args
+            .input
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let list_in: Vec<String> = args
+            .file_list
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let exp = crate::io::input_specs::expand_inputs(&raw_in, &list_in)
+            .map_err(|e| anyhow!(e.to_string()))?;
+        let _stdin_guard = exp.stdin_guard;
+
+        let params = NtCardParams {
+            kmer_size: k,
+            canonical: args.canonical,
+            sample_bits: args.sample_bits.unwrap_or(DEFAULT_SAMPLE_BITS),
+            resolution_bits: args.resolution_bits.unwrap_or(DEFAULT_RESOLUTION_BITS),
+            max_coverage: args.max_coverage.unwrap_or(DEFAULT_MAX_COVERAGE),
+        };
+        let table_bytes = 8usize * params.bucket_count();
+        let mut estimator = NtCardEstimator::new(params).map_err(|e| anyhow!(e))?;
+        for path in &exp.paths {
+            let mut stream = SequenceStream::open(path)
+                .map_err(|e| anyhow!(e.to_string()))
+                .with_context(|| format!("Failed to open sequence input {}", path.display()))?;
+            let mut rec = SequenceRecord::new_fasta(String::new(), None, Vec::new());
+            while stream
+                .next_into(&mut rec)
+                .map_err(|e| anyhow!(e.to_string()))
+                .with_context(|| format!("Failed to read sequence record in {}", path.display()))?
+            {
+                rec.check()
+                    .map_err(|e| anyhow!("Invalid sequence record in {}: {}", path.display(), e))?;
+                estimator
+                    .add_sequence(rec.seq())
+                    .map_err(|e| anyhow!(e.to_string()))?;
+            }
+        }
+        let est = estimator.estimate().map_err(|e| anyhow!(e))?;
+        write_histogram(&args.output, &est.frequencies, est.max_coverage)?;
+
+        eprintln!(
+            "ntCard approximate histogram (estimates, not exact counts): sample_bits={} (rate 1/{}), resolution_bits={} ({} buckets, {:.1} MiB fixed table), sampled_occurrences={}/{} valid windows, bucket_occupancy={:.5}",
+            est.params.sample_bits,
+            (1u64 << est.params.sample_bits.min(62)),
+            est.params.resolution_bits,
+            est.params.bucket_count(),
+            table_bytes as f64 / (1024.0 * 1024.0),
+            est.sampled_occurrences,
+            est.total_windows,
+            est.bucket_occupancy,
+        );
+        if est.estimated_distinct == 0 && est.total_windows > 0 {
+            eprintln!(
+                "WARNING: ntCard sample contained zero hits despite {} valid windows; input may be too small for --sample-bits={}, consider a smaller --sample-bits value",
+                est.total_windows, est.params.sample_bits
+            );
+        }
+        eprintln!(
+            "Histogram written to {}: k={}, distinct_entries={}, weighted_kmer_total={}, max_coverage={} (approximate)",
+            args.output.display(),
+            k,
+            est.estimated_distinct,
+            est.estimated_total_windows,
+            est.max_coverage
+        );
+        return Ok(());
+    }
+
     let mut _stdin_guard = None;
     let (frequencies, summary) = if let Some(db_path) = &args.database {
         read_database(db_path, args.db_format)?
