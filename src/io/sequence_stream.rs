@@ -568,17 +568,18 @@ impl SequenceStream {
             .map_err(|_| invalid("Invalid UTF-8 in record identifier"))?;
         rec.id.clear();
         rec.id.push_str(id_str);
-        rec.desc = None;
         let tail = trim_ascii_edges(&rest[split..]);
         if !tail.is_empty() {
             if !tail.iter().all(|&b| b >= 0x20 && b != 0x7f) {
                 return Err(invalid("Control characters in header description"));
             }
-            rec.desc = Some(
-                std::str::from_utf8(tail)
-                    .map_err(|_| invalid("Invalid UTF-8 in header description"))?
-                    .to_owned(),
-            );
+            let s = std::str::from_utf8(tail)
+                .map_err(|_| invalid("Invalid UTF-8 in header description"))?;
+            let d = rec.desc.get_or_insert_with(String::new);
+            d.clear();
+            d.push_str(s);
+        } else {
+            rec.desc = None;
         }
         Ok(())
     }
