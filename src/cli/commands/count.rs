@@ -308,6 +308,42 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                 return Ok(());
             }
 
+            // Exact prefix-binned sort-count fast path for default RKDB v3 file output on plain
+            // FASTQ inputs (`k <= 32`). Produces byte-identical `.rkdb` v3 bytes without hashing
+            // into large DRAM-resident tables. Falls back to `CountEngine` (`Ok(false)`) before
+            // any output commit whenever inputs or options are outside its fast-path domain.
+            let binned_eligible = matches!(_engine, crate::cli::args::EngineArg::Countengine)
+                && eff_format_version == 3
+                && format.as_str() == "binary"
+                && !*no_sort
+                && *k >= 1
+                && *k <= 32
+                && !files_to_process.is_empty()
+                && output.as_deref().is_some_and(|o| o != "-")
+                && !*verbose
+                && (*quiet || files_to_process.len() == 1)
+                && std::env::var_os("RUSTKMER_INTERNAL_COUNT_STRATEGY").is_none();
+            if binned_eligible {
+                if let Some(out_str) = output.as_deref() {
+                    let binned_params = BinnedCliParams {
+                        k: *k,
+                        canonical: *canonical,
+                        threads: resolved_threads,
+                        files: &files_to_process,
+                        output: out_str,
+                        min_count: *min_count,
+                        max_count: *max_count,
+                        quiet: *quiet,
+                        show_warnings: *show_warnings,
+                        compress_blocks: *compress_blocks,
+                        timing_enabled: timing_enabled_flag(),
+                    };
+                    if try_execute_binned_v3_count(&binned_params)? {
+                        return Ok(());
+                    }
+                }
+            }
+
             // Phase 7: every resolved thread count counts through the shared
             // engine. `--threads 1` uses its sequential path and `--threads > 1`
             // its persistent worker pipeline; the engine is constructed once so
@@ -629,6 +665,242 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             Err(KmerError::ProcessingError("Invalid command for execute_count".to_string()).into())
         }
     }
+}
+
+struct BinnedCliParams<'a> {
+    k: usize,
+    canonical: bool,
+    threads: usize,
+    files: &'a [std::path::PathBuf],
+    output: &'a str,
+    min_count: Option<u64>,
+    max_count: Option<u64>,
+    quiet: bool,
+    show_warnings: bool,
+    compress_blocks: bool,
+    timing_enabled: bool,
+}
+
+#[inline]
+fn timing_enabled_flag() -> bool {
+    std::env::var_os("RUSTKMER_TIMING_JSON").is_some()
+}
+
+fn try_execute_binned_v3_count(params: &BinnedCliParams<'_>) -> ProcessingResult<bool> {
+    use crate::count::binned_v3::{try_binned_v3_into_file, BinnedAttemptError};
+
+    if std::env::var_os("RUSTKMER_DISABLE_BINNED_V3").is_some() {
+        return Ok(false);
+    }
+    // Validate every input exists and is a plain FASTQ before creating output staging files;
+    // compressed, FASTA, or missing inputs take the standard CountEngine path with its exact
+    // error messages and provenance handling.
+    for p in params.files {
+        match detect_sequence_kind(p) {
+            Ok(SequenceKind::Fastq) => {}
+            Ok(_) => return Ok(false),
+            Err(_) => return Ok(false),
+        }
+    }
+
+    let k_u16 = params.k as u16;
+    let (tx_meta, rx_meta) =
+        std::sync::mpsc::channel::<ProcessingResult<crate::database::format_v3::V3Metadata>>();
+    let paths_for_digest = params.files.to_vec();
+    let min_count = params.min_count;
+    let max_count = params.max_count;
+    let canonical = params.canonical;
+
+    let cpu_start = if params.timing_enabled {
+        self_cpu_seconds()
+    } else {
+        0.0
+    };
+
+    if params.threads <= 1 {
+        let meta_res = crate::hash::sha256_fast::sha256_and_size_of_files_fast(&paths_for_digest)
+            .and_then(|d| {
+                let mut m = crate::database::format_v3::V3Metadata::new(k_u16, canonical)?;
+                m.min_count = min_count;
+                m.max_count = max_count;
+                m.input_digests = d;
+                Ok(m)
+            });
+        let _ = tx_meta.send(meta_res);
+    } else {
+        rayon::spawn(move || {
+            let meta_res =
+                crate::hash::sha256_fast::sha256_and_size_of_files_fast(&paths_for_digest)
+                    .and_then(|d| {
+                        let mut m = crate::database::format_v3::V3Metadata::new(k_u16, canonical)?;
+                        m.min_count = min_count;
+                        m.max_count = max_count;
+                        m.input_digests = d;
+                        Ok(m)
+                    });
+            let _ = tx_meta.send(meta_res);
+        });
+    }
+
+    let out_final = Path::new(params.output);
+    // When compress_blocks is set, write uncompressed v3 to a staging file first, then transcode.
+    let mut uncompressed_tmp: Option<tempfile::NamedTempFile> = None;
+    if params.compress_blocks {
+        let parent = out_final
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        uncompressed_tmp = Some(
+            tempfile::Builder::new()
+                .prefix(".rk-count-binned-v3-")
+                .tempfile_in(parent)
+                .map_err(|e| ProcessingError::with_context("Failed to create staging file", e))?,
+        );
+    }
+    let write_dest: &Path = uncompressed_tmp
+        .as_ref()
+        .map(|s| s.path())
+        .unwrap_or(out_final);
+
+    let filter_obj = CountFilter::new(params.min_count, params.max_count);
+    let mut atomic = crate::io::atomic::AtomicFileWriter::with_capacity(
+        write_dest,
+        crate::io::atomic::OverwritePolicy::AllowOverwrite,
+        crate::io::atomic::LARGE_BUFFER_CAPACITY,
+    )?;
+
+    let t_start = Instant::now();
+    let attempt = {
+        let fh = atomic.duplicate_file_handle()?;
+        let res = try_binned_v3_into_file(
+            &fh,
+            params.k,
+            params.canonical,
+            params.threads,
+            params.files,
+            &Some(filter_obj.clone()),
+            rx_meta,
+        );
+        drop(fh);
+        res
+    };
+
+    let stats = match attempt {
+        Ok(s) => s,
+        Err(BinnedAttemptError::Fallback) => {
+            // `atomic` Drop removes the uncommitted staging file; standard CountEngine path runs next.
+            return Ok(false);
+        }
+        Err(BinnedAttemptError::Proc(e)) => return Err(e),
+    };
+
+    let tc = Instant::now();
+    atomic.commit()?;
+    let commit_wall_s = tc.elapsed().as_secs_f64();
+    COMMIT_TIME_S.with(|c| c.set(commit_wall_s));
+
+    if params.compress_blocks {
+        let st_path = uncompressed_tmp
+            .as_ref()
+            .map(|s| s.path())
+            .unwrap_or(write_dest);
+        crate::database::format_v3::transcode_v3_to_zlib_blocks_file(
+            st_path,
+            out_final,
+            crate::io::atomic::OverwritePolicy::AllowOverwrite,
+        )?;
+    }
+
+    if params.show_warnings {
+        for file_batches in &stats.skipped_batches {
+            for &skip_count in file_batches {
+                eprintln!(
+                    "Warning: Skipped {} k-mer{} with invalid characters in chunk",
+                    skip_count,
+                    if skip_count == 1 { "" } else { "s" },
+                );
+            }
+        }
+    }
+
+    let total_time = t_start.elapsed();
+    if !params.quiet {
+        eprintln!(
+            "Processing file 1/{}: {}",
+            params.files.len(),
+            params
+                .files
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
+        eprintln!("  Total k-mers processed: {}", stats.total_kmers);
+        eprintln!("  Unique k-mers found: {}", stats.unique_kmers);
+        eprintln!("  Elapsed time: {:.2} seconds", total_time.as_secs_f64());
+        eprintln!("Counting completed successfully!");
+        eprintln!("Total k-mers: {}", stats.total_kmers);
+        eprintln!("Unique k-mers: {}", stats.unique_kmers);
+        if params.min_count.is_some() || params.max_count.is_some() {
+            let fr = crate::hash::filtering::FilteringResult::new(
+                stats.total_kmers,
+                stats.unique_kmers,
+                stats.kept_after,
+                filter_obj,
+            );
+            eprintln!("K-mers kept after filtering: {}", fr.kept_after);
+            eprintln!("K-mers filtered out: {}", fr.filtered_out);
+            if stats.unique_kmers > 0 {
+                eprintln!("Filtering retention: {:.1}%", fr.kept_percentage());
+            }
+        }
+        eprintln!("Total time: {:.2} seconds", total_time.as_secs_f64());
+        eprintln!("Results saved to: {}", params.output);
+    }
+
+    if params.timing_enabled {
+        let count_phase_wall_s = stats.pass1_wall_s;
+        let write_phase_wall_s = stats.encode_write_wall_s.max(0.0);
+        let total_wall = total_time.as_secs_f64();
+        let cpu_s = (self_cpu_seconds() - cpu_start).max(0.0);
+        crate::count::sorted_write::record_v3_stage_times(
+            0,
+            (stats.sort_wall_s * 1e9) as u64,
+            (write_phase_wall_s * 1e9) as u64,
+        );
+        let sw_json = crate::count::sorted_write::stage_stats_json();
+        let bounds_s = sw_json
+            .get("bounds_s")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let serial_tail_s = bounds_s + commit_wall_s;
+        let payload = serde_json::json!({
+            "count_segment_wall_s": count_phase_wall_s,
+            "count_segment_cpu_s": cpu_s,
+            "count_segment_cpu_over_wall": if count_phase_wall_s > 0.0 { cpu_s / count_phase_wall_s } else { 0.0 },
+            "write_segment_wall_s": write_phase_wall_s,
+            "write_segment_over_total_wall": if total_wall > 0.0 { write_phase_wall_s / total_wall } else { 0.0 },
+            "commit_fsync_wall_s": commit_wall_s,
+            "serial_write_tail_s": serial_tail_s,
+            "serial_write_over_total_wall": if total_wall > 0.0 { serial_tail_s / total_wall } else { 0.0 },
+            "serial_write_conservative_over_total_wall": if total_wall > 0.0 { serial_tail_s / total_wall } else { 0.0 },
+            "total_wall_s": total_wall,
+            "spill_bytes": 0,
+            "estimated_peak_bytes": peak_rss_bytes_estimate(),
+            "total_kmers": stats.total_kmers,
+            "unique_kmers": stats.unique_kmers,
+            "threads": params.threads,
+            "pipeline_stage": {
+                "skipped_windows": stats.skipped_windows,
+                "pass1_wall_s": stats.pass1_wall_s,
+                "worker_incr_s": stats.sort_wall_s,
+                "counting_peak_rss_kib": stats.pass1_rss_kib
+            },
+            "sorted_write_stage": sw_json,
+        });
+        eprintln!("RUSTKMER_TIMING_JSON={}", payload);
+    }
+
+    Ok(true)
 }
 
 /// Sort `(key, count)` pairs ascending by the numeric encoded key, in place
