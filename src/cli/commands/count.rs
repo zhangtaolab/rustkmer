@@ -337,19 +337,35 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                 }
             }
 
-            // Compute input SHA-256 provenance synchronously on the main thread: avoids spawning
-            // extra OS threads that would violate the PROF-02 counting-thread budget contract.
-            let v3_digest_handle: Option<Vec<crate::database::format_v3::V3InputDigest>> =
-                if format.as_str() == "binary"
-                    && eff_format_version == 3
-                    && output.as_deref().is_some_and(|o| o != "-")
-                {
-                    Some(crate::database::format_v3::sha256_and_size_of_files(
+            // Input SHA-256 provenance overlap: compute on existing global rayon pool workers while
+            // counting runs on the main thread so hashing and extra file reads overlap with counting.
+            // Never spawn OS threads (`rayon::spawn` uses existing pool workers). For threads == 1,
+            // compute synchronously before counting to keep exact `main + 1 rayon worker` OS threads.
+            let need_v3_digests = format.as_str() == "binary"
+                && eff_format_version == 3
+                && output.as_deref().is_some_and(|o| o != "-");
+            let mut v3_digest_handle: Option<Vec<crate::database::format_v3::V3InputDigest>> = None;
+            let mut v3_digest_rx: Option<
+                std::sync::mpsc::Receiver<
+                    ProcessingResult<Vec<crate::database::format_v3::V3InputDigest>>,
+                >,
+            > = None;
+            if need_v3_digests {
+                if resolved_threads <= 1 {
+                    v3_digest_handle = Some(crate::database::format_v3::sha256_and_size_of_files(
                         &files_to_process,
-                    )?)
+                    )?);
                 } else {
-                    None
-                };
+                    let digest_paths = files_to_process.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    rayon::spawn(move || {
+                        let res =
+                            crate::database::format_v3::sha256_and_size_of_files(&digest_paths);
+                        let _ = tx.send(res);
+                    });
+                    v3_digest_rx = Some(rx);
+                }
+            }
 
             let start_time = Instant::now();
             let timing_enabled = std::env::var_os("RUSTKMER_TIMING_JSON").is_some();
@@ -406,6 +422,13 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                     eprintln!("  Unique k-mers found: {}", file_stats.stats.unique_kmers);
                     eprintln!("  Elapsed time: {:.2} seconds", elapsed);
                 }
+            }
+
+            if let Some(rx) = v3_digest_rx.take() {
+                let digests = rx
+                    .recv()
+                    .map_err(|_| ProcessingError::new("input digest task dropped sender"))??;
+                v3_digest_handle = Some(digests);
             }
 
             let count_result = engine.finish().map_err(|e| {
