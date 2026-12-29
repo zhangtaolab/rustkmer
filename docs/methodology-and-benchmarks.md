@@ -38,7 +38,7 @@
 
 ## 3. `profile` 基因组谱模型与 `query --per-read` 定义
 
-- **模型参数**：拟合二倍体/多倍体混合模型，估计单倍体有效覆盖 `lambda`（`--lambda` 参数物理意义是初始单倍体有效覆盖初值 `lambda0`，**不是二倍体纯合峰均值深度**——纯合峰位于约 `2λ`）、负二项过散参数（`--bias`）、杂合度与重复度以及单倍体长度 `haploid_length`（`estimates.haploid_length.estimate`）。
+- **模型参数**：拟合二倍体/多倍体混合模型，估计单倍体有效覆盖 `lambda`（`--lambda` 参数物理意义是初始单倍体有效覆盖初值 `lambda0`，**不是二倍体纯合峰均值深度**——纯合峰位于约 `2λ`）、负二项过散参数（`--bias`）、杂合度与重复度以及单倍体长度 `genome_haploid_length`（`estimates.genome_haploid_length.estimate`，同时含 `min`/`max` 区间）。
 - **列序与截断护栏**：默认 `--hist-format rk-jf` 期望 `coverage<TAB>frequency`（第一列单调递增覆盖度）；若误传 meryl 列序（`frequency` 在前）导致首列非单调，`profile` 返回 `rc=4`（`INPUT_INVALID`）并提示 `--hist-format meryl`。检测 FastK 32,767 堆积截断与尾部截断并在报告中设 `histogram_truncation_suspected`。
 - **可靠性与退出码**：G1–G8 统计可识别性护栏（Jacobian 秩、置信区间宽度、多起点折叠盆地不一致、跨轮 CV、错误 k-mer 质量占比 `>10%` 等）将不可靠拟合降级为 `grade=low` 或 `degenerate`。默认此时返回 `rc=6` 但**完整原子写入报告**；传 `--write-low-confidence` 时返回 `rc=8` 写出相同报告。自动化对拍使用 `--write-low-confidence` 确保低置信样本的完整 `report.json` 同样被纳入一致性统计而不是被当作运行失败丢弃。
 - **`query --per-read`**：对输入 FASTA/FASTQ 逐 read 流式计算 `read_id`、`total_valid_windows`（仅含 ACGT、不含 `N` 的 `k` 长度窗口数）、`matched_windows`（计数 `>= --per-read-min-count` 的窗口数）、`matched_fraction`（`matched / total_valid`）、`mean_count`（窗口 count 总和 `/ total_valid`）；`total_valid_windows == 0` 时两个比值均为 `0.0`。
@@ -81,3 +81,16 @@
 - `.jf` 写出使用 RK 生成的线性矩阵映射 `columns` 排序，Jellyfish 原生 reader 按同样公式重排验证可无损读回，但不同 writer 生成的 `.jf` 物理键序可以不同（格式不要求统一哈希种子），因此跨文件字节哈希只在同一 writer 配置下比较。
 - RK `profile` 支持 `ploidy ∈ 1..=6`，官方 GenomeScope 2.0 显式参数同样支持 `p ∈ 1..=6`；高于 6 倍的真实多倍体（如八倍体栽培草莓）按上限内模型近似对照并在一致性报告中明确注明。
 - `dump --format fasta` 与序列级文本导出不是计数无损格式；无损互导请用 `convert`。
+
+---
+
+## 8. 归档数据文件与复现锚点
+
+所有门禁与基准数值均由 `scripts/bench/render_report.py` 或专用报告脚本从以下归档 JSON 机械渲染（不在文档中手工誊抄数值）：
+
+| 归档 JSON | 内容 | 对应报告章节 / 文档 |
+|---|---|---|
+| `scripts/bench/baselines/p22_l1_final_gates.json` | `1.0.0` release 二进制同机同口径重跑全部 10 个 P20 退出 section 的原始汇总、`hard_gate_summary` 13 项硬门禁与 stretch 项、二进制 SHA-256 与 commit 号 | `docs/benchmark-report.md` 第 9 节 |
+| `scripts/bench/baselines/p22_a4_modes_x86_64.json` / `p22_a4_modes_aarch64.json` | 两端各自原生 CPU（`x86_64` GitHub 原生 runner / `aarch64` 本机安静环境）上的 A4 双内存模式计时臂与 `count_pass` 核验明细 | `docs/benchmark-report.md` 第 8 节（8.1 / 8.2 分表） |
+| `scripts/bench/baselines/p22_species_consistency.json` | 11 个公开 SRA 真实物种同输入 GenomeScope 2.0 / Smudgeplot 0.4.0 与 RK 对拍的逐工具 rc、超时/拒判状态、解析参数、输入 SHA-256 与预注册一致性标签 | `docs/species-consistency-report.md`（支持 `--render-only` 离线字节级重渲染） |
+| `scripts/bench/baselines/p22_conda_channel_4platform_verify.json` | 自有 conda channel 四平台（`linux-64`、`linux-aarch64`、`osx-arm64`、`osx-64`）`micromamba install` 断网/隔离实测与 oracle 对拍报告、包 SHA-256 以及 5 个 target Release 归档校验结果 | A1 兜底安装证据（公开上传远端 channel 前须经授权） |

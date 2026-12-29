@@ -564,9 +564,14 @@ def render_markdown(data: dict) -> str:
             gs = (pr.get("genomescope") or {}).get("parsed") or {}
             rk = pr.get("rustkmer") or {}
             warn_txt = "；".join(str(w) for w in (rk.get("warnings") or [])) or "无"
+            gs_obj = pr.get("genomescope") or {}
+            if gs_obj.get("timed_out") or gs_obj.get("status") == "timeout":
+                gs_desc = "官方 `genomescope2` 在 1200s 上限超时未产出长度估计"
+            else:
+                gs_desc = f"GenomeScope `{gs.get('haploid_length_mbp')} Mbp`（原始范围 `{((gs.get('raw') or {}).get('haploid_length_range')) or '—'}`，kcov=`{_fmt(gs.get('kcov'))}`，model_fit=`{gs.get('model_fit')}`）"
             lines.append(
-                f"- **Profile 一致性 `{pr.get('consistency_label')}`**（长度相对差 `{pr.get('length_rel_diff')}`）：RK 单倍体长度 `{(rk.get('haploid_length_bp') or 0)/1e6:.3f} Mbp`（λ=`{_fmt(rk.get('lambda'))}`，grade=`{rk.get('grade')}`，model_fit(all/full)=`{rk.get('model_fit_all')}`/`{rk.get('model_fit_full')}`），"
-                f"GenomeScope `{gs.get('haploid_length_mbp')} Mbp`（原始范围 `{((gs.get('raw') or {}).get('haploid_length_range')) or '—'}`，kcov=`{_fmt(gs.get('kcov'))}`，model_fit=`{gs.get('model_fit')}`）。"
+                f"- **Profile 一致性 `{pr.get('consistency_label')}`**（长度相对差 `{pr.get('length_rel_diff')}`）：RK 单倍体长度 `{(rk.get('haploid_length_bp') or 0)/1e6:.3f} Mbp`（λ=`{_fmt(rk.get('lambda'))}`，grade=`{rk.get('grade')}`，model_fit(all/full)=`{_fmt(rk.get('model_fit_all'))}`/`{_fmt(rk.get('model_fit_full'))}`），"
+                f"{gs_desc}。"
             )
             lines.append(f"  - RK 可靠性/告警说明：`{warn_txt}`")
             if pr.get("consistency_label") == "consistent":
@@ -597,10 +602,16 @@ def render_markdown(data: dict) -> str:
                 f"- **Smudgeplot 一致性 `{sm.get('consistency_label')}`**：官方 1n 覆盖推断 `{_fmt(off.get('inferred_lambda_cov'))}`、主 smudge `{off.get('dominant_smudge')}`（占比 `{_fmt(off.get('dominant_smudge_fraction'))}`，全部结构 `{off.get('smudges')}`）；"
                 f"RK λ=`{_fmt(rk.get('lambda'))}`、主拷贝数 `{rk.get('dominant_copy_number')}`（占比 `{_fmt(rk.get('dominant_fraction'))}`）。"
             )
-            lines.append(
-                "  - 解释：官方 `smudgeplot.py all` 按默认参数执行局部聚合误差掩蔽加最小中心度网格算法（两边统一覆盖窗口 `6..150`），而 RK 采用 fishnet/局部峰值结构与浮点三段窗口中心度细化；"
-                "当基因组误差 k-mer 较多或低覆盖时，两者的误差掩蔽边界与中心度目标函数差异会使 λ 网格极小点移动；RK 的 `dominant_copy_number` 按拷贝数结构归类，官方 `smudge` 字符串按亚基因组组合标记（例如二倍体 `AB` 对应 `dominant_copy_number=2`），命名粒度不同但物理含义对应。"
-            )
+            if sm.get("consistency_label") == "official_no_estimate":
+                lines.append(
+                    "  - 解释（官方主动拒判，非工具崩溃）：官方 `smudgeplot.py all` 正常执行完成（rc=0），但在误差掩蔽后判定输入覆盖对中误差 k-mer 比例过高、不满足官方可信推断条件，官方 stderr 明确输出 `not trusting coverage inference` 并置 `Inferred coverage: 0`（空 smudge 列表）。"
+                    f"RK `smudgeplot` 在同一输入上继续给出模型估计（λ=`{_fmt(rk.get('lambda'))}`，对应主结构比例 `{_fmt(rk.get('dominant_fraction'))}`）且其 `report.json` 同样携带可靠性告警。此案例如实展示官方工具在低信噪比/极高重复或多倍体数据上的拒判边界与 RK 的行为差异，不计作一致。"
+                )
+            else:
+                lines.append(
+                    "  - 解释：官方 `smudgeplot.py all` 按默认参数执行局部聚合误差掩蔽加最小中心度网格算法（两边统一覆盖窗口 `6..150`），而 RK 采用 fishnet/局部峰值结构与浮点三段窗口中心度细化；"
+                    "当基因组误差 k-mer 较多或低覆盖时，两者的误差掩蔽边界与中心度目标函数差异会使 λ 网格极小点移动；RK 的 `dominant_copy_number` 按拷贝数结构归类，官方 `smudge` 字符串按亚基因组组合标记（例如二倍体 `AB` 对应 `dominant_copy_number=2`），命名粒度不同但物理含义对应。"
+                )
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
 
