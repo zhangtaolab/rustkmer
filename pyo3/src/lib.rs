@@ -14,6 +14,7 @@
 use pyo3::prelude::*;
 
 // Module declarations
+mod algebra_py;
 mod counter;
 mod database;
 mod errors;
@@ -51,6 +52,9 @@ fn pyrustkmer(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyPrefixQueryMetrics>()?;
     m.add_class::<PyFormatter>()?;
     m.add_class::<RustKmerError>()?;
+    m.add_function(wrap_pyfunction!(algebra_py::algebra, m)?)?;
+    m.add_function(wrap_pyfunction!(algebra_py::algebra_similarity, m)?)?;
+    m.add_function(wrap_pyfunction!(algebra_py::filter_expr, m)?)?;
     // Phase 9: `add` appends the name to `__all__`, which the maturin shim
     // star-imports, so `pyrustkmer.__version__` exists on rebuilt extensions
     // only. That makes it the stale-`.so` tripwire asserted by test_version.py.

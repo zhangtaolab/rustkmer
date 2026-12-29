@@ -354,6 +354,167 @@ fn py_invalid(e: rustkmer::error::ProcessingError) -> PyErr {
     PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string())
 }
 
+fn py_invalid_str(msg: String) -> PyErr {
+    PyErr::new::<pyo3::exceptions::PyValueError, _>(msg)
+}
+
+struct TempFileCleanup(Vec<PathBuf>);
+
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn is_v3_rkdb_file(path: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 6];
+    match f.read_exact(&mut head) {
+        Ok(()) => Ok(&head[0..4] == b"RKDB" && u16::from_le_bytes([head[4], head[5]]) == 3),
+        Err(_) => Ok(false),
+    }
+}
+
+fn run_py_merge(
+    input_paths: &[PathBuf],
+    output_path: &Path,
+    config: &MergeConfig,
+    format_version: Option<u8>,
+) -> Result<(), String> {
+    if format_version == Some(3) {
+        use rustkmer::algebra::{execute_to_path, ExecConfig, Expr, NaryOp, OutputConfig};
+        use rustkmer::io::atomic::OverwritePolicy;
+        let args = input_paths.iter().map(Expr::db).collect();
+        let expr = Expr::nary(NaryOp::Sum, args);
+        let out_cfg = OutputConfig {
+            format_version: Some(3),
+            overwrite: OverwritePolicy::AllowOverwrite,
+        };
+        execute_to_path(
+            &expr,
+            output_path,
+            &ExecConfig::default(),
+            &out_cfg,
+            "pyrustkmer-merge",
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut cleanup = TempFileCleanup(Vec::new());
+    let mut effective_inputs = Vec::with_capacity(input_paths.len());
+    for p in input_paths {
+        if is_v3_rkdb_file(p)? {
+            use rustkmer::database::format::RKDatabase;
+            use rustkmer::database::format_v3::V3FileReader;
+            use std::io::BufWriter;
+            let reader = V3FileReader::open(p).map_err(|e| e.to_string())?;
+            let mut pairs_u32 = Vec::new();
+            reader
+                .for_each_entry(|k, c| {
+                    let cu = u32::try_from(c).map_err(|_| {
+                        rustkmer::ProcessingError::overflow(
+                            "v3 count exceeds u32 range for v2 merge output; pass format_version=3",
+                        )
+                    })?;
+                    pairs_u32.push((k, cu));
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+            let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp_path = std::env::temp_dir().join(format!(
+                "pyrustkmer-merge-v2in-{}-{}.rkdb",
+                std::process::id(),
+                seq
+            ));
+            cleanup.0.push(tmp_path.clone());
+            let db = RKDatabase::from_sorted_kmer_pairs(
+                pairs_u32,
+                reader.header().kmer_size as u8,
+                reader.header().is_canonical(),
+            )
+            .map_err(|e| e.to_string())?;
+            let f = File::create(&tmp_path).map_err(|e| e.to_string())?;
+            let mut bw = BufWriter::new(f);
+            db.write_to(&mut bw).map_err(|e| e.to_string())?;
+            use std::io::Write;
+            bw.flush().map_err(|e| e.to_string())?;
+            effective_inputs.push(tmp_path);
+        } else {
+            effective_inputs.push(p.clone());
+        }
+    }
+    RKDatabase::merge_databases_to_path(&effective_inputs, config, output_path)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Copy)]
+enum ExportKind {
+    Tsv,
+    Json,
+    Csv,
+}
+
+fn py_export_str(msg: String) -> PyErr {
+    if let Some(rest) = msg.strip_prefix("OPEN:") {
+        PyErr::new::<pyo3::exceptions::PyPermissionError, _>(rest.to_owned())
+    } else {
+        PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(msg)
+    }
+}
+
+fn export_pairs_sync(
+    reader: &DatabaseReader,
+    start: u64,
+    end: u64,
+    k: usize,
+    _total: u64,
+    output_path: &Path,
+    kind: ExportKind,
+) -> Result<u64, String> {
+    let output_file = File::create(output_path)
+        .map_err(|e| format!("OPEN:Cannot create output file '{}': {}", output_path.display(), e))?;
+    let mut writer = BufWriter::with_capacity(1024 * 1024, output_file);
+    let mut exported: u64 = 0;
+    if matches!(kind, ExportKind::Json) {
+        writeln!(writer, "[").map_err(|e| format!("Failed to write to file: {}", e))?;
+    } else if matches!(kind, ExportKind::Csv) {
+        writeln!(writer, "kmer,count").map_err(|e| format!("Failed to write to file: {}", e))?;
+    }
+    for idx in start..end {
+        let entry = reader.entry_at(idx).map_err(|e| e.to_string())?;
+        let dna = decode_kmer_u128(entry.kmer, k);
+        match kind {
+            ExportKind::Tsv => {
+                writeln!(writer, "{}\t{}", dna, entry.count)
+            }
+            ExportKind::Json => {
+                let comma = if exported > 0 { "," } else { "" };
+                writeln!(
+                    writer,
+                    "{}  {{\"kmer\": \"{}\", \"count\": {}}}",
+                    comma, dna, entry.count
+                )
+            }
+            ExportKind::Csv => writeln!(writer, "{},{}", dna, entry.count),
+        }
+        .map_err(|e| format!("Failed to write to file: {}", e))?;
+        exported += 1;
+    }
+    if matches!(kind, ExportKind::Json) {
+        writeln!(writer, "\n]").map_err(|e| format!("Failed to write to file: {}", e))?;
+    }
+    writer
+        .flush()
+        .map_err(|e| format!("Failed to flush output file: {}", e))?;
+    Ok(exported)
+}
+
 /// High-performance k-mer database Python handle backed by a unified core reader.
 #[pyclass]
 pub struct PyDatabase {
@@ -388,12 +549,8 @@ impl PyDatabase {
         (start, end.max(start))
     }
 
-    fn query_result_for(&self, kmer: &str) -> PyResult<PyQueryResult> {
-        let count = self
-            .reader
-            .query_kmer(kmer)
-            .map_err(py_invalid)?
-            .unwrap_or(0);
+    fn query_result_inner(reader: &DatabaseReader, kmer: &str) -> Result<PyQueryResult, String> {
+        let count = reader.query_kmer(kmer).map_err(|e| e.to_string())?.unwrap_or(0);
         Ok(PyQueryResult {
             kmer: kmer.to_ascii_uppercase(),
             count,
@@ -401,7 +558,10 @@ impl PyDatabase {
         })
     }
 
-    fn prefix_result_for(&self, prefix: &str) -> PyResult<PyPrefixQueryResult> {
+    fn prefix_result_inner(
+        reader: &DatabaseReader,
+        prefix: &str,
+    ) -> Result<PyPrefixQueryResult, String> {
         let t = Instant::now();
         let ReaderPrefixResult {
             matches,
@@ -409,7 +569,7 @@ impl PyDatabase {
             end_index,
             block_size,
             is_sorted,
-        } = self.reader.query_prefix(prefix).map_err(py_invalid)?;
+        } = reader.query_prefix(prefix).map_err(|e| e.to_string())?;
         let total_matches = matches.len();
         let map: HashMap<String, u64> = matches.into_iter().collect();
         Ok(PyPrefixQueryResult {
@@ -423,23 +583,25 @@ impl PyDatabase {
         })
     }
 
-    fn fuzzy_result_for(&self, pattern: &str, max_mutations: u32) -> PyResult<PyFuzzyResult> {
+    fn fuzzy_result_inner(
+        reader: &DatabaseReader,
+        k: usize,
+        pattern: &str,
+        max_mutations: u32,
+    ) -> Result<PyFuzzyResult, String> {
         let query_upper = pattern.to_ascii_uppercase();
-        let k = self.header.kmer_size as usize;
         if query_upper.len() != k {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            return Err(format!(
                 "Pattern length {} does not match database k-mer size {}",
                 query_upper.len(),
                 k
-            )));
+            ));
         }
         if !query_upper
             .chars()
             .all(|c| matches!(c, 'A' | 'T' | 'C' | 'G' | 'N'))
         {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                "Pattern contains invalid characters (only A,T,C,G,N allowed)".to_string(),
-            ));
+            return Err("Pattern contains invalid characters (only A,T,C,G,N allowed)".to_string());
         }
         let fq = FuzzyQuery::with_params(
             &query_upper,
@@ -450,9 +612,9 @@ impl PyDatabase {
             1000,
         );
         let t = Instant::now();
-        let data = self.reader.fuzzy_query(&fq).map_err(|e| {
-            PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("Fuzzy query failed: {}", e))
-        })?;
+        let data = reader
+            .fuzzy_query(&fq)
+            .map_err(|e| format!("Fuzzy query failed: {}", e))?;
         let ms = t.elapsed().as_millis() as u64;
         Ok(fuzzy_data_to_py(
             &query_upper,
@@ -472,13 +634,23 @@ impl PyDatabase {
     ) -> PyResult<Py<PyList>> {
         let (start, end) = self.page_bounds(offset, limit);
         let k = self.header.kmer_size as usize;
+        let reader = self.reader.clone();
+        let rows: Vec<(u128, u64)> = py
+            .detach(move || {
+                let mut out = Vec::with_capacity((end - start) as usize);
+                for idx in start..end {
+                    let entry = reader.entry_at(idx).map_err(|e| e.to_string())?;
+                    out.push((entry.kmer, entry.count));
+                }
+                Ok(out)
+            })
+            .map_err(|msg: String| PyErr::new::<pyo3::exceptions::PyValueError, _>(msg))?;
         let py_list = PyList::empty(py);
-        for idx in start..end {
-            let entry = self.reader.entry_at(idx).map_err(py_invalid)?;
+        for (kmer, count) in rows {
             let item = PyQueryResult {
-                kmer: decode_kmer_u128(entry.kmer, k),
-                count: entry.count,
-                found: entry.count > 0,
+                kmer: decode_kmer_u128(kmer, k),
+                count,
+                found: count > 0,
             };
             py_list.append(Py::new(py, item)?)?;
         }
@@ -491,19 +663,19 @@ impl PyDatabase {
     /// Open a `.rkdb` database. `path` accepts `str` or `os.PathLike`; default mode is `Preload`.
     #[new]
     #[pyo3(signature = (path, load_mode=LoadMode::Preload))]
-    fn new(path: PathBuf, load_mode: LoadMode) -> PyResult<Self> {
+    fn new(py: Python<'_>, path: PathBuf, load_mode: LoadMode) -> PyResult<Self> {
         if !path.exists() {
             return Err(PyErr::new::<pyo3::exceptions::PyFileNotFoundError, _>(
                 format!("Database file not found: {}", path.display()),
             ));
         }
         let preload = matches!(load_mode, LoadMode::Preload);
-        let reader = DatabaseReader::open(&path, preload).map_err(|e| {
-            PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                "Failed to load database: {}",
-                e
-            ))
-        })?;
+        let path_buf = path.clone();
+        let reader = py
+            .detach(move || DatabaseReader::open(&path_buf, preload).map_err(|e| e.to_string()))
+            .map_err(|e: String| {
+                PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("Failed to load database: {}", e))
+            })?;
         let header = reader.header().clone();
         Ok(Self {
             path: path.to_string_lossy().into_owned(),
@@ -524,13 +696,13 @@ impl PyDatabase {
     }
 
     #[pyo3(signature = (kmer))]
-    fn query(&self, kmer: &str) -> PyResult<PyQueryResult> {
-        self.query_result_for(kmer)
+    fn query(&self, py: Python<'_>, kmer: &str) -> PyResult<PyQueryResult> {
+        self.query_exact(py, kmer)
     }
 
     #[pyo3(signature = (kmers))]
-    fn query_batch(&self, kmers: Vec<String>) -> PyResult<HashMap<String, PyQueryResult>> {
-        self.query_exact_batch(kmers)
+    fn query_batch(&self, py: Python<'_>, kmers: Vec<String>) -> PyResult<HashMap<String, PyQueryResult>> {
+        self.query_exact_batch(py, kmers)
     }
 
     fn get_stats(&self) -> PyDatabaseStats {
@@ -607,8 +779,8 @@ impl PyDatabase {
         self.header.canonical
     }
 
-    fn exists(&self, kmer: &str) -> PyResult<bool> {
-        Ok(self.query_result_for(kmer)?.found)
+    fn exists(&self, py: Python<'_>, kmer: &str) -> PyResult<bool> {
+        Ok(self.query_exact(py, kmer)?.found)
     }
 
     #[pyo3(signature = (limit=None, offset=0))]
@@ -622,24 +794,29 @@ impl PyDatabase {
     }
 
     #[pyo3(signature = (prefix))]
-    fn extract_by_prefix(&self, prefix: &str) -> PyResult<HashMap<String, u64>> {
-        Ok(self
-            .reader
-            .query_prefix(prefix)
-            .map_err(py_invalid)?
-            .matches
-            .into_iter()
-            .collect())
+    fn extract_by_prefix(&self, py: Python<'_>, prefix: &str) -> PyResult<HashMap<String, u64>> {
+        let reader = self.reader.clone();
+        let p = prefix.to_owned();
+        py.detach(move || {
+            reader
+                .query_prefix(&p)
+                .map(|r| r.matches.into_iter().collect())
+                .map_err(|e| e.to_string())
+        })
+        .map_err(py_invalid_str)
     }
 
     #[pyo3(signature = (pattern))]
-    fn extract_by_pattern(&self, pattern: &str) -> PyResult<HashMap<String, u64>> {
-        Ok(self
-            .reader
-            .query_pattern(pattern)
-            .map_err(py_invalid)?
-            .into_iter()
-            .collect())
+    fn extract_by_pattern(&self, py: Python<'_>, pattern: &str) -> PyResult<HashMap<String, u64>> {
+        let reader = self.reader.clone();
+        let pat = pattern.to_owned();
+        py.detach(move || {
+            reader
+                .query_pattern(&pat)
+                .map(|m| m.into_iter().collect())
+                .map_err(|e| e.to_string())
+        })
+        .map_err(py_invalid_str)
     }
 
     #[pyo3(signature = (pattern))]
@@ -648,38 +825,42 @@ impl PyDatabase {
     }
 
     #[pyo3(signature = (prefix))]
-    fn query_prefix_optimized(&self, prefix: &str) -> PyResult<PyPrefixQueryResult> {
-        self.prefix_result_for(prefix)
+    fn query_prefix_optimized(&self, py: Python<'_>, prefix: &str) -> PyResult<PyPrefixQueryResult> {
+        self.query_prefix(py, prefix)
     }
 
     #[pyo3(signature = (prefixes))]
-    fn query_prefix_batch(&self, prefixes: Vec<String>) -> PyResult<Vec<PyPrefixQueryResult>> {
-        prefixes.iter().map(|p| self.prefix_result_for(p)).collect()
+    fn query_prefix_batch(&self, py: Python<'_>, prefixes: Vec<String>) -> PyResult<Vec<PyPrefixQueryResult>> {
+        let reader = self.reader.clone();
+        py.detach(move || -> Result<Vec<PyPrefixQueryResult>, String> {
+            prefixes
+                .iter()
+                .map(|p| Self::prefix_result_inner(&reader, p))
+                .collect()
+        })
+        .map_err(py_invalid_str)
     }
 
     #[pyo3(signature = (pattern))]
-    fn query_hybrid(&self, pattern: &str) -> PyResult<HashMap<String, u64>> {
-        Ok(self
-            .reader
-            .query_pattern(pattern)
-            .map_err(py_invalid)?
-            .into_iter()
-            .collect())
+    fn query_hybrid(&self, py: Python<'_>, pattern: &str) -> PyResult<HashMap<String, u64>> {
+        self.extract_by_pattern(py, pattern)
     }
 
     #[pyo3(signature = (patterns))]
-    fn query_hybrid_batch(&self, patterns: Vec<String>) -> PyResult<Vec<HashMap<String, u64>>> {
-        patterns
-            .iter()
-            .map(|p| {
-                Ok(self
-                    .reader
-                    .query_pattern(p)
-                    .map_err(py_invalid)?
-                    .into_iter()
-                    .collect())
-            })
-            .collect()
+    fn query_hybrid_batch(&self, py: Python<'_>, patterns: Vec<String>) -> PyResult<Vec<HashMap<String, u64>>> {
+        let reader = self.reader.clone();
+        py.detach(move || -> Result<Vec<HashMap<String, u64>>, String> {
+            patterns
+                .iter()
+                .map(|p| {
+                    reader
+                        .query_pattern(p)
+                        .map(|m| m.into_iter().collect())
+                        .map_err(|e| e.to_string())
+                })
+                .collect()
+        })
+        .map_err(py_invalid_str)
     }
 
     fn parse_pattern_string(&self, pattern: &str) -> PyResult<HashMap<String, String>> {
@@ -687,33 +868,47 @@ impl PyDatabase {
     }
 
     #[pyo3(signature = (pattern, max_mutations=0))]
-    fn fuzzy_query(&self, pattern: &str, max_mutations: u32) -> PyResult<PyFuzzyResult> {
-        self.fuzzy_result_for(pattern, max_mutations)
+    fn fuzzy_query(&self, py: Python<'_>, pattern: &str, max_mutations: u32) -> PyResult<PyFuzzyResult> {
+        self.query_fuzzy(py, pattern, max_mutations)
     }
 
     #[pyo3(signature = (kmer))]
-    fn query_exact(&self, kmer: &str) -> PyResult<PyQueryResult> {
-        self.query_result_for(kmer)
+    fn query_exact(&self, py: Python<'_>, kmer: &str) -> PyResult<PyQueryResult> {
+        let reader = self.reader.clone();
+        let kmer_owned = kmer.to_owned();
+        py.detach(move || Self::query_result_inner(&reader, &kmer_owned))
+            .map_err(py_invalid_str)
     }
 
     #[pyo3(signature = (kmers))]
-    fn query_exact_batch(&self, kmers: Vec<String>) -> PyResult<HashMap<String, PyQueryResult>> {
-        let mut out = HashMap::with_capacity(kmers.len());
-        for k in kmers {
-            let r = self.query_result_for(&k)?;
-            out.insert(k, r);
-        }
-        Ok(out)
+    fn query_exact_batch(&self, py: Python<'_>, kmers: Vec<String>) -> PyResult<HashMap<String, PyQueryResult>> {
+        let reader = self.reader.clone();
+        py.detach(move || {
+            let mut out = HashMap::with_capacity(kmers.len());
+            for k in kmers {
+                let r = Self::query_result_inner(&reader, &k)?;
+                out.insert(k, r);
+            }
+            Ok(out)
+        })
+        .map_err(py_invalid_str)
     }
 
     #[pyo3(signature = (pattern, max_mutations=0))]
-    fn query_fuzzy(&self, pattern: &str, max_mutations: u32) -> PyResult<PyFuzzyResult> {
-        self.fuzzy_result_for(pattern, max_mutations)
+    fn query_fuzzy(&self, py: Python<'_>, pattern: &str, max_mutations: u32) -> PyResult<PyFuzzyResult> {
+        let reader = self.reader.clone();
+        let k = self.header.kmer_size as usize;
+        let pat = pattern.to_owned();
+        py.detach(move || Self::fuzzy_result_inner(&reader, k, &pat, max_mutations))
+            .map_err(py_invalid_str)
     }
 
     #[pyo3(signature = (prefix))]
-    fn query_prefix(&self, prefix: &str) -> PyResult<PyPrefixQueryResult> {
-        self.prefix_result_for(prefix)
+    fn query_prefix(&self, py: Python<'_>, prefix: &str) -> PyResult<PyPrefixQueryResult> {
+        let reader = self.reader.clone();
+        let p = prefix.to_owned();
+        py.detach(move || Self::prefix_result_inner(&reader, &p))
+            .map_err(py_invalid_str)
     }
 
     #[pyo3(signature = (limit=None, offset=0))]
@@ -744,13 +939,23 @@ impl PyDatabase {
     ///     FileNotFoundError: If an input database file does not exist.
     ///     RuntimeError: If the underlying merge or output write fails.
     #[staticmethod]
-    #[pyo3(signature = (databases, output, *, max_memory=None, merge_mode="auto".to_string()))]
+    #[pyo3(signature = (databases, output, *, max_memory=None, merge_mode="auto".to_string(), format_version=None))]
     fn merge(
+        py: Python<'_>,
         databases: Vec<String>,
         output: String,
         max_memory: Option<String>,
         merge_mode: String,
+        format_version: Option<u8>,
     ) -> PyResult<()> {
+        if let Some(v) = format_version {
+            if v != 2 && v != 3 {
+                return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                    "format_version must be 2 or 3, got {}",
+                    v
+                )));
+            }
+        }
         use std::path::PathBuf as Pb;
 
         if databases.is_empty() {
@@ -793,8 +998,9 @@ impl PyDatabase {
             merge_mode,
             ..defaults
         };
-        let output_path = Path::new(&output);
-        RKDatabase::merge_databases_to_path(&input_paths, &config, output_path).map_err(|e| {
+        let output_path = PathBuf::from(output);
+        py.detach(move || run_py_merge(&input_paths, &output_path, &config, format_version))
+        .map_err(|e: String| {
             PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
                 "Merge operation failed: {}",
                 e
@@ -812,6 +1018,16 @@ impl PyDatabase {
         offset: usize,
         progress_callback: Option<Py<pyo3::types::PyAny>>,
     ) -> PyResult<u64> {
+        if progress_callback.is_none() {
+            let reader = self.reader.clone();
+            let total = self.header.total_kmers;
+            let k = self.header.kmer_size as usize;
+            let (start, end) = self.page_bounds(offset, limit);
+            let path_buf = output_path.clone();
+            return py
+                .detach(move || export_pairs_sync(&reader, start, end, k, total, &path_buf, ExportKind::Tsv))
+                .map_err(py_export_str);
+        }
         let output_file = File::create(&output_path).map_err(|e| {
             PyErr::new::<pyo3::exceptions::PyPermissionError, _>(format!(
                 "Cannot create output file '{}': {}",
@@ -857,6 +1073,16 @@ impl PyDatabase {
         offset: usize,
         progress_callback: Option<Py<pyo3::types::PyAny>>,
     ) -> PyResult<u64> {
+        if progress_callback.is_none() {
+            let reader = self.reader.clone();
+            let total = self.header.total_kmers;
+            let k = self.header.kmer_size as usize;
+            let (start, end) = self.page_bounds(offset, limit);
+            let path_buf = output_path.clone();
+            return py
+                .detach(move || export_pairs_sync(&reader, start, end, k, total, &path_buf, ExportKind::Json))
+                .map_err(py_export_str);
+        }
         let output_file = File::create(&output_path).map_err(|e| {
             PyErr::new::<pyo3::exceptions::PyPermissionError, _>(format!(
                 "Cannot create output file '{}': {}",
@@ -920,6 +1146,16 @@ impl PyDatabase {
         offset: usize,
         progress_callback: Option<Py<pyo3::types::PyAny>>,
     ) -> PyResult<u64> {
+        if progress_callback.is_none() {
+            let reader = self.reader.clone();
+            let total = self.header.total_kmers;
+            let k = self.header.kmer_size as usize;
+            let (start, end) = self.page_bounds(offset, limit);
+            let path_buf = output_path.clone();
+            return py
+                .detach(move || export_pairs_sync(&reader, start, end, k, total, &path_buf, ExportKind::Csv))
+                .map_err(py_export_str);
+        }
         let output_file = File::create(&output_path).map_err(|e| {
             PyErr::new::<pyo3::exceptions::PyPermissionError, _>(format!(
                 "Cannot create output file '{}': {}",

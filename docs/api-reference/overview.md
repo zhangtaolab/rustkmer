@@ -381,15 +381,20 @@ If you're migrating from the CLI, here's a quick reference:
 | `rustkmer stats database.rkdb` | `PyDatabase("database.rkdb", LoadMode.Preload).get_stats()` |
 | `rustkmer dump database.rkdb` (pagination is Python-only) | `PyDatabase("database.rkdb", LoadMode.Preload).dump(limit=1000)` |
 | `rustkmer merge -i <DB1> <DB2> [...] -o merged.rkdb` | `PyDatabase.merge([...], "merged.rkdb")` |
+| `rustkmer algebra <EXPR> -o out.rkdb` | `algebra(expr, "out.rkdb", overwrite=True)` |
+| `rustkmer filter <EXPR> -i in.rkdb -o out.rkdb` | `filter_expr(expr, "in.rkdb", "out.rkdb", overwrite=True)` |
+| `rustkmer algebra 'similarity(...)'` | `algebra_similarity(a, b, metric="jaccard")` |
 
 For detailed migration guides, see the [User Guide](../user-guide/).
 
 ## Version History
 
-### Current Version (0.5.0)
-- Database query API (`PyDatabase`) with three load modes
+### Current Version (1.0.0)
+- Database query API (`PyDatabase`) with three load modes; queries, opens, dumps and non-callback exports release the GIL
+- Native in-process set algebra (`algebra`, `filter_expr`, `algebra_similarity`) with GIL released and atomic output
+- `PyCounter.save_database(path, format_version=3)` for native v3 `.rkdb` output (`format_version` defaults to `2` for byte-identity compatibility)
 - Fuzzy query with position-mutation support (`PyFuzzyQuery`)
 - Parallel k-mer counting with `PyCounter` (rayon, GIL released)
-- Bounded, streaming-capable `PyDatabase.merge()`
+- Bounded, streaming-capable `PyDatabase.merge()` accepting `.rkdb` v2 and v3 inputs (`format_version=3` optional)
 - Database export to text/JSON/CSV with progress callbacks
-- Native PyO3 extension module (`pyrustkmer`), Python 3.11+
+- Native PyO3 extension module (`pyrustkmer`), Python 3.10+

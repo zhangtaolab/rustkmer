@@ -114,9 +114,35 @@ results = db_preload.query_exact_batch(["ATCGATCGATCGATCG", "GGGGGGGGGGGGGGGGGGG
 print(f"Batch results: {len(results)} queries processed")
 ```
 
+## Native Set Algebra, Filtering & v3 Save
+
+All bindings below execute in-process through `rustkmer::algebra` (PyO3 native extension, no subprocesses) and release the GIL while running:
+
+```python
+from pyrustkmer import PyCounter, PyDatabase, algebra, filter_expr, algebra_similarity
+
+# PyCounter saves v2 by default (byte-identical to CLI v2); pass format_version=3 for compact u64 v3 output.
+counter = PyCounter(21, canonical=True)
+counter.add_sequence("ACGTACGTACGTACGTACGTACGT")
+counter.save_database("v3.rkdb", format_version=3)
+
+# Set algebra -> atomically written .rkdb (default overwrite=False raises FileExistsError if present)
+summary = algebra("intersect('a.rkdb', 'b.rkdb') | at-least(3)", "out.rkdb", format_version=3)
+# Returns: {'distinct_keys': ..., 'k': 21, 'canonical': True, 'format_version': 3}
+
+# Unary filter / arithmetic pipeline on one database
+filter_expr("greater-than(5) | decrease(2)", "out.rkdb", "filtered.rkdb", overwrite=True)
+
+# Exact rational similarity without materializing an output database
+ratio = algebra_similarity("a.rkdb", "b.rkdb", metric="jaccard")
+# Returns: {'num': '...', 'den': '...', 'value': ...}  (metrics: jaccard, weighted-jaccard, containment-a-in-b, containment-b-in-a)
+```
+
+Blocking database opens, batch/exact/prefix/pattern/fuzzy queries, dumps, non-callback exports and merges also release the GIL so Python worker threads can run concurrently.
+
 ## Unified Query API
 
-PyO3 0.4.1 introduces a unified query interface with consistent naming:
+The unified query interface provides consistent naming:
 
 ### Exact Query Methods
 ```python
