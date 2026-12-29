@@ -9,6 +9,7 @@ pub mod filtering;
 pub mod local;
 pub mod matrix;
 pub mod overflow;
+pub(crate) mod sha256_fast;
 pub mod soa_table;
 pub mod table;
 

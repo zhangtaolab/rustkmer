@@ -9,6 +9,7 @@
 //! and no worker.
 
 pub mod batch;
+pub(crate) mod binned_v3;
 pub mod engine;
 pub mod external_memory;
 pub mod partition;
