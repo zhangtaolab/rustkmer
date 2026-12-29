@@ -8,6 +8,7 @@ pub mod format;
 pub mod format_v3;
 pub mod index;
 pub mod jf_format;
+pub mod kff_format;
 pub mod kmc_format;
 pub mod memory;
 pub mod merge_config;

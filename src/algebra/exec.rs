@@ -457,7 +457,7 @@ fn read_header_facts(path: &Path) -> ProcessingResult<HeaderFacts> {
                 v2_total: 0,
             })
         }
-        DatabaseFileKind::Jellyfish | DatabaseFileKind::Kmc => {
+        DatabaseFileKind::Jellyfish | DatabaseFileKind::Kmc | DatabaseFileKind::Kff => {
             let summary = crate::database::pairs_io::read_db_summary_info(path).map_err(|e| {
                 invalid_io(&format!("invalid external header {}", path.display()), e)
             })?;
@@ -470,6 +470,9 @@ fn read_header_facts(path: &Path) -> ProcessingResult<HeaderFacts> {
                 v2_total: 0,
             })
         }
+        DatabaseFileKind::LargeK => Err(crate::error::ProcessingError::usage(
+            "algebra / set-algebra operations are not supported on large-k (k>64) databases; only default sum merge is supported",
+        )),
     }
 }
 

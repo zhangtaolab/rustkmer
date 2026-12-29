@@ -25,7 +25,7 @@ pub struct InfoArgs {
     #[arg(long = "json")]
     pub json: bool,
 
-    /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+    /// Database container format (auto sniffs .rkdb v2/v3, .jf, .kmc, .kff by magic/header)
     #[arg(long = "db-format", value_enum, default_value = "auto")]
     pub db_format: DbFormatArg,
 }
@@ -249,6 +249,56 @@ pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
             extra_text.push(("kmc_version".into(), format!("{:#x}", kh.kmc_version)));
             extra_text.push(("lut_prefix_len".into(), kh.lut_prefix_len.to_string()));
             extra_text.push(("signature_len".into(), kh.signature_len.to_string()));
+        }
+        DatabaseFileKind::Kff => {
+            let (kh, pairs) = crate::database::kff_format::read_kff_pairs(&args.database)?;
+            root.insert("format_version".into(), serde_json::json!(0));
+            root.insert("version".into(), serde_json::json!(0));
+            root.insert("kmer_size".into(), serde_json::json!(kh.k));
+            root.insert("canonical".into(), serde_json::json!(kh.canonical));
+            root.insert("sorted".into(), serde_json::json!(kh.ordered));
+            root.insert("total_distinct".into(), serde_json::json!(pairs.len()));
+            root.insert("total_kmers".into(), serde_json::json!(pairs.len()));
+            root.insert("codec".into(), serde_json::json!("none"));
+            root.insert("container_format".into(), serde_json::json!("kff"));
+            root.insert(
+                "kff_version".into(),
+                serde_json::json!(format!("{}.{}", kh.version_major, kh.version_minor)),
+            );
+            root.insert("counter_bytes".into(), serde_json::json!(kh.counter_size));
+            root.insert("min_count".into(), serde_json::json!(kh.min_count));
+            root.insert("max_count".into(), serde_json::json!(kh.max_count));
+            root.insert("file_size".into(), serde_json::json!(kh.file_size));
+            extra_text.push(("container_format".into(), "kff".into()));
+            extra_text.push((
+                "kff_version".into(),
+                format!("{}.{}", kh.version_major, kh.version_minor),
+            ));
+        }
+        DatabaseFileKind::LargeK => {
+            let r = crate::largek::LargeKReader::open(&args.database)?;
+            root.insert(
+                "format_version".into(),
+                serde_json::json!(crate::largek::LARGEK_FORMAT_VERSION),
+            );
+            root.insert(
+                "version".into(),
+                serde_json::json!(crate::largek::LARGEK_FORMAT_VERSION),
+            );
+            root.insert("kmer_size".into(), serde_json::json!(r.k()));
+            root.insert("canonical".into(), serde_json::json!(r.canonical()));
+            root.insert("sorted".into(), serde_json::json!(true));
+            root.insert("total_distinct".into(), serde_json::json!(r.record_count()));
+            root.insert("total_kmers".into(), serde_json::json!(r.record_count()));
+            root.insert("codec".into(), serde_json::json!("none"));
+            root.insert("container_format".into(), serde_json::json!("RKDBK1"));
+            root.insert(
+                "key_bytes".into(),
+                serde_json::json!((2 * r.k()).div_ceil(8)),
+            );
+            root.insert("data_offset".into(), serde_json::json!(24));
+            root.insert("file_size".into(), serde_json::json!(r.file_size()));
+            extra_text.push(("container_format".into(), "RKDBK1".into()));
         }
     }
 

@@ -10,6 +10,7 @@ use crate::database::format_v3::{
     V3FileReader, V3Metadata, CODEC_GZIP,
 };
 use crate::database::jf_format::write_jf_file;
+use crate::database::kff_format::write_kff_file;
 use crate::database::pairs_io::{
     read_db_pairs_u64, read_db_pairs_u64_with_format, read_db_summary_info,
     read_db_summary_info_with_format,
@@ -48,12 +49,12 @@ pub struct ConvertArgs {
     #[arg(long = "no-clobber")]
     pub no_clobber: bool,
 
-    /// Input database container format (auto sniffs .rkdb v2/v3, .jf, .kmc by magic/header)
+    /// Input database container format (auto sniffs .rkdb v2/v3, .jf, .kmc, .kff by magic/header)
     #[arg(long = "db-format", value_enum, default_value = "auto")]
     pub db_format: DbFormatArg,
 
-    /// Output container format: auto (by .jf extension or rkdb default), rkdb, or jf. Jellyfish output writes binary/sorted .jf readable by `jellyfish dump/histo/query`. KMC output is not supported (export rkdb/text and convert with kmc_tools).
-    #[arg(long = "output-format", default_value = "auto", value_parser = ["auto", "rkdb", "jf"])]
+    /// Output container format: auto (by .jf/.kff extension or rkdb default), rkdb, jf, or kff. Jellyfish output writes binary/sorted .jf readable by `jellyfish dump/histo/query`; KFF output writes KFF v1 raw sections readable by KMC `kmc_tools`. KMC `.kmc` pair output is not supported (export rkdb/text and convert with kmc_tools).
+    #[arg(long = "output-format", default_value = "auto", value_parser = ["auto", "rkdb", "jf", "kff"])]
     pub output_format: String,
 }
 
@@ -102,11 +103,19 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
     };
     let out_jf = match args.output_format.as_str() {
         "jf" => true,
-        "rkdb" => false,
+        "rkdb" | "kff" => false,
         _ => args
             .output
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("jf")),
+    };
+    let out_kff = match args.output_format.as_str() {
+        "kff" => true,
+        "rkdb" | "jf" => false,
+        _ => args
+            .output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("kff")),
     };
 
     if args.compress_blocks && args.decompress {
@@ -131,6 +140,25 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
         let info = read_db_summary_info_with_format(&args.input, args.db_format)?;
         let pairs = read_db_pairs_u64_with_format(&args.input, args.db_format)?;
         write_jf_file(
+            &args.output,
+            u16::from(info.kmer_size),
+            info.canonical,
+            &pairs,
+            policy,
+        )?;
+        return Ok(());
+    }
+
+    if out_kff {
+        if args.compress || args.decompress || args.format_version.is_some() || args.compress_blocks
+        {
+            return Err(ProcessingError::usage(
+                "KFF .kff output cannot be combined with --compress, --decompress, --compress-blocks, or --format-version",
+            ));
+        }
+        let info = read_db_summary_info_with_format(&args.input, args.db_format)?;
+        let pairs = read_db_pairs_u64_with_format(&args.input, args.db_format)?;
+        write_kff_file(
             &args.output,
             u16::from(info.kmer_size),
             info.canonical,

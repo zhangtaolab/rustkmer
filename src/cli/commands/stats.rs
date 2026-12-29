@@ -97,9 +97,18 @@ fn calculate_statistics(
             reason: e.to_string(),
         }
     })?;
+    if kind == crate::database::DatabaseFileKind::LargeK {
+        return Err(StatsError::InvalidFormat {
+            reason:
+                "stats is not supported on large-k (k>64) databases; use `info` or `histogram --database`"
+                    .to_string(),
+        });
+    }
     if matches!(
         kind,
-        crate::database::DatabaseFileKind::Jellyfish | crate::database::DatabaseFileKind::Kmc
+        crate::database::DatabaseFileKind::Jellyfish
+            | crate::database::DatabaseFileKind::Kmc
+            | crate::database::DatabaseFileKind::Kff
     ) {
         let info = crate::database::pairs_io::read_db_summary_info_with_format(&path, db_format)
             .map_err(|e| StatsError::InvalidFormat {
@@ -181,7 +190,9 @@ fn calculate_statistics(
         }
         crate::database::DatabaseFileKind::Binary
         | crate::database::DatabaseFileKind::Jellyfish
-        | crate::database::DatabaseFileKind::Kmc => {}
+        | crate::database::DatabaseFileKind::Kmc
+        | crate::database::DatabaseFileKind::Kff
+        | crate::database::DatabaseFileKind::LargeK => {}
     }
 
     // Open database file

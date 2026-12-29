@@ -398,23 +398,26 @@ pub fn read_kmc_pairs(path: &Path) -> ProcessingResult<(KmcHeader, Vec<(u128, u6
         pairs.push((key_internal, cnt));
     }
 
-    // Parallel sort + adjacent checked merge produces the identical ascending unique pairs
-    // (skipping count 0, summing duplicates with checked u64 addition) as BTreeMap insertion.
+    // Parallel sort + in-place adjacent compaction produces the identical ascending unique pairs
+    // (skipping count 0, summing duplicates with checked u64 addition) without allocating a second Vec.
     pairs.par_sort_unstable_by_key(|p| p.0);
-    let mut out: Vec<(u128, u64)> = Vec::with_capacity(pairs.len());
-    for (k, c) in pairs {
-        if let Some(last) = out.last_mut() {
-            if last.0 == k {
-                last.1 = last.1.checked_add(c).ok_or_else(|| {
-                    ProcessingError::overflow("u64 count overflow merging KMC keys")
-                })?;
-                continue;
-            }
+    let mut w = 0usize;
+    for r in 0..pairs.len() {
+        let (k, c) = pairs[r];
+        if w > 0 && pairs[w - 1].0 == k {
+            let last = &mut pairs[w - 1];
+            last.1 = last
+                .1
+                .checked_add(c)
+                .ok_or_else(|| ProcessingError::overflow("u64 count overflow merging KMC keys"))?;
+        } else {
+            pairs[w] = (k, c);
+            w += 1;
         }
-        out.push((k, c));
     }
+    pairs.truncate(w);
 
-    Ok((hdr, out))
+    Ok((hdr, pairs))
 }
 
 #[cfg(test)]

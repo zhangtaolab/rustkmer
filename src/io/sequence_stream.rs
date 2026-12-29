@@ -1,6 +1,10 @@
-//! Pure Rust streaming FASTA/FASTQ sequence reader with content-based format sniffing.
+//! Pure Rust streaming FASTA/FASTQ, BAM, and SAM sequence reader with content-based format sniffing.
 //!
 //! Replaces `bio::io::{fasta,fastq}::Reader` in production code:
+//! - BAM (`.bam` extension or BGZF `BC` extra-field magic): pure-Rust `flate2` streaming
+//!   BGZF decompression and KMC `-fbam`-compatible record inclusion/orientation.
+//! - SAM (`.sam` extension or SAM header/alignment content sniffing): skips `@` headers,
+//!   extracts field-10 SEQ (skipping `*`), preserves/synthesizes Phred+33 qualities.
 //! - Compression-transparent (`DefaultCompressedFileReader`: plain, multi-member `.gz`,
 //!   `.bz2`, multi-stream `.xz`, plus magic-byte compression detection).
 //! - Sequence format sniffed from first non-blank line byte (`>` = FASTA, `@` = FASTQ),
@@ -18,7 +22,70 @@ use std::io::BufRead;
 use std::path::Path;
 
 use crate::error::{ProcessingError, ProcessingResult};
+use crate::io::bam::{has_bgzf_bc_magic, BamReader};
 use crate::io::fastq::{CompressedFileReader, CompressionType, DefaultCompressedFileReader};
+
+/// Internal stream backend: text FASTA/FASTQ, SAM text, or binary BAM.
+enum SequenceBackend {
+    Fastx,
+    Sam,
+    Bam(BamReader),
+}
+
+/// Whether `path` is BAM or SAM by extension (`.bam`, `.sam`) or BGZF `BC` magic.
+pub fn is_bam_or_sam_path(path: &std::path::Path) -> bool {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bam") || ext.eq_ignore_ascii_case("sam"))
+    {
+        return true;
+    }
+    has_bgzf_bc_magic(path)
+}
+
+fn is_sam_header_line(line: &[u8]) -> bool {
+    line.starts_with(b"@HD\t")
+        || line.starts_with(b"@SQ\t")
+        || line.starts_with(b"@RG\t")
+        || line.starts_with(b"@PG\t")
+        || line.starts_with(b"@CO\t")
+        || line == b"@CO"
+}
+
+fn is_sam_alignment_line(line: &[u8]) -> bool {
+    if line.first() == Some(&b'>') || line.first() == Some(&b'@') {
+        return false;
+    }
+    let mut fields = line.split(|&c| c == b'\t');
+    let _qname = fields.next();
+    let Some(flag) = fields.next() else {
+        return false;
+    };
+    let Some(rname) = fields.next() else {
+        return false;
+    };
+    if flag.is_empty()
+        || !flag.is_ascii()
+        || rname.is_empty()
+        || std::str::from_utf8(flag)
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_none()
+    {
+        return false;
+    }
+    // Require 11 total fields (7 more before SEQ, then SEQ and QUAL).
+    for _ in 0..7 {
+        if fields.next().is_none() {
+            return false;
+        }
+    }
+    let Some(seq) = fields.next() else {
+        return false;
+    };
+    fields.next().is_some() && !seq.is_empty()
+}
 
 /// Sequence format (sniffed from content).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,11 +97,11 @@ pub enum SequenceFormat {
 /// Owned sequence record compatible with the accessors used from `bio` records.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SequenceRecord {
-    id: String,
-    desc: Option<String>,
-    seq: Vec<u8>,
-    qual: Vec<u8>,
-    is_fastq: bool,
+    pub(crate) id: String,
+    pub(crate) desc: Option<String>,
+    pub(crate) seq: Vec<u8>,
+    pub(crate) qual: Vec<u8>,
+    pub(crate) is_fastq: bool,
 }
 
 impl SequenceRecord {
@@ -46,6 +113,17 @@ impl SequenceRecord {
             seq,
             qual: Vec::new(),
             is_fastq: false,
+        }
+    }
+
+    /// Create a FASTQ record with explicit quality bytes.
+    pub fn new_fastq(id: String, desc: Option<String>, seq: Vec<u8>, qual: Vec<u8>) -> Self {
+        Self {
+            id,
+            desc,
+            seq,
+            qual,
+            is_fastq: true,
         }
     }
 
@@ -102,6 +180,8 @@ pub struct SequenceStream {
     compression: CompressionType,
     pending_header: Option<Vec<u8>>,
     scratch: Vec<u8>,
+    backend: SequenceBackend,
+    bam_scratch: Vec<u8>,
 }
 
 fn invalid(msg: impl Into<String>) -> ProcessingError {
@@ -162,6 +242,30 @@ impl SequenceStream {
 
     /// Open with a format hint used ONLY when the input has no non-blank lines (empty file).
     pub fn open_with_hint(path: &Path, hint: SequenceFormat) -> ProcessingResult<Self> {
+        let bam_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("bam"));
+        if bam_ext {
+            let bam = BamReader::open(path).map_err(|e| {
+                ProcessingError::invalid_input(format!(
+                    "Failed to open BAM file {}: {}",
+                    path.display(),
+                    e
+                ))
+            })?;
+            return Ok(Self::from_bam_reader(bam));
+        }
+        if has_bgzf_bc_magic(path) {
+            if let Ok(bam) = BamReader::open(path) {
+                return Ok(Self::from_bam_reader(bam));
+            }
+        }
+
+        let sam_ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("sam"));
         let (reader, compression) =
             DefaultCompressedFileReader::open_compressed(path).map_err(|e| {
                 ProcessingError::invalid_input(format!(
@@ -170,7 +274,60 @@ impl SequenceStream {
                     e
                 ))
             })?;
-        Self::from_reader_with_hint(reader, compression, hint)
+        Self::from_reader_inner(reader, compression, hint, sam_ext)
+    }
+
+    fn from_bam_reader(bam: BamReader) -> Self {
+        Self {
+            reader: Box::new(std::io::empty()),
+            format: SequenceFormat::Fastq,
+            compression: CompressionType::Gzip,
+            pending_header: None,
+            scratch: Vec::with_capacity(4096),
+            backend: SequenceBackend::Bam(bam),
+            bam_scratch: Vec::with_capacity(8192),
+        }
+    }
+
+    fn from_sam_reader(
+        reader: Box<dyn BufRead>,
+        compression: CompressionType,
+        mut seed: Option<Vec<u8>>,
+    ) -> ProcessingResult<Self> {
+        let mut s = Self {
+            reader,
+            format: SequenceFormat::Fastq,
+            compression,
+            pending_header: None,
+            scratch: Vec::with_capacity(4096),
+            backend: SequenceBackend::Sam,
+            bam_scratch: Vec::new(),
+        };
+        loop {
+            let line = match seed.take() {
+                Some(l) => l,
+                None => {
+                    s.scratch.clear();
+                    let n = s.reader.read_until(b'\n', &mut s.scratch).map_err(|e| {
+                        invalid(format!("I/O error while reading SAM header: {}", e))
+                    })?;
+                    if n == 0 {
+                        break;
+                    }
+                    strip_crlf(&mut s.scratch);
+                    if !s.scratch.is_ascii() {
+                        return Err(invalid("Non-ASCII bytes in SAM file"));
+                    }
+                    std::mem::take(&mut s.scratch)
+                }
+            };
+            if is_blank(&line) || is_sam_header_line(&line) {
+                continue;
+            }
+            s.pending_header = Some(line);
+            break;
+        }
+        Ok(s)
     }
 
     /// Build a stream from an already decompressed buffered byte reader.
@@ -188,12 +345,22 @@ impl SequenceStream {
 
     /// `from_reader` with format hint for empty (0-record) inputs.
     pub fn from_reader_with_hint(
-        mut reader: Box<dyn BufRead>,
+        reader: Box<dyn BufRead>,
         compression: CompressionType,
         hint: SequenceFormat,
     ) -> ProcessingResult<Self> {
+        Self::from_reader_inner(reader, compression, hint, false)
+    }
+
+    fn from_reader_inner(
+        mut reader: Box<dyn BufRead>,
+        compression: CompressionType,
+        hint: SequenceFormat,
+        force_sam: bool,
+    ) -> ProcessingResult<Self> {
         let mut scratch = Vec::with_capacity(4096);
         let mut format = None;
+        let mut sam_seed: Option<Vec<u8>> = None;
         loop {
             scratch.clear();
             let n = reader
@@ -209,6 +376,16 @@ impl SequenceStream {
             if !scratch.is_ascii() {
                 return Err(invalid("Non-ASCII bytes in first sequence header line"));
             }
+            if force_sam {
+                sam_seed = Some(std::mem::take(&mut scratch));
+                break;
+            }
+            if scratch[0] == b'@'
+                && (is_sam_header_line(&scratch) || is_sam_alignment_line(&scratch))
+            {
+                sam_seed = Some(std::mem::take(&mut scratch));
+                break;
+            }
             format = Some(match scratch[0] {
                 b'>' => SequenceFormat::Fasta,
                 b'@' => SequenceFormat::Fastq,
@@ -220,6 +397,10 @@ impl SequenceStream {
                 }
             });
             break;
+        }
+
+        if let Some(seed) = sam_seed {
+            return Self::from_sam_reader(reader, compression, Some(seed));
         }
 
         let resolved_format = format.unwrap_or(hint);
@@ -235,7 +416,89 @@ impl SequenceStream {
             compression,
             pending_header,
             scratch: Vec::with_capacity(4096),
+            backend: SequenceBackend::Fastx,
+            bam_scratch: Vec::new(),
         })
+    }
+
+    /// Read next SAM alignment record (field 10 SEQ, index 9). `*` SEQ records are skipped.
+    fn next_sam_into(&mut self, rec: &mut SequenceRecord) -> ProcessingResult<bool> {
+        loop {
+            if let Some(line) = self.pending_header.take() {
+                self.scratch = line;
+            } else if !self.read_raw_line()? {
+                return Ok(false);
+            }
+            if is_blank(&self.scratch) || self.scratch.first() == Some(&b'@') {
+                continue;
+            }
+            if self.scratch.first() == Some(&b'>') {
+                return Err(invalid(
+                    "Expected SAM alignment line, found FASTA header '>'",
+                ));
+            }
+            let mut fields = self.scratch.split(|&c| c == b'\t');
+            let qname = fields.next().unwrap_or(&[]);
+            let flag = fields.next();
+            for _ in 0..7 {
+                if fields.next().is_none() {
+                    return Err(invalid(
+                        "Malformed SAM alignment: expected at least 11 tab-separated fields",
+                    ));
+                }
+            }
+            let seq = fields.next().unwrap_or(&[]);
+            let qual = fields.next();
+            if flag.is_none() || qual.is_none() {
+                return Err(invalid(
+                    "Malformed SAM alignment: expected at least 11 tab-separated fields",
+                ));
+            }
+            let flag_ok = flag.is_some_and(|f| {
+                !f.is_empty()
+                    && f.is_ascii()
+                    && std::str::from_utf8(f)
+                        .ok()
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .is_some()
+            });
+            if !flag_ok || qname.is_empty() || !qname.is_ascii() {
+                return Err(invalid("Malformed SAM QNAME or FLAG field"));
+            }
+            if seq == b"*" {
+                continue;
+            }
+            if seq.is_empty() {
+                return Err(invalid("SAM SEQ field is empty (expected sequence or '*')"));
+            }
+            validate_printable_ascii(seq, "SAM SEQ")?;
+            let qname_str = std::str::from_utf8(qname)
+                .map_err(|_| invalid("Invalid UTF-8 in SAM QNAME"))?
+                .to_owned();
+            rec.id = qname_str;
+            rec.desc = None;
+            rec.seq.clear();
+            rec.seq.extend(seq.iter().map(u8::to_ascii_uppercase));
+            rec.qual.clear();
+            match qual.unwrap_or(&[]) {
+                b"*" => rec.qual.resize(seq.len(), b'I'),
+                q => {
+                    if q.len() != seq.len() {
+                        return Err(invalid(format!(
+                            "SAM SEQ/QUAL length mismatch: {} vs {}",
+                            seq.len(),
+                            q.len()
+                        )));
+                    }
+                    if !q.iter().all(|&b| (0x21..=0x7e).contains(&b)) {
+                        return Err(invalid("Invalid quality character in SAM QUAL field"));
+                    }
+                    rec.qual.extend_from_slice(q);
+                }
+            }
+            rec.is_fastq = true;
+            return Ok(true);
+        }
     }
 
     /// Sniffed sequence format (`Fasta` or `Fastq`).
@@ -322,6 +585,17 @@ impl SequenceStream {
 
     /// Read next record into `rec`, reusing its allocations; `Ok(false)` on clean EOF.
     pub fn next_into(&mut self, rec: &mut SequenceRecord) -> ProcessingResult<bool> {
+        match &mut self.backend {
+            SequenceBackend::Bam(bam) => {
+                rec.reset(true);
+                return bam.next_into(&mut self.bam_scratch, rec);
+            }
+            SequenceBackend::Sam => {
+                rec.reset(true);
+                return self.next_sam_into(rec);
+            }
+            SequenceBackend::Fastx => {}
+        }
         rec.reset(self.format == SequenceFormat::Fastq);
         if !self.next_header_in_scratch()? {
             return Ok(false);

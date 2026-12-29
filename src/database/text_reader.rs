@@ -44,6 +44,10 @@ pub enum DatabaseFileKind {
     Jellyfish,
     /// KMC `.kmc_pre`/`.kmc_suf` database, sniffed from `KMCP` marker.
     Kmc,
+    /// KFF v1 `.kff` database, sniffed from `KFF` leading signature.
+    Kff,
+    /// Native large-k (`k > 64`) sorted binary container starting with 8-byte `RKDBK1\0\0` magic.
+    LargeK,
 }
 
 /// User-facing `--db-format` selector for database commands.
@@ -61,6 +65,9 @@ pub enum DbFormatArg {
     /// Require KMC `.kmc_pre`/`.kmc_suf` container (prefix, .kmc_pre, or .kmc_suf path)
     #[value(name = "kmc")]
     Kmc,
+    /// Require KFF (K-mer File Format) `.kff` container
+    #[value(name = "kff")]
+    Kff,
 }
 
 /// Detect database kind and enforce an optional explicit `--db-format` constraint.
@@ -68,9 +75,15 @@ pub fn resolve_db_kind(path: &Path, hint: DbFormatArg) -> ProcessingResult<Datab
     let kind = detect_database_file_kind(path)?;
     let ok = match hint {
         DbFormatArg::Auto => true,
-        DbFormatArg::Rkdb => matches!(kind, DatabaseFileKind::Binary | DatabaseFileKind::BinaryV3),
+        // `--db-format rkdb` accepts any native RustKmer database container, including
+        // the large-k (k > 64) RKDBK1 container alongside RKDB v2/v3.
+        DbFormatArg::Rkdb => matches!(
+            kind,
+            DatabaseFileKind::Binary | DatabaseFileKind::BinaryV3 | DatabaseFileKind::LargeK
+        ),
         DbFormatArg::Jf => kind == DatabaseFileKind::Jellyfish,
         DbFormatArg::Kmc => kind == DatabaseFileKind::Kmc,
+        DbFormatArg::Kff => kind == DatabaseFileKind::Kff,
     };
     if !ok {
         return Err(ProcessingError::invalid_input(format!(
@@ -113,6 +126,11 @@ pub fn detect_database_file_kind(path: &Path) -> ProcessingResult<DatabaseFileKi
     let n = reader
         .read(&mut head)
         .map_err(|e| ProcessingError::with_context("Cannot read database header", e))?;
+    // Check the 8-byte large-k magic BEFORE 4-byte `RKDB` so `RKDBK1\0\0` never
+    // routes to the v2/v3 u128 readers.
+    if n >= 8 && head[0..8] == crate::largek::LARGEK_MAGIC {
+        return Ok(DatabaseFileKind::LargeK);
+    }
     if n >= 4 && head[0..4] == DATABASE_MAGIC[..] {
         if n >= 6 && u16::from_le_bytes([head[4], head[5]]) == 3 {
             return Ok(DatabaseFileKind::BinaryV3);
@@ -125,6 +143,9 @@ pub fn detect_database_file_kind(path: &Path) -> ProcessingResult<DatabaseFileKi
     }
     if crate::database::jf_format::is_jf_magic(&head[..n]) {
         return Ok(DatabaseFileKind::Jellyfish);
+    }
+    if crate::database::kff_format::is_kff_magic(&head[..n]) {
+        return Ok(DatabaseFileKind::Kff);
     }
 
     // Non-RKDB: must begin with a strictly valid text header line.

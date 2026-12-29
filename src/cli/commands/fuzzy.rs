@@ -194,6 +194,16 @@ fn open_fuzzy_source(
     if path.exists()
         && matches!(
             detect_database_file_kind(path),
+            Ok(DatabaseFileKind::LargeK)
+        )
+    {
+        return Err(ProcessingError::usage(
+            "fuzzy-query is not supported on large-k (k>64) databases; use `query` instead",
+        ));
+    }
+    if path.exists()
+        && matches!(
+            detect_database_file_kind(path),
             Ok(DatabaseFileKind::BinaryV3)
         )
     {

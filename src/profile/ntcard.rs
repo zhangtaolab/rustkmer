@@ -62,9 +62,13 @@ pub struct NtCardParams {
 
 impl NtCardParams {
     pub fn validate(&self) -> Result<(), ProcessingError> {
-        if !(1..=64).contains(&self.kmer_size) {
+        self.validate_with_k_range(1, 64)
+    }
+
+    fn validate_with_k_range(&self, min_k: usize, max_k: usize) -> Result<(), ProcessingError> {
+        if !(min_k..=max_k).contains(&self.kmer_size) {
             return Err(ProcessingError::usage(format!(
-                "k-mer length must be in 1..=64, got {}",
+                "k-mer length must be in {min_k}..={max_k}, got {}",
                 self.kmer_size
             )));
         }
@@ -198,6 +202,18 @@ impl NtCardChunkSampler {
 impl NtCardEstimator {
     pub fn new(params: NtCardParams) -> Result<Self, ProcessingError> {
         params.validate()?;
+        Self::new_validated(params)
+    }
+
+    /// Construct an estimator for large k (`65..=256`) whose hit bucket indices are
+    /// supplied externally via [`Self::merge_sample_hits`]. `add_sequence` and
+    /// `chunk_sampler` remain u128-only and must not be used on such estimators.
+    pub fn new_for_large_k(params: NtCardParams) -> Result<Self, ProcessingError> {
+        params.validate_with_k_range(65, 256)?;
+        Self::new_validated(params)
+    }
+
+    fn new_validated(params: NtCardParams) -> Result<Self, ProcessingError> {
         let n = params.bucket_count();
         let mask: u128 = if 2 * params.kmer_size >= 128 {
             u128::MAX
@@ -262,6 +278,12 @@ impl NtCardEstimator {
     /// Feed one sequence record (skip-N semantics identical to exact `count`).
     pub fn add_sequence(&mut self, seq: &[u8]) -> Result<(), ProcessingError> {
         let k = self.params.kmer_size;
+        if k > 64 {
+            return Err(ProcessingError::usage(
+                "NtCardEstimator::add_sequence only supports k<=64; feed large-k samples via merge_sample_hits"
+                    .to_string(),
+            ));
+        }
         let canonical = self.params.canonical;
         let mut val: u128 = 0;
         let mut run_len: usize = 0;

@@ -239,7 +239,7 @@ fn row02_hard_memory_budget_minimum_and_conflicts() {
     );
 }
 
-// Row 3: `-k` range 1..=64, profile cannot prove k from histogram file.
+// Row 3: `count -k` range 1..=256 (k>64 writes native large-k container), profile cannot prove k from histogram file.
 #[test]
 fn row03_kmer_length_range_and_no_hist_self_proof() {
     let dir = tempfile::tempdir().unwrap();
@@ -247,12 +247,12 @@ fn row03_kmer_length_range_and_no_hist_self_proof() {
     let fq_s = fq.to_str().unwrap();
     let db_s = dir.path().join("k.rkdb").to_str().unwrap().to_string();
 
-    for bad_k in ["65", "0"] {
+    for bad_k in ["257", "0"] {
         let out = run(&["count", "-k", bad_k, "-i", fq_s, "-o", &db_s]);
         assert_rc(&out, 2, "out-of-range -k must be rc=2");
         assert!(
-            stderr_of(&out).contains("1..=64"),
-            "stderr carries 1..=64 range text"
+            stderr_of(&out).contains("1..=256"),
+            "stderr carries 1..=256 range text"
         );
     }
 
@@ -1413,7 +1413,7 @@ fn row14_exit_code_table_core_codes() {
         "rc 0 success",
     );
     assert_rc(
-        &run(&["count", "-k", "65", "-i", fq_s, "-o", db_s]),
+        &run(&["count", "-k", "257", "-i", fq_s, "-o", db_s]),
         2,
         "rc 2 usage error",
     );

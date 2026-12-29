@@ -46,9 +46,11 @@ fn classify_error(err: &anyhow::Error) -> (i32, Option<&'static str>, bool) {
         }
     }
 
-    if let Some(pe) = err.downcast_ref::<ProcessingError>() {
-        if let Some(code) = pe.exit_code() {
-            return (code, Some(pe.error_code()), false);
+    for cause in err.chain() {
+        if let Some(pe) = cause.downcast_ref::<ProcessingError>() {
+            if let Some(code) = pe.exit_code() {
+                return (code, Some(pe.error_code()), false);
+            }
         }
     }
 
@@ -179,6 +181,9 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
         }
         rustkmer::cli::args::Commands::Filter(f_args) => {
             rustkmer::cli::commands::filter::execute_filter(&f_args)?;
+        }
+        rustkmer::cli::args::Commands::FilterReads(fr_args) => {
+            rustkmer::cli::commands::filter_reads::execute_filter_reads(&fr_args)?;
         }
         rustkmer::cli::args::Commands::Convert(c_args) => {
             rustkmer::cli::commands::convert::execute_convert(&c_args)?;
