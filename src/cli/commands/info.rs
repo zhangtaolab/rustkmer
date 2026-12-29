@@ -250,6 +250,31 @@ pub fn execute_info(args: &InfoArgs) -> ProcessingResult<()> {
             extra_text.push(("lut_prefix_len".into(), kh.lut_prefix_len.to_string()));
             extra_text.push(("signature_len".into(), kh.signature_len.to_string()));
         }
+        DatabaseFileKind::LargeK => {
+            let r = crate::largek::LargeKReader::open(&args.database)?;
+            root.insert(
+                "format_version".into(),
+                serde_json::json!(crate::largek::LARGEK_FORMAT_VERSION),
+            );
+            root.insert(
+                "version".into(),
+                serde_json::json!(crate::largek::LARGEK_FORMAT_VERSION),
+            );
+            root.insert("kmer_size".into(), serde_json::json!(r.k()));
+            root.insert("canonical".into(), serde_json::json!(r.canonical()));
+            root.insert("sorted".into(), serde_json::json!(true));
+            root.insert("total_distinct".into(), serde_json::json!(r.record_count()));
+            root.insert("total_kmers".into(), serde_json::json!(r.record_count()));
+            root.insert("codec".into(), serde_json::json!("none"));
+            root.insert("container_format".into(), serde_json::json!("RKDBK1"));
+            root.insert(
+                "key_bytes".into(),
+                serde_json::json!((2 * r.k()).div_ceil(8)),
+            );
+            root.insert("data_offset".into(), serde_json::json!(24));
+            root.insert("file_size".into(), serde_json::json!(r.file_size()));
+            extra_text.push(("container_format".into(), "RKDBK1".into()));
+        }
     }
 
     let mut out = std::io::stdout().lock();

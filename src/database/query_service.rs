@@ -231,7 +231,7 @@ impl<'a> QueryService<'a> {
         only_present: bool,
         format: QueryFormat,
     ) -> ProcessingResult<QueryTokenResult> {
-        let k = self.reader.get_info().kmer_size as usize;
+        let k = self.reader.kmer_size_usize();
         let mut upper_or_none: Vec<Option<String>> = Vec::with_capacity(tokens.len());
         let mut valid_count = 0usize;
         let mut invalid_count = 0usize;

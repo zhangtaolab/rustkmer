@@ -51,12 +51,12 @@ pub struct HistogramArgs {
     #[arg(short = 'i', long = "input", value_name = "FILE", num_args = 1..)]
     pub input: Vec<std::path::PathBuf>,
 
-    /// K-mer size in 1..=64 (required when using -i direct sequence input)
+    /// K-mer size in 1..=256 (required when using -i direct sequence input)
     #[arg(
         short = 'k',
         long = "kmer-length",
         required_unless_present = "database",
-        value_parser = crate::cli::common_args::parse_k_1_64
+        value_parser = crate::cli::common_args::parse_k_1_256
     )]
     pub kmer_length: Option<usize>,
 
@@ -374,8 +374,8 @@ pub enum Commands {
 
     /// Count k-mers in sequence files
     Count {
-        /// K-mer size (supported range: 1..=64, i.e. 1-64 inclusive)
-        #[arg(short, long)]
+        /// K-mer size (supported range: 1..=256, i.e. 1-256 inclusive; k>64 writes native large-k RKDBK1 container)
+        #[arg(short, long, value_parser = crate::cli::common_args::parse_k_1_256)]
         k: usize,
 
         /// Input sequence files
@@ -884,8 +884,8 @@ impl Commands {
                 }
 
                 // Validate k-mer size
-                if *k == 0 || *k > 64 {
-                    errors.push("K-mer size must be in 1..=64 (between 1 and 64)".to_string());
+                if *k == 0 || *k > 256 {
+                    errors.push("K-mer size must be in 1..=256 (between 1 and 256)".to_string());
                 }
 
                 // Validate thread count (D-07: reject --threads < 1; mirrors

@@ -246,6 +246,9 @@ impl DatabaseReader {
                 let (kh, pairs) = crate::database::kmc_format::read_kmc_pairs(path)?;
                 Self::open_sorted_external(pairs, kh.k as u8, kh.canonical, 0)
             }
+            DatabaseFileKind::LargeK => Err(crate::error::ProcessingError::usage(
+                "DatabaseReader does not support large-k (k>64) databases; use UnifiedQueryReader / query",
+            )),
         }
     }
 

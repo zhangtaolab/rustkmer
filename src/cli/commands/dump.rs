@@ -39,11 +39,15 @@ fn dump_database(
         return Err(KmerError::FileNotFound(database_path.to_string()).into());
     }
 
+    let format = crate::database::resolve_db_kind(path, db_format)?;
+
     if out_format == "fasta" {
+        if format == DatabaseFileKind::LargeK {
+            return dump_largek_database(path, output_path, true);
+        }
         return dump_fasta_database(path, output_path, db_format);
     }
 
-    let format = crate::database::resolve_db_kind(path, db_format)?;
     eprintln!("Detected database format: {:?}", format);
     eprintln!("Dumping database: {}", database_path);
 
@@ -54,6 +58,7 @@ fn dump_database(
         DatabaseFileKind::Jellyfish | DatabaseFileKind::Kmc => {
             dump_external_database(path, output_path, format, db_format)?
         }
+        DatabaseFileKind::LargeK => dump_largek_database(path, output_path, false)?,
     }
 
     if let Some(output) = output_path {
@@ -302,6 +307,67 @@ fn dump_fasta_database(
         "Successfully dumped {} k-mers as FASTA (count in header; sequence-level export)",
         pairs.len()
     );
+    Ok(())
+}
+
+/// Stream a large-k (`k > 64`) database in sorted order to `seq<TAB>count` or FASTA text.
+fn dump_largek_database(
+    path: &Path,
+    output_path: Option<&str>,
+    fasta: bool,
+) -> ProcessingResult<()> {
+    // Open and structurally validate header/size before creating any output file.
+    let reader = crate::largek::LargeKReader::open(path)?;
+    let k = reader.k();
+    let total = reader.record_count();
+    let canonical = reader.canonical();
+
+    let mut writer: Box<dyn Write> = if let Some(out_path) = output_path {
+        let file = std::fs::File::create(out_path).map_err(KmerError::Io)?;
+        Box::new(BufWriter::new(file))
+    } else {
+        Box::new(BufWriter::new(std::io::stdout()))
+    };
+
+    if !fasta {
+        writeln!(writer, "# rustkmer database dump")?;
+        writeln!(writer, "# k: {}", k)?;
+        writeln!(writer, "# total_kmers: {}", total)?;
+        writeln!(writer, "# sorted: true")?;
+        writeln!(writer, "# canonical: {}", canonical)?;
+        writeln!(writer, "# format: RKDBK1")?;
+        writeln!(writer, "#")?;
+    }
+
+    let mut out_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+    let write_res = reader.for_each(|key, count| {
+        let seq = key.to_dna_string(k);
+        if fasta {
+            out_buf.extend_from_slice(format!(">{}\n{}\n", count, seq).as_bytes());
+        } else {
+            out_buf.extend_from_slice(seq.as_bytes());
+            out_buf.push(b'\t');
+            out_buf.extend_from_slice(count.to_string().as_bytes());
+            out_buf.push(b'\n');
+        }
+        if out_buf.len() >= 256 * 1024 {
+            writer.write_all(&out_buf).map_err(|e| {
+                ProcessingError::with_context("Failed to write large-k dump rows", e)
+            })?;
+            out_buf.clear();
+        }
+        Ok(())
+    });
+    write_res?;
+    if !out_buf.is_empty() {
+        writer
+            .write_all(&out_buf)
+            .map_err(|e| ProcessingError::with_context("Failed to write large-k dump rows", e))?;
+    }
+    writer
+        .flush()
+        .map_err(|e| ProcessingError::with_context("Failed to flush large-k dump output", e))?;
+    eprintln!("Successfully dumped {} k-mers", total);
     Ok(())
 }
 
