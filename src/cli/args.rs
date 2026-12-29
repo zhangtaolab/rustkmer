@@ -355,6 +355,14 @@ pub enum EngineArg {
     Bucket,
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetArg {
+    /// Align count defaults with KMC (canonical=true, min-count=2; exact u64, no -cs255 saturation)
+    Kmc,
+    /// Align count defaults with native Jellyfish count (canonical=false unless -C passed, min-count=1)
+    Jf,
+}
+
 #[derive(Subcommand)]
 pub enum Commands {
     /// Convert an RKDB database to a full two-column k-mer histogram
@@ -467,6 +475,10 @@ pub enum Commands {
         /// Output RKDB binary format version: 3 (default, canonical sorted v3 with exact u64 counts) or 2 (legacy v2 with u32 counts). `count --engine compact` defaults to v2 only when --format-version is omitted; v3 always writes sorted binary output.
         #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
         format_version: Option<u16>,
+
+        /// Compatibility preset for count defaults (kmc: canonical + min-count 2; jf: native JF defaults); explicit flags win
+        #[arg(long = "preset", value_enum, value_name = "PRESET")]
+        preset: Option<PresetArg>,
 
         /// Write directly queryable per-block compressed RKDB v3 (codec=zlib-blocks; implies v3, cannot combine with --format-version 2 or --engine compact)
         #[arg(long = "compress-blocks")]
@@ -784,6 +796,46 @@ pub enum Commands {
 
 // Filtering helper functions for the Count command
 impl Commands {
+    /// Apply a compatibility `--preset` to `count` defaults; explicit flags win.
+    ///
+    /// No-op (no field writes, no stderr output) when `--preset` is absent so
+    /// default invocations remain byte-identical in behavior and output.
+    #[allow(clippy::print_stderr)]
+    pub fn apply_preset(&mut self) {
+        let Commands::Count {
+            preset,
+            canonical,
+            min_count,
+            ..
+        } = self
+        else {
+            return;
+        };
+        match preset {
+            None => {}
+            Some(PresetArg::Kmc) => {
+                if !*canonical {
+                    *canonical = true;
+                }
+                if min_count.is_none() {
+                    *min_count = Some(2);
+                }
+                eprintln!(
+                    "Preset 'kmc': canonical=true, min-count=2 applied where not explicitly set; exact u64 counts kept (KMC default -cs 255 counter saturation is NOT applied because --max-count filters rather than saturates; pass --max-count 255 to filter). Output container and overwrite behavior unchanged."
+                );
+            }
+            Some(PresetArg::Jf) => {
+                if min_count.is_none() {
+                    *min_count = Some(1);
+                }
+                eprintln!(
+                    "Preset 'jf': native Jellyfish count defaults aligned (min-count=1, canonical={} unless -C is passed); hash capacity auto-selected (Jellyfish mandatory -s is optional in rustkmer). Output container and overwrite behavior unchanged.",
+                    *canonical
+                );
+            }
+        }
+    }
+
     /// Create a count filter from the command parameters
     ///
     /// # Returns
