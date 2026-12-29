@@ -41,40 +41,33 @@ MUTANTS = [
     Mutant(
         name="query_exact_count_plus_one",
         anchor=(
-            "let count = self\n"
-            "            .reader\n"
-            "            .query_kmer(kmer)\n"
-            "            .map_err(py_invalid)?\n"
-            "            .unwrap_or(0);"
+            "let count = reader.query_kmer(kmer)"
+            ".map_err(|e| e.to_string())?.unwrap_or(0);"
         ),
         replacement=(
-            "let count = self\n"
-            "            .reader\n"
-            "            .query_kmer(kmer)\n"
-            "            .map_err(py_invalid)?\n"
-            "            .unwrap_or(0) + 1;"
+            "let count = reader.query_kmer(kmer)"
+            ".map_err(|e| e.to_string())?.unwrap_or(0) + 1;"
         ),
     ),
     Mutant(
         name="query_prefix_always_empty",
         anchor=(
-            "    fn query_prefix(&self, prefix: &str) -> PyResult<PyPrefixQueryResult> {\n"
-            "        self.prefix_result_for(prefix)\n"
-            "    }"
+            "        let reader = self.reader.clone();\n"
+            "        let p = prefix.to_owned();\n"
+            "        py.detach(move || Self::prefix_result_inner(&reader, &p))\n"
+            "            .map_err(py_invalid_str)"
         ),
         replacement=(
-            "    fn query_prefix(&self, prefix: &str) -> PyResult<PyPrefixQueryResult> {\n"
-            "        let _ = prefix;\n"
+            "        let _ = (prefix, py);\n"
             "        Ok(PyPrefixQueryResult {\n"
             "            matches: HashMap::new(), start_index: 0, end_index: 0, block_size: 0,\n"
             "            is_sorted: true, total_matches: 0, query_time_ms: 0,\n"
-            "        })\n"
-            "    }"
+            "        })"
         ),
     ),
     Mutant(
         name="dump_constant_string",
-        anchor="kmer: decode_kmer_u128(entry.kmer, k),",
+        anchor="kmer: decode_kmer_u128(kmer, k),",
         replacement='kmer: "AAAAA".to_string(),',
     ),
 ]
