@@ -185,6 +185,105 @@
 | 复合 AST (`algebra`) vs 4 步分步 `merge`/`filter` | wall 中位：复合 1.705s / 分步 5.245s（加速 3.0762×） | 键值 100% 相同：True（distinct=38856715） | True |
 | 50 库 `popcount(40, sum(...))` 标签位集抽验 | 匹配核心键数：37107526；抽样逐位核验 `200` 键 | 与逐库 `rustkmer query` 标签不一致数：0 | True |
 
+## 8. Phase 22 A4 跨架构与双内存模式并列报告（x86_64 / aarch64 分表）
+
+本节由 `scripts/bench/render_report.py` 从 `scripts/bench/baselines/p22_a4_modes_<arch>.json` 机械生成；基准脚本为 `scripts/bench/p22_a4_modes_bench.py`（两端各自在原生 CPU 上执行，同一随机种子确定性生成输入 FASTQ、统一 ABBA 顺序和计数正确性准入门 `count_pass`）。
+
+工具与模式适用场景并列说明（`estimate` 估算模式按规划推迟至 1.2 补入）：
+
+| 工具 / 模式 | 适用场景与参数口径 |
+| --- | --- |
+| RK 内存充足（默认 `countengine`） | 内存预算充足（≥ 物理可用 RAM 一半以上）时的最快精确计数；输出 RKDB v3，支持后续 query/代数/互导 |
+| RK `--memory <B>`（严格预算外存桶模式） | 内存受限主机或严格 cgroup 限制环境；给定硬预算（最小 4 MiB），递归叶分治保持峰值 RSS 受控；自动路由外存预算执行器并强制排序 |
+| Jellyfish 2.3.x | 经典 k-mer 计数基线；需显式 `-s` 槽数网格寻优，`-s` 为哈希槽数预分配而非内存上限；`-m` 指定 k |
+| KMC 3.2.4 | 大基因组快速磁盘/内存计数；参数 `-ci1 -cs1000000` 保留 singleton 且避免 30,732 截断，磁盘外存参数 `-sm` |
+| meryl 1.4.2 | Merqury 生态与计数/集合代数；`memory=<GB>` 控制预算，`count` 为 canonical（内部代表元字母序为 ACTG，脚本已归一到标准 ASCII canonical 比对） |
+| FastK 1.2 | FastK 生态与 Smudgeplot 上游 k-mer 表/覆盖对提取；`-k` 指定 k 长 |
+
+- 跨架构输入 SHA-256：x86_64 `b211c8a5177137eb…`，aarch64 `b211c8a5177137eb…`；两端输入字节完全一致：`True`。
+
+### 8.1 `x86_64` 分表（原生 `x86_64`，threads=`4`）
+
+- 输入：`2000000` 条 `100` bp reads（基因组长度 `12000000` bp，seed=`20261228`），`k=31`，canonical=`True`，ABBA `blocks=3`（每臂 `n=6`）。
+- 工具版本：RK `rustkmer 1.0.0`；JF `jellyfish 2.3.1`；KMC `K-Mer Counter (KMC) ver. 3.2.4 (2024-02-09)`；meryl `meryl 1.4.2`；FastK（CLI 无 `--version` 参数，探测输出 Usage 首行；版本以采集环境 pin 记录为准）。
+- **`count_pass_all`（全臂 distinct 与总观测数相等 + ≥4,000 抽样键精确核对）：`True`**；最优 JF 臂：`jf_s_80M`。
+
+| 臂 | 模式类别 | n | wall 中位 (s) | wall min–max (s) | maxrss 中位 (GiB) | wall 比 vs RK 内存充足 | RSS 比 vs RK 内存充足 | count_pass |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rk_in_memory | RK 内存充足 | 6 | 5.2679 | 5.0951–5.5098 | 1.0264 | 1 | 1 | True |
+| rk_memory_2GiB | RK `--memory 2GiB` 严格预算 | 6 | 2.573 | 2.5549–2.5974 | 1.3477 | 0.488 | 1.313 | True |
+| rk_memory_512MiB | RK `--memory 512MiB` 严格预算 | 6 | 4.0598 | 2.8634–4.1961 | 0.4282 | 0.771 | 0.417 | True |
+| fastk_default | 对标工具 | 6 | 3.306 | 3.1857–3.4454 | 0.6568 | 0.628 | 0.64 | True |
+| jf_s_160M | 对标工具 | 6 | 10.8366 | 10.7304–10.9857 | 1.5828 | 2.057 | 1.542 | True |
+| jf_s_320M | 对标工具 | 6 | 11.8691 | 11.7853–12.0542 | 3.0881 | 2.253 | 3.009 | True |
+| jf_s_80M | 对标工具 | 6 | 10.0777 | 9.836–10.2021 | 0.8095 | 1.913 | 0.789 | True |
+| kmc_default | 对标工具 | 6 | 2.8447 | 2.7837–2.8638 | 1.9194 | 0.54 | 1.87 | True |
+| meryl_default | 对标工具 | 6 | 10.7462 | 10.5046–10.7814 | 1.5339 | 2.04 | 1.494 | True |
+| meryl_memory_1g | 对标工具 | 6 | 11.7923 | 11.7263–12.0076 | 1.3134 | 2.239 | 1.28 | True |
+
+### 8.2 `aarch64` 分表（原生 `aarch64`，threads=`4`）
+
+- 输入：`2000000` 条 `100` bp reads（基因组长度 `12000000` bp，seed=`20261228`），`k=31`，canonical=`True`，ABBA `blocks=3`（每臂 `n=6`）。
+- 工具版本：RK `rustkmer 1.0.0`；JF `jellyfish 2.3.1`；KMC `K-Mer Counter (KMC) ver. 3.2.4 (2024-02-09)`；meryl `meryl 1.4.2`；FastK（CLI 无 `--version` 参数，探测输出 Usage 首行；版本以采集环境 pin 记录为准）。
+- **`count_pass_all`（全臂 distinct 与总观测数相等 + ≥4,000 抽样键精确核对）：`True`**；最优 JF 臂：`jf_s_80M`。
+
+| 臂 | 模式类别 | n | wall 中位 (s) | wall min–max (s) | maxrss 中位 (GiB) | wall 比 vs RK 内存充足 | RSS 比 vs RK 内存充足 | count_pass |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rk_in_memory | RK 内存充足 | 6 | 2.1944 | 2.1527–2.2768 | 1.0436 | 1 | 1 | True |
+| rk_memory_2GiB | RK `--memory 2GiB` 严格预算 | 6 | 1.5064 | 1.4766–1.5792 | 1.3411 | 0.686 | 1.285 | True |
+| rk_memory_512MiB | RK `--memory 512MiB` 严格预算 | 6 | 1.6768 | 1.6244–1.6926 | 0.4259 | 0.764 | 0.408 | True |
+| fastk_default | 对标工具 | 6 | 1.7464 | 1.7399–1.766 | 0.6537 | 0.796 | 0.626 | True |
+| jf_s_160M | 对标工具 | 6 | 7.2063 | 7.0792–7.2928 | 1.579 | 3.284 | 1.513 | True |
+| jf_s_320M | 对标工具 | 6 | 7.7552 | 7.707–7.8486 | 3.0844 | 3.534 | 2.956 | True |
+| jf_s_80M | 对标工具 | 6 | 6.8037 | 6.6068–6.9048 | 0.8078 | 3.1 | 0.774 | True |
+| kmc_default | 对标工具 | 6 | 2.651 | 2.6116–2.7568 | 1.9134 | 1.208 | 1.833 | True |
+| meryl_default | 对标工具 | 6 | 11.0024 | 6.1154–11.3705 | 1.7705 | 5.014 | 1.697 | True |
+| meryl_memory_1g | 对标工具 | 6 | 11.0575 | 10.5386–11.9862 | 1.3189 | 5.039 | 1.264 | True |
+
+## 9. Phase 22 `1.0.0` L1 全量终验（同机同口径重跑 P20 退出门禁）
+
+*本节由 `scripts/bench/render_report.py` 从 `p22_l1_final_gates.json` 机械生成。22d 收官阶段在干净 `1.0.0` release 二进制与安静独占机器上，使用未修改的 `scripts/bench/p20_exit_gates.py` 完整重跑全部 10 个 section（G2–G9 与 cgroup/u64 全部硬门禁），测量平台：`aarch64 Linux (20 cores, 121 GiB RAM); 1.0.0 release binary on local machine`。*
+
+- 归档：`p22_l1_final_gates.json`；测量时 git commit：`e127f490f859626a01c4f77fdb15f865951b0790`；记录时间：`2026-12-29T07:41:39+0800`。
+- `rk_binary_sha256`：`1abe6cbe091d32b39625764cf4dfbcaf134726fba576b715665931ece01cb1d2`；`jellyfish`：`jellyfish 2.3.1`。
+- **10/10 section 全部通过**：`True`；**13 项硬门禁通过**：**13/13**（`stretch` 加分项单列、不计入硬门禁）。
+
+### 9.1 L1 硬门禁标志汇总（与 §5.2 G2–G9 及补充项一一对应）
+
+| hard_gate_summary 键 | 实测值 | 性质 |
+| --- | --- | --- |
+| all_6k_b_per_key_le_jf | True | 硬门禁 |
+| byte_identity_29_configs | True | 硬门禁 |
+| cgroup_budget_on_1B_4GiB_2GiB | True | 硬门禁 |
+| cgroup_budget_on_B_4GiB_2GiB | True | 硬门禁 |
+| cgroup_skew_90pct_12bp_96MiB | True | 硬门禁 |
+| compressed_archive_and_error_hints | True | 硬门禁 |
+| g7_external_wall_le_1_05x_kmc | True | 硬门禁 |
+| k31_b_per_key_le_9_5_and_le_2_5gb | True | 硬门禁 |
+| memory_plenty_v3_maxrss_le_1_05x_jf | True | 硬门禁 |
+| memory_plenty_v3_maxrss_le_1_0x_jf_stretch | False | stretch 加分项（非硬线） |
+| memory_plenty_v3_wall_le_1_0x_jf | True | 硬门禁 |
+| point_query_g9 | True | 硬门禁 |
+| supplementary_g5_fq_gz_wall_and_rss_le_1_05x | True | 硬门禁 |
+| u64_exact_and_compat | True | 硬门禁 |
+
+
+### 9.2 全部 10 个 section 终验结果
+
+| section | all_pass / hard_gate_pass | gates 通过数 | elapsed_s (s) |
+| --- | --- | --- | --- |
+| byte-identity | True | 5/5 | 577.19 |
+| cgroup-1b | True | 6/6 | 1276.03 |
+| cgroup-b | True | 4/4 | 196.73 |
+| g3-g4 | True | 6/7 | 882.55 |
+| g5-gz | True | 4/4 | 811.54 |
+| g7 | True | 见 overall_summary | 1982.49 |
+| g8-size | True | 5/5 | 1658.38 |
+| g9 | True | 5/5 | 50.52 |
+| skew-cgroup | True | 5/5 | 41.85 |
+| u64 | True | 5/5 | 13.78 |
+
+
 ---
 
 ## 附录：Phase-12 合并验证机械报告（原文保留）

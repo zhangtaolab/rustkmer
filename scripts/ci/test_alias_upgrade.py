@@ -175,10 +175,10 @@ def probe_module(vp: Path) -> dict:
     return json.loads(pr.stdout.strip().splitlines()[-1])
 
 
-def run_genuine_precheck(wheelhouse: Path, root: Path) -> dict:
+def run_genuine_precheck(wheelhouse: Path, root: Path, v0: str = "0.6.0") -> dict:
     vp = make_venv(root / "venv_genuine_precheck")
     pip = make_pip(vp)
-    r = pip("install", "--no-index", "--find-links", str(wheelhouse), "-q", "rustkmer==0.6.0", "pyrustkmer==0.6.0")
+    r = pip("install", "--no-index", "--find-links", str(wheelhouse), "-q", f"rustkmer=={v0}", f"pyrustkmer=={v0}")
     errors: list[str] = []
     if r.returncode != 0:
         errors.append(f"initial install failed: {r.stderr[-400:]}")
@@ -188,7 +188,7 @@ def run_genuine_precheck(wheelhouse: Path, root: Path) -> dict:
     info: dict = {}
     if not errors:
         info = probe_module(vp)
-        if info["mod_ver"] != info["rustkmer_ver"] or info["rustkmer_ver"] != "0.6.0":
+        if info["mod_ver"] != info["rustkmer_ver"] or info["rustkmer_ver"] != v0:
             errors.append(f"pyrustkmer.__version__ ({info['mod_ver']}) != version('rustkmer') ({info['rustkmer_ver']}) != 0.6.0")
         if not info["native_in_rustkmer_files"]:
             errors.append(f"native binary {info['rel_native']} not listed in m.files('rustkmer')")
@@ -197,12 +197,12 @@ def run_genuine_precheck(wheelhouse: Path, root: Path) -> dict:
     return {"scenario": "genuine_precheck", "ok": not errors, "versions": info, "errors": errors}
 
 
-def run_scenario(name: str, upgrade_args: list[str], wheelhouse: Path, root: Path) -> dict:
+def run_scenario(name: str, upgrade_args: list[str], wheelhouse: Path, root: Path, v0: str = "0.6.0") -> dict:
     vp = make_venv(root / f"venv_{name}")
     pip = make_pip(vp)
 
     base_install = ["install", "--no-index", "--find-links", str(wheelhouse), "-q"]
-    r_init = pip(*base_install, "rustkmer==0.6.0", "pyrustkmer==0.6.0")
+    r_init = pip(*base_install, f"rustkmer=={v0}", f"pyrustkmer=={v0}")
     errors: list[str] = []
     if r_init.returncode != 0:
         errors.append(f"initial install failed rc={r_init.returncode}: {r_init.stderr[-400:]}")
@@ -272,10 +272,19 @@ def run_all(rustkmer_wheel: Path, work_dir: Path | None = None) -> dict:
         if wheelhouse.exists():
             shutil.rmtree(wheelhouse)
         wheelhouse.mkdir(parents=True, exist_ok=True)
-        v0 = "0.6.0"
-        # Genuine unmodified 0.6.0 wheel + repacks at 0.7.0 and 0.8.0 for offline upgrade resolution.
+        import re
+        stem_parts = rustkmer_wheel.stem.split("-")
+        v0 = stem_parts[1] if len(stem_parts) >= 2 else "0.6.0"
+        m_ver = re.match(r"^(\d+)\.(\d+)\.(\d+)", v0)
+        if not m_ver:
+            return {"ok": False, "errors": [f"cannot parse base version from wheel {rustkmer_wheel.name}"]}
+        maj, mino, _pat = (int(m_ver.group(1)), int(m_ver.group(2)), int(m_ver.group(3)))
+        # Construct strictly higher upgrade targets so `-U` upgrades work at 1.0.0 and beyond.
+        v1 = f"{maj}.{mino + 1}.0"
+        v2 = f"{maj}.{mino + 2}.0"
+        # Genuine unmodified base wheel + repacks at higher versions for offline upgrade resolution.
         shutil.copy2(rustkmer_wheel, wheelhouse / rustkmer_wheel.name)
-        for v in ("0.7.0", "0.8.0"):
+        for v in (v1, v2):
             repack_rustkmer_wheel(rustkmer_wheel, wheelhouse, v)
             build_alias_wheel(wheelhouse, v)
         build_alias_wheel(wheelhouse, v0)
@@ -284,14 +293,14 @@ def run_all(rustkmer_wheel: Path, work_dir: Path | None = None) -> dict:
             return {"ok": False, "errors": [f"alias wheel invalid: {val_errs}"]}
         build_stub_numpy(wheelhouse)
 
-        precheck = run_genuine_precheck(wheelhouse, root)
+        precheck = run_genuine_precheck(wheelhouse, root, v0)
         scenarios = [
             ("up_primary", ["rustkmer"]),
             ("up_alias", ["pyrustkmer"]),
             ("up_both", ["rustkmer", "pyrustkmer"]),
-            ("up_primary_pinned", ["rustkmer==0.7.0"]),
+            ("up_primary_pinned", [f"rustkmer=={v1}"]),
         ]
-        results = [precheck] + [run_scenario(n, u, wheelhouse, root) for n, u in scenarios]
+        results = [precheck] + [run_scenario(n, u, wheelhouse, root, v0) for n, u in scenarios]
         ok = all(r["ok"] for r in results)
         return {"ok": ok, "results": results}
     finally:

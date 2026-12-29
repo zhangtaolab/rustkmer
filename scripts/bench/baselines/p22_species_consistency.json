@@ -1,0 +1,934 @@
+{
+  "schema_version": 1,
+  "rk_version": "rustkmer 1.0.0",
+  "rk_binary_sha256": "1abe6cbe091d32b39625764cf4dfbcaf134726fba576b715665931ece01cb1d2",
+  "images": {
+    "genomescope": "quay.io/biocontainers/genomescope2:2.0--py310r41hdfd78af_5@sha256:454960962859687312ec23f6382cff0ae5eb4ae4dc0603cc3463b3d2e90524b5",
+    "smudgeplot": "quay.io/biocontainers/smudgeplot:0.4.0--py311r43hdad781d_0@sha256:f149f44c0cd29591ddc46a1c025fb42dfbff5b009f308c3321e904e562182e0f"
+  },
+  "thresholds_preregistered": {
+    "length_close_rel": 0.25,
+    "length_mod_rel": 0.6
+  },
+  "species_count": 11,
+  "species": [
+    {
+      "slug": "Apis_mellifera",
+      "scientific_name_latin": "Apis mellifera",
+      "category_cn": "蜜蜂（雄蜂单倍体/雌蜂二倍体背景）",
+      "run_accession": "SRR10714418",
+      "study_accession": "PRJNA596071",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR10714418/SRR10714418",
+      "model_ploidy_requested": 2,
+      "notes": [],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "29,504,421 .. 30,169,205 bp",
+              "model_fit_range": "58.7275% / 83.3853%",
+              "all_properties": {
+                "Homozygous (aa)": "91.7089% / 93.7117%",
+                "Heterozygous (ab)": "6.28825% / 8.29113%",
+                "Genome Haploid Length": "29,504,421 / 30,169,205",
+                "Genome Repeat Length": "16,671,758 / 17,047,401",
+                "Genome Unique Length": "12,832,663 / 13,121,804",
+                "Model Fit": "58.7275% / 83.3853%",
+                "Read Error Rate": "3.08811% / 3.08811%"
+              }
+            },
+            "haploid_length_mbp": 29.837,
+            "haploid_length_bp": 29836813.0,
+            "haploid_length_min_bp": 29504421.0,
+            "haploid_length_max_bp": 30169205.0,
+            "heterozygosity": 0.0728969,
+            "model_fit": "58.7275% / 83.3853%",
+            "kcov": 15.51
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 8.207603280123251,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.07639628420033488,
+          "haploid_length_bp": 103103523.52284536,
+          "haploid_length_min_bp": 102342521.72539905,
+          "haploid_length_max_bp": 103875927.46777141,
+          "model_fit_all": 0.7005944619058326,
+          "model_fit_full": 0.9277908887288588,
+          "warnings": [
+            "multi_start_disagreement: reliable non-pathological basins disagree in haploid length by >2x"
+          ],
+          "haploid_length_mbp": 103.104
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": 2.4556
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 7.339999999999999,
+          "smudges": [
+            "AB",
+            "AAB",
+            "AAAB",
+            "AABB",
+            "AAABB"
+          ],
+          "smudge_sizes": [
+            0.4233,
+            0.3119,
+            0.0791,
+            0.0609,
+            0.0317
+          ],
+          "dominant_smudge": "AB",
+          "dominant_smudge_fraction": 0.4233
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 7.34,
+          "dominant_copy_number": 7,
+          "dominant_fraction": 0.2397141869309669
+        },
+        "consistency_label": "consistent_lambda",
+        "lambda_rel_diff": 0.0
+      },
+      "inputs": {
+        "hist_sha256": "7820912a654960f633c7d7431425f17e1cf71f4101650c37f7928bfdbd0d5e9d",
+        "smu_sha256": "535c37713423c264135235c9a720f88b792152ce21fa0635029e225d76826bfe"
+      }
+    },
+    {
+      "slug": "Arabidopsis_thaliana",
+      "scientific_name_latin": "Arabidopsis thaliana",
+      "category_cn": "低杂合二倍体拟南芥",
+      "run_accession": "SRR16466324",
+      "study_accession": "PRJNA772250",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR16466324/SRR16466324",
+      "model_ploidy_requested": 2,
+      "notes": [],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "89,980,457 .. 90,154,388 bp",
+              "model_fit_range": "53.5761% / 98.9741%",
+              "all_properties": {
+                "Homozygous (aa)": "99.9159% / 99.9964%",
+                "Heterozygous (ab)": "0.00355986% / 0.0841205%",
+                "Genome Haploid Length": "89,980,457 / 90,154,388",
+                "Genome Repeat Length": "43,370,442 / 43,454,277",
+                "Genome Unique Length": "46,610,015 / 46,700,112",
+                "Model Fit": "53.5761% / 98.9741%",
+                "Read Error Rate": "0.128897% / 0.128897%"
+              }
+            },
+            "haploid_length_mbp": 90.067,
+            "haploid_length_bp": 90067422.5,
+            "haploid_length_min_bp": 89980457.0,
+            "haploid_length_max_bp": 90154388.0,
+            "heterozygosity": 0.0004384018,
+            "model_fit": "53.5761% / 98.9741%",
+            "kcov": 16.97
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 16.96763516973141,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.00028165878214713434,
+          "haploid_length_bp": 90089608.70828687,
+          "haploid_length_min_bp": 90019259.39176512,
+          "haploid_length_max_bp": 90160068.06563804,
+          "model_fit_all": 0.5363238706252577,
+          "model_fit_full": 0.9912045843151164,
+          "warnings": [
+            "multi_start_disagreement: reliable non-pathological basins disagree in haploid length by >2x"
+          ],
+          "haploid_length_mbp": 90.09
+        },
+        "consistency_label": "consistent",
+        "length_rel_diff": 0.0002
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 32.05000000000001,
+          "smudges": [
+            "AB",
+            "AAB",
+            "AAAB"
+          ],
+          "smudge_sizes": [
+            0.7658,
+            0.1245,
+            0.0302
+          ],
+          "dominant_smudge": "AB",
+          "dominant_smudge_fraction": 0.7658
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 32.05,
+          "dominant_copy_number": 2,
+          "dominant_fraction": 0.7658341735856663
+        },
+        "consistency_label": "consistent_lambda",
+        "lambda_rel_diff": 0.0
+      },
+      "inputs": {
+        "hist_sha256": "f84297c0667c1faf27b3591d219da84de974d7384e34eb74638627cafb42e244",
+        "smu_sha256": "311b53acafadfa84c90406dad66d4a00748978e0258c33106ae90c2dfe4e7391"
+      }
+    },
+    {
+      "slug": "Bombyx_mori",
+      "scientific_name_latin": "Bombyx mori",
+      "category_cn": "鳞翅目家蚕（高重复昆虫）",
+      "run_accession": "SRR11970841",
+      "study_accession": "PRJNA607658",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR11970841/SRR11970841",
+      "model_ploidy_requested": 2,
+      "notes": [
+        "官方 Smudgeplot 拒绝对该覆盖对推断覆盖（`Inferred coverage: 0` 且无 smudge 结构，通常为误差 k-mer 比例过高触发官方 `not trusting coverage inference`），如实归为 `official_no_estimate`。"
+      ],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "10,610,600 .. 11,215,420 bp",
+              "model_fit_range": "22.122% / 86.0284%",
+              "all_properties": {
+                "Homozygous (aa)": "95.2482% / 96.2364%",
+                "Heterozygous (ab)": "3.76365% / 4.75178%",
+                "Genome Haploid Length": "10,610,600 / 11,215,420",
+                "Genome Repeat Length": "9,211,084 / 9,736,129",
+                "Genome Unique Length": "1,399,516 / 1,479,291",
+                "Model Fit": "22.122% / 86.0284%",
+                "Read Error Rate": "5.28961% / 5.28961%"
+              }
+            },
+            "haploid_length_mbp": 10.913,
+            "haploid_length_bp": 10913010.0,
+            "haploid_length_min_bp": 10610600.0,
+            "haploid_length_max_bp": 11215420.0,
+            "heterozygosity": 0.04257715,
+            "model_fit": "22.122% / 86.0284%",
+            "kcov": 38.07
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 23.287722149175075,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.039751336330729393,
+          "haploid_length_bp": 19046515.441967405,
+          "haploid_length_min_bp": 18617689.172717627,
+          "haploid_length_max_bp": 19495561.993284807,
+          "model_fit_all": 0.21440356474290578,
+          "model_fit_full": 0.8851984773537003,
+          "warnings": [
+            "error_kmer_fraction 0.6588 exceeds 0.10 identifiability bound (>10% of k-mer observations are sequencing errors)",
+            "multi_start_disagreement: reliable non-pathological basins disagree in haploid length by >2x"
+          ],
+          "haploid_length_mbp": 19.047
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": 0.7453
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 0.0,
+          "smudges": [],
+          "smudge_sizes": [],
+          "dominant_smudge": null,
+          "dominant_smudge_fraction": null
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 6.05,
+          "dominant_copy_number": 9,
+          "dominant_fraction": 0.0677314142765955
+        },
+        "consistency_label": "official_no_estimate",
+        "lambda_rel_diff": null
+      },
+      "inputs": {
+        "hist_sha256": "320a5af5919a4b71edce2b0137bb1a6c7cdd231cb69960c98cec0ab43fea924d",
+        "smu_sha256": "202a65c8b680fbabb3c49a5c3a3465decc451b28037a59c785f5cdca287ba949"
+      }
+    },
+    {
+      "slug": "Caenorhabditis_elegans",
+      "scientific_name_latin": "Caenorhabditis elegans",
+      "category_cn": "线虫动物（二倍体模式种）",
+      "run_accession": "SRR28379142",
+      "study_accession": "PRJNA1089216",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR28379142/SRR28379142",
+      "model_ploidy_requested": 2,
+      "notes": [],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "168,107,560 .. 248,627,135 bp",
+              "model_fit_range": "35.5377% / 86.2925%",
+              "all_properties": {
+                "Homozygous (aa)": "97.0216% / 100%",
+                "Heterozygous (ab)": "0% / 2.9784%",
+                "Genome Haploid Length": "168,107,560 / 248,627,135",
+                "Genome Repeat Length": "102,170,422 / 151,107,657",
+                "Genome Unique Length": "65,937,137 / 97,519,479",
+                "Model Fit": "35.5377% / 86.2925%",
+                "Read Error Rate": "0.307826% / 0.307826%"
+              }
+            },
+            "haploid_length_mbp": 208.367,
+            "haploid_length_bp": 208367347.5,
+            "haploid_length_min_bp": 168107560.0,
+            "haploid_length_max_bp": 248627135.0,
+            "heterozygosity": 0.014892,
+            "model_fit": "35.5377% / 86.2925%",
+            "kcov": 5.263
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 101.85946880650931,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.00242365063600789,
+          "haploid_length_bp": 5927427.8185909,
+          "haploid_length_min_bp": 5880207.7676893445,
+          "haploid_length_max_bp": 5975412.394746205,
+          "model_fit_all": 0.7642364475002633,
+          "model_fit_full": 0.9612054960992189,
+          "warnings": [
+            "error_kmer_fraction 0.4644 exceeds 0.10 identifiability bound (>10% of k-mer observations are sequencing errors)"
+          ],
+          "haploid_length_mbp": 5.927
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": 0.9716
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 6.67,
+          "smudges": [
+            "AB",
+            "AAB",
+            "AAAB",
+            "AABB",
+            "AAABB"
+          ],
+          "smudge_sizes": [
+            0.2514,
+            0.2995,
+            0.0855,
+            0.092,
+            0.0581
+          ],
+          "dominant_smudge": "AAB",
+          "dominant_smudge_fraction": 0.2995
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 3.4550000000000005,
+          "dominant_copy_number": 12,
+          "dominant_fraction": 0.06707305439490203
+        },
+        "consistency_label": "partially_consistent_lambda",
+        "lambda_rel_diff": 0.482
+      },
+      "inputs": {
+        "hist_sha256": "2a1aca839b7a13b1f415ff705d5eb7a377af2bc9aebcc8be064b8d4c787594ce",
+        "smu_sha256": "1fcc7d4cc4833a5f9f90b0c393a346f5e84a0730c605dba6e8f5537b8c6f056f"
+      }
+    },
+    {
+      "slug": "Crassostrea_gigas",
+      "scientific_name_latin": "Crassostrea gigas",
+      "category_cn": "高杂合二倍体牡蛎",
+      "run_accession": "SRR13616518",
+      "study_accession": "PRJNA543621",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR13616518/SRR13616518",
+      "model_ploidy_requested": 2,
+      "notes": [
+        "官方 Smudgeplot 拒绝对该覆盖对推断覆盖（`Inferred coverage: 0` 且无 smudge 结构，通常为误差 k-mer 比例过高触发官方 `not trusting coverage inference`），如实归为 `official_no_estimate`。"
+      ],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "10,576,257 .. 11,046,875 bp",
+              "model_fit_range": "34.8927% / 85.9583%",
+              "all_properties": {
+                "Homozygous (aa)": "94.1656% / 95.3408%",
+                "Heterozygous (ab)": "4.65924% / 5.83436%",
+                "Genome Haploid Length": "10,576,257 / 11,046,875",
+                "Genome Repeat Length": "8,228,708 / 8,594,865",
+                "Genome Unique Length": "2,347,550 / 2,452,010",
+                "Model Fit": "34.8927% / 85.9583%",
+                "Read Error Rate": "6.69098% / 6.69098%"
+              }
+            },
+            "haploid_length_mbp": 10.812,
+            "haploid_length_bp": 10811566.0,
+            "haploid_length_min_bp": 10576257.0,
+            "haploid_length_max_bp": 11046875.0,
+            "heterozygosity": 0.052468,
+            "model_fit": "34.8927% / 85.9583%",
+            "kcov": 33.62
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 14.893823859221557,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.05336065855164471,
+          "haploid_length_bp": 32548706.16565432,
+          "haploid_length_min_bp": 32007111.52690004,
+          "haploid_length_max_bp": 33108945.00807893,
+          "model_fit_all": 0.3665656382952369,
+          "model_fit_full": 0.8411477256936104,
+          "warnings": [
+            "error_kmer_fraction 0.6885 exceeds 0.10 identifiability bound (>10% of k-mer observations are sequencing errors)",
+            "multi_start_disagreement: reliable non-pathological basins disagree in haploid length by >2x"
+          ],
+          "haploid_length_mbp": 32.549
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": 2.0105
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 0.0,
+          "smudges": [],
+          "smudge_sizes": [],
+          "dominant_smudge": null,
+          "dominant_smudge_fraction": null
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 4.48,
+          "dominant_copy_number": 13,
+          "dominant_fraction": 0.07505390200986345
+        },
+        "consistency_label": "official_no_estimate",
+        "lambda_rel_diff": null
+      },
+      "inputs": {
+        "hist_sha256": "c4c0839f9474856e911d050d7d32ab3f0202972242bf5a28ac8e89e6725c655d",
+        "smu_sha256": "655c5242b8d90236baf6a76ede3e948300822372129fd9a23c08fc496c57070d"
+      }
+    },
+    {
+      "slug": "Drosophila_melanogaster",
+      "scientific_name_latin": "Drosophila melanogaster",
+      "category_cn": "二倍体果蝇",
+      "run_accession": "SRR35398646",
+      "study_accession": "PRJNA1304936",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR35398646/SRR35398646",
+      "model_ploidy_requested": 2,
+      "notes": [],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "84,849,092 .. 84,930,655 bp",
+              "model_fit_range": "85.9024% / 99.0132%",
+              "all_properties": {
+                "Homozygous (aa)": "99.667% / 99.69%",
+                "Heterozygous (ab)": "0.310016% / 0.333007%",
+                "Genome Haploid Length": "84,849,092 / 84,930,655",
+                "Genome Repeat Length": "12,545,558 / 12,557,618",
+                "Genome Unique Length": "72,303,534 / 72,373,037",
+                "Model Fit": "85.9024% / 99.0132%",
+                "Read Error Rate": "0.176134% / 0.176134%"
+              }
+            },
+            "haploid_length_mbp": 84.89,
+            "haploid_length_bp": 84889873.5,
+            "haploid_length_min_bp": 84849092.0,
+            "haploid_length_max_bp": 84930655.0,
+            "heterozygosity": 0.003215115,
+            "model_fit": "85.9024% / 99.0132%",
+            "kcov": 17.33
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "high",
+          "converged": true,
+          "lambda": 17.30405917386427,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.002740612185102343,
+          "haploid_length_bp": 85002864.48248014,
+          "haploid_length_min_bp": 84970183.98460212,
+          "haploid_length_max_bp": 85035570.12861182,
+          "model_fit_all": 0.8612056316735175,
+          "model_fit_full": 0.9928825159101381,
+          "warnings": [],
+          "haploid_length_mbp": 85.003
+        },
+        "consistency_label": "consistent",
+        "length_rel_diff": 0.0013
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 16.67000000000002,
+          "smudges": [
+            "AB",
+            "AAB",
+            "AABB",
+            "AAABB"
+          ],
+          "smudge_sizes": [
+            0.5884,
+            0.1465,
+            0.0934,
+            0.0585
+          ],
+          "dominant_smudge": "AB",
+          "dominant_smudge_fraction": 0.5884
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 16.8,
+          "dominant_copy_number": 2,
+          "dominant_fraction": 0.584668221819952
+        },
+        "consistency_label": "consistent_lambda",
+        "lambda_rel_diff": 0.0078
+      },
+      "inputs": {
+        "hist_sha256": "c76f50b7dad0c1ec1afbfe04c37166f347a17e283ca9e838d2c4be46ba6eb6a7",
+        "smu_sha256": "88ac19c381b1cbedd880276e5ca482a61991c8156c910257ebda4befd9413236"
+      }
+    },
+    {
+      "slug": "Fragaria_ananassa",
+      "scientific_name_latin": "Fragaria x ananassa",
+      "category_cn": "八倍体栽培草莓（异源多倍体）",
+      "run_accession": "SRR33145765",
+      "study_accession": "PRJNA1251051",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR33145765/SRR33145765",
+      "model_ploidy_requested": 4,
+      "notes": [
+        "八倍体物种：两个工具的显式倍性参数上限均为 6，此处两边统一传 p=4（四倍体模型）作近似对照，分歧解释已考虑倍性上限。"
+      ],
+      "profile": {
+        "genomescope": {
+          "rc": -9,
+          "timed_out": true,
+          "status": "timeout",
+          "parsed": {},
+          "stderr_tail": "\n[TIMEOUT] docker run exceeded 1200s; cleaned orphan containers: ['8028f3efdbe3']\n"
+        },
+        "rustkmer": {
+          "rc": 8,
+          "grade": "low",
+          "converged": false,
+          "lambda": 12.973679547750214,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.1131145800291031,
+          "haploid_length_bp": 34994675.52977242,
+          "haploid_length_min_bp": 34227763.474329814,
+          "haploid_length_max_bp": 35796742.34523117,
+          "model_fit_all": 0.5217438467415991,
+          "model_fit_full": 0.8963787577989326,
+          "warnings": [
+            "error_kmer_fraction 0.4164 exceeds 0.10 identifiability bound (>10% of k-mer observations are sequencing errors)"
+          ],
+          "haploid_length_mbp": 34.995
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": null
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 0.0,
+          "smudges": [],
+          "smudge_sizes": [],
+          "dominant_smudge": null,
+          "dominant_smudge_fraction": null
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 6.05,
+          "dominant_copy_number": 9,
+          "dominant_fraction": 0.09543862360274043
+        },
+        "consistency_label": "official_no_estimate",
+        "lambda_rel_diff": null
+      },
+      "inputs": {
+        "hist_sha256": "1fe08415ea72371b5f337bf12fcacbf9ffde77e833ba30740628af5634755b04",
+        "smu_sha256": "e8f17e1dc598cfc304a6fd1acff3bba7ecc4eb22757d9d2c632fb57d82fd5a10"
+      }
+    },
+    {
+      "slug": "Medicago_truncatula",
+      "scientific_name_latin": "Medicago truncatula",
+      "category_cn": "二倍体豆科苜蓿",
+      "run_accession": "SRR1034361",
+      "study_accession": "",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR1034361/SRR1034361",
+      "model_ploidy_requested": 2,
+      "notes": [
+        "官方 Smudgeplot 拒绝对该覆盖对推断覆盖（`Inferred coverage: 0` 且无 smudge 结构，通常为误差 k-mer 比例过高触发官方 `not trusting coverage inference`），如实归为 `official_no_estimate`。"
+      ],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "8,662,771 .. 9,220,481 bp",
+              "model_fit_range": "17.5498% / 90.3061%",
+              "all_properties": {
+                "Homozygous (aa)": "95.7675% / 96.6757%",
+                "Heterozygous (ab)": "3.32426% / 4.23249%",
+                "Genome Haploid Length": "8,662,771 / 9,220,481",
+                "Genome Repeat Length": "7,862,881 / 8,369,094",
+                "Genome Unique Length": "799,890 / 851,387",
+                "Model Fit": "17.5498% / 90.3061%",
+                "Read Error Rate": "4.21625% / 4.21625%"
+              }
+            },
+            "haploid_length_mbp": 8.942,
+            "haploid_length_bp": 8941626.0,
+            "haploid_length_min_bp": 8662771.0,
+            "haploid_length_max_bp": 9220481.0,
+            "heterozygosity": 0.037783750000000005,
+            "model_fit": "17.5498% / 90.3061%",
+            "kcov": 38.0
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 15.90971415046504,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.050499657516988566,
+          "haploid_length_bp": 23884793.27361105,
+          "haploid_length_min_bp": 23364800.750455033,
+          "haploid_length_max_bp": 24428457.890789296,
+          "model_fit_all": 0.14826387949446185,
+          "model_fit_full": 0.8058302947138712,
+          "warnings": [
+            "error_kmer_fraction 0.5471 exceeds 0.10 identifiability bound (>10% of k-mer observations are sequencing errors)"
+          ],
+          "haploid_length_mbp": 23.885
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": 1.6712
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 0.0,
+          "smudges": [],
+          "smudge_sizes": [],
+          "dominant_smudge": null,
+          "dominant_smudge_fraction": null
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 5.34,
+          "dominant_copy_number": 8,
+          "dominant_fraction": 0.10586502749279877
+        },
+        "consistency_label": "official_no_estimate",
+        "lambda_rel_diff": null
+      },
+      "inputs": {
+        "hist_sha256": "cdceb3b142b534533376e59c8a255b15652291ccdeaaf13f0ca70ea27d709eb8",
+        "smu_sha256": "835b501fc23cad0c15026fe3fe0aad5659468b61a93c57d14f1985eb7441babb"
+      }
+    },
+    {
+      "slug": "Oryza_sativa_Japonica",
+      "scientific_name_latin": "Oryza sativa Japonica Group",
+      "category_cn": "二倍体禾本科水稻参考",
+      "run_accession": "SRR31694417",
+      "study_accession": "PRJNA1197361",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR31694417/SRR31694417",
+      "model_ploidy_requested": 2,
+      "notes": [],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "48,731,035 .. 50,306,504 bp",
+              "model_fit_range": "33.6028% / 72.9023%",
+              "all_properties": {
+                "Homozygous (aa)": "84.7128% / 96.8482%",
+                "Heterozygous (ab)": "3.15176% / 15.2872%",
+                "Genome Haploid Length": "48,731,035 / 50,306,504",
+                "Genome Repeat Length": "32,692,766 / 33,749,720",
+                "Genome Unique Length": "16,038,269 / 16,556,784",
+                "Model Fit": "33.6028% / 72.9023%",
+                "Read Error Rate": "3.66302% / 3.66302%"
+              }
+            },
+            "haploid_length_mbp": 49.519,
+            "haploid_length_bp": 49518769.5,
+            "haploid_length_min_bp": 48731035.0,
+            "haploid_length_max_bp": 50306504.0,
+            "heterozygosity": 0.09219480000000001,
+            "model_fit": "33.6028% / 72.9023%",
+            "kcov": 14.31
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 7.746431370034277,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.11113302207279023,
+          "haploid_length_bp": 188708726.58440462,
+          "haploid_length_min_bp": 187803590.27343678,
+          "haploid_length_max_bp": 189622629.92071763,
+          "model_fit_all": 0.6563255025523027,
+          "model_fit_full": 0.9622255280799001,
+          "warnings": [
+            "multi_start_disagreement: reliable non-pathological basins disagree in haploid length by >2x"
+          ],
+          "haploid_length_mbp": 188.709
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": 2.8109
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 7.339999999999999,
+          "smudges": [
+            "AB",
+            "AAB",
+            "AAAB",
+            "AABB"
+          ],
+          "smudge_sizes": [
+            0.4801,
+            0.3211,
+            0.0634,
+            0.0547
+          ],
+          "dominant_smudge": "AB",
+          "dominant_smudge_fraction": 0.4801
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 6.05,
+          "dominant_copy_number": 9,
+          "dominant_fraction": 0.11854897166535038
+        },
+        "consistency_label": "consistent_lambda",
+        "lambda_rel_diff": 0.1757
+      },
+      "inputs": {
+        "hist_sha256": "7fb727726f3035869130b5164400bed1c3e678c61b5cc49e043d1eb9275ac0d6",
+        "smu_sha256": "7cac8978b768852505f30b00a43024239f1f99b9efd33ba54eaa4dd790662978"
+      }
+    },
+    {
+      "slug": "Saccharomyces_cerevisiae",
+      "scientific_name_latin": "Saccharomyces cerevisiae",
+      "category_cn": "单倍体真菌参考（低重复、低杂合）",
+      "run_accession": "SRR6130453",
+      "study_accession": "PRJNA413161",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR6130453/SRR6130453",
+      "model_ploidy_requested": 1,
+      "notes": [],
+      "profile": {
+        "genomescope": {
+          "rc": 0,
+          "timed_out": false,
+          "status": "ok",
+          "parsed": {
+            "raw": {
+              "haploid_length_range": "14,051,261 .. 14,128,061 bp",
+              "model_fit_range": "72.3686% / 99.1169%",
+              "all_properties": {
+                "Homozygous (a)": "100% / 100%",
+                "Genome Haploid Length": "14,051,261 / 14,128,061",
+                "Genome Repeat Length": "3,090,851 / 3,107,744",
+                "Genome Unique Length": "10,960,410 / 11,020,317",
+                "Model Fit": "72.3686% / 99.1169%",
+                "Read Error Rate": "0.344723% / 0.344723%"
+              }
+            },
+            "haploid_length_mbp": 14.09,
+            "haploid_length_bp": 14089661.0,
+            "haploid_length_min_bp": 14051261.0,
+            "haploid_length_max_bp": 14128061.0,
+            "heterozygosity": null,
+            "model_fit": "72.3686% / 99.1169%",
+            "kcov": 21.8
+          },
+          "stderr_tail": ""
+        },
+        "rustkmer": {
+          "rc": 0,
+          "grade": "low",
+          "converged": true,
+          "lambda": 21.80364360762204,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": -0.0,
+          "haploid_length_bp": 14094285.92844281,
+          "haploid_length_min_bp": 14055977.676643837,
+          "haploid_length_max_bp": 14132803.56200296,
+          "model_fit_all": 0.7233595311863917,
+          "model_fit_full": 0.9911690266470875,
+          "warnings": [
+            "CI intervals missing/null"
+          ],
+          "haploid_length_mbp": 14.094
+        },
+        "consistency_label": "consistent",
+        "length_rel_diff": 0.0003
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 21.340000000000032,
+          "smudges": [
+            "AB",
+            "AAB",
+            "AAAB"
+          ],
+          "smudge_sizes": [
+            0.6304,
+            0.1468,
+            0.0323
+          ],
+          "dominant_smudge": "AB",
+          "dominant_smudge_fraction": 0.6304
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 21.34,
+          "dominant_copy_number": 2,
+          "dominant_fraction": 0.6303895213999579
+        },
+        "consistency_label": "consistent_lambda",
+        "lambda_rel_diff": 0.0
+      },
+      "inputs": {
+        "hist_sha256": "d38a69fc0451c892a079a3f1024e4e0045edf14469401b17c986db1987eaa523",
+        "smu_sha256": "cf3df5e7241eeb86abe232f051da5469488b17e47f83b0f07210cc855f752f56"
+      }
+    },
+    {
+      "slug": "Solanum_tuberosum",
+      "scientific_name_latin": "Solanum tuberosum",
+      "category_cn": "四倍体马铃薯（同源多倍体）",
+      "run_accession": "SRR32905430",
+      "study_accession": "PRJNA1241272",
+      "sra_url": "https://sra-pub-run-odp.s3.us-east-1.amazonaws.com/sra/SRR32905430/SRR32905430",
+      "model_ploidy_requested": 4,
+      "notes": [],
+      "profile": {
+        "genomescope": {
+          "rc": -9,
+          "timed_out": true,
+          "status": "timeout",
+          "parsed": {},
+          "stderr_tail": "\n[TIMEOUT] docker run exceeded 1200s; cleaned orphan containers: ['f2eb434528ee']\n"
+        },
+        "rustkmer": {
+          "rc": 8,
+          "grade": "low",
+          "converged": false,
+          "lambda": 25.66167489166411,
+          "lambda_meaning": "haploid effective k-mer coverage initial guess (lambda0), NOT homozygous peak mean depth; k-mer length k is echoed in options.kmer_length",
+          "heterozygosity": 0.06828113527803005,
+          "haploid_length_bp": 11930323.010590488,
+          "haploid_length_min_bp": 11523097.453365533,
+          "haploid_length_max_bp": 12367385.661298817,
+          "model_fit_all": 0.32196806471250505,
+          "model_fit_full": 0.9149540286515652,
+          "warnings": [
+            "error_kmer_fraction 0.5985 exceeds 0.10 identifiability bound (>10% of k-mer observations are sequencing errors)"
+          ],
+          "haploid_length_mbp": 11.93
+        },
+        "consistency_label": "divergent",
+        "length_rel_diff": null
+      },
+      "smudgeplot": {
+        "official": {
+          "rc": 0,
+          "inferred_lambda_cov": 0.0,
+          "smudges": [],
+          "smudge_sizes": [],
+          "dominant_smudge": null,
+          "dominant_smudge_fraction": null
+        },
+        "rustkmer": {
+          "rc": 0,
+          "lambda": 6.0,
+          "dominant_copy_number": 8,
+          "dominant_fraction": 0.06529744543013596
+        },
+        "consistency_label": "official_no_estimate",
+        "lambda_rel_diff": null
+      },
+      "inputs": {
+        "hist_sha256": "cfcb04de8e78352c368fedd1b1084eb0930d50b68a018ae146940b32f338e754",
+        "smu_sha256": "0f93d51f21a7a113ef5448bfc775366a194b6ac06cd11c1a51557b287dfd965f"
+      }
+    }
+  ],
+  "notes_on_collection": "All 11 public SRA species inputs prepared from public SRA runs (NCBI S3), JF non-truncated histograms and official hetmers coverage pairs; pinned official GenomeScope 2.0 and Smudgeplot 0.4.0 containers vs rustkmer 1.0.0. Every tool uses timeout=1200s; timeouts/refusals recorded and reported transparently.",
+  "generated_at_utc": "2026-12-29T00:06:09Z"
+}

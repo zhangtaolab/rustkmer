@@ -16,6 +16,17 @@ All notable changes to `rustkmer` are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0] — Milestone M2 正式版（Phase 22 收官）
+
+### Added / Changed — Phase 22d `1.0.0` 版本同步、Zenodo 后置归档、Bioconda 与跨架构方法学报告
+
+- **五源版本正式升级至 `1.0.0`**：根 `Cargo.toml`/`Cargo.lock`、`pyo3/Cargo.toml`（含根 crate 路径依赖版本约束）/`pyo3/Cargo.lock`（PyPI `pyo3/pyproject.toml` 动态版本自动取自 `pyo3/Cargo.toml`）、`packaging/bioconda/meta.yaml`（`version: "1.0.0"`, `rev: v1.0.0`）严格一致，并同步 `CITATION.cff` `version: 1.0.0`；git tag `v1.0.0` 仅在实际打 tag 发布时创建。
+- **Zenodo DOI 非阻塞后置校验与补 deposit（A3）**：新增纯标准库 `scripts/ci/zenodo_post_release.py`（`verify` 轮询 Zenodo API 验证 release DOI 与 concept DOI HTTP 200 解析，构建含 SHA-256 清单的方法学/一致性文档快照并在有 `ZENODO_TOKEN` 时自动补传归档；`supplement` 子命令支持独立重试上传）；`release.yml` 新增独立后置 job `zenodo-post-archive`（`needs: [github-release]`、`continue-on-error: true`，失败时自动触发 `supplement` 重试并输出 `::warning::` 告警、上传报告 artifact），**绝不作为发版前阻塞门禁**。
+- **发布 workflow 版本解耦修复**：修正 `release.yml` `preflight` 中 `build_pyrustkmer_alias.py --version 0.6.0` 硬编码为动态读取 `Cargo.toml` 版本；修正 `scripts/ci/test_alias_upgrade.py` 基准版本与升级目标版本硬编码（改为从 wheel 文件名解析 `v0` 并构造严格递增的 `v1`/`v2` 升级目标）；更新 GitHub Release notes 模板为 M2 互导与生态特性并去除过时 `0.6.1` 字样。
+- **Bioconda `1.0.0` 与自有 conda channel 四平台可装兜底工具（A1）**：Bioconda recipe 同步至 `1.0.0`（上游 PR review 与 GitHub Release tarball 因果后置）；新增纯标准库预编译二进制 conda `.tar.bz2` 打包与本地 `repodata.json`/`noarch` 索引生成器 `scripts/ci/build_conda_binary_package.py` 与干净环境离线 `micromamba install` 功能对拍实测脚本 `scripts/ci/test_conda_channel_install.py`（Linux 断网 `--network none` 干净 `ubuntu:24.04` 容器实测）。
+- **A4 跨架构与双内存模式基准报告、多物种一致性方法与报告（A3/A4）**：新增 `scripts/bench/p22_a4_modes_bench.py`（确定性种子输入、原生架构、ABBA、JF/KMC/meryl/FastK 与 RK 内存充足/`--memory` 多预算臂、`count_pass` 准入门）与 `scripts/bench/p22_species_consistency.py`（同一份 JF 直方图与官方 hetmers 覆盖对喂 pin 死 digest 的官方 GenomeScope 2.0 / Smudgeplot 容器与 RK `profile`/`smudgeplot`，预注册一致性分级并公布一致与分歧案例）；`render_report.py` 与 `docs/benchmark-report.md` 新增 x86_64 与 aarch64 分开列表、内存充足与 `--memory` 双模式并列及适用场景说明；新增 `docs/methodology-and-benchmarks.md` 与 `docs/species-consistency-report.md`。
+- **CI 跨平台栈溢出修复**：在 `.cargo/config.toml` 对 MSVC 目标配置 `/STACK:33554432` 主线程栈保留，修复 Windows 1 MiB 默认栈下深层 `algebra` CLI 表达式栈溢出（不增加常驻线程，保持线程数门禁不变）。
+
 ### Added / Fixed — Phase 22c 迁移文档契约（A2 逐参数测试断言）与仓库内 Nextflow / Snakemake 生态工作流（A4）
 
 - **迁移文档与 CLI 契约修正并逐行绑定 CLI 测试（A2）**：修正 `docs/migration-from-jellyfish.md` 与 `docs/cli-contract.md` 中与实际 CLI 不符的过时表述（例如：`count --memory` 已支持严格预算外存计数且自动选择外存执行器、最小预算 4 MiB；`count -s` 是布尔 `--select` 而非 JF 槽数 `-s`，`-s 10G` 在 RK 报 `rc=2`；各子命令覆盖/`--no-clobber`/`--overwrite` 支持矩阵的精确差异——`histogram` 无 `--overwrite` 默认 `rc=3` 而 `count`/`query`/`convert` 默认覆盖且 `convert` 独有 `--no-clobber`；`profile` 的 `-k` 与 `-p` 均为必填；`info`/`convert`/`histogram` 的参数形式），并补齐 `.jf` 双向互导与 KMC 读取转换（`--db-format` 输入格式 vs `--output-format` 输出格式、6 个支持 `--db-format` 的子命令清单与 KMC 写出替代路径）、magic 优先嗅探与 zstd 多帧支持、`@list`/`--file-list`/逗号/stdin `-` 精确解析规则与 v3 字节一致条件、`query --per-read` 列契约、`dump --format fasta` 非无损说明。

@@ -1,0 +1,5002 @@
+{
+  "benchmark": "Phase 22 (`1.0.0`) L1 full final exit-gate verification (unmodified p20_exit_gates.py, same host/protocol)",
+  "date": "2026-12-29T07:41:39+0800",
+  "git_commit": "e127f490f859626a01c4f77fdb15f865951b0790",
+  "rk_binary_sha256": "1abe6cbe091d32b39625764cf4dfbcaf134726fba576b715665931ece01cb1d2",
+  "jellyfish_version": "jellyfish 2.3.1",
+  "arch_measured": "aarch64 Linux (20 cores, 121 GiB RAM); 1.0.0 release binary on local machine",
+  "rerun_provenance_note": "In the first full pass, sections g9 and u64 were run with --venv-python /tmp/p17_venv/bin/python (a stale Phase-17 PyO3 venv supporting only RKDB v2) which raised 'Unsupported database version: 3' inside the PyO3-only sub-checks (all CLI checks and timing gates already passed). g9 and u64 were re-run unchanged on the same commit and same machine in a quiet window using a fresh 1.0.0 PyO3 wheel installed into a clean venv (/tmp/p22d_clean_venv). Other 8 sections come from the uninterrupted single pass; all JSONs are preserved verbatim.",
+  "sections_pass_map": {
+    "byte-identity": true,
+    "cgroup-1b": true,
+    "cgroup-b": true,
+    "g3-g4": true,
+    "g5-gz": true,
+    "g7": true,
+    "g8-size": true,
+    "g9": true,
+    "skew-cgroup": true,
+    "u64": true
+  },
+  "all_10_sections_pass": true,
+  "hard_13_gates_pass_count": 13,
+  "hard_13_gates_all_pass": true,
+  "hard_gate_summary": {
+    "byte_identity_29_configs": true,
+    "cgroup_budget_on_B_4GiB_2GiB": true,
+    "cgroup_budget_on_1B_4GiB_2GiB": true,
+    "cgroup_skew_90pct_12bp_96MiB": true,
+    "memory_plenty_v3_wall_le_1_0x_jf": true,
+    "memory_plenty_v3_maxrss_le_1_05x_jf": true,
+    "memory_plenty_v3_maxrss_le_1_0x_jf_stretch": false,
+    "g7_external_wall_le_1_05x_kmc": true,
+    "k31_b_per_key_le_9_5_and_le_2_5gb": true,
+    "all_6k_b_per_key_le_jf": true,
+    "compressed_archive_and_error_hints": true,
+    "point_query_g9": true,
+    "u64_exact_and_compat": true,
+    "supplementary_g5_fq_gz_wall_and_rss_le_1_05x": true
+  },
+  "sections": {
+    "byte-identity": {
+      "reference_sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+      "reference_distinct": 261863892,
+      "rows": [
+        {
+          "label": "inmem_t1",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 123.243,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "inmem_t2",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 34.454,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "inmem_t3",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 22.606,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "inmem_t4",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 17.825,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "inmem_t8",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 10.45,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "inmem_t20",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 6.497,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "inmem_t64",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 6.452,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_2GiB_t1",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 17.121,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_2GiB_t2",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 10.199,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_2GiB_t3",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 8.804,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_2GiB_t4",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 7.921,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_2GiB_t8",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 6.805,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_2GiB_t20",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 6.309,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_2GiB_t64",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 7.489,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_4GiB_t1",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 15.429,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_4GiB_t2",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 8.29,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_4GiB_t3",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 5.933,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_4GiB_t4",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 5.037,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_4GiB_t8",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 3.283,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_4GiB_t20",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 4.082,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_4GiB_t64",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 3.624,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_16GiB_t1",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 14.399,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_16GiB_t2",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 7.765,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_16GiB_t3",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 5.538,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_16GiB_t4",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 4.699,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_16GiB_t8",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 3.199,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_16GiB_t20",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 3.246,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_16GiB_t64",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 3.217,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        },
+        {
+          "label": "bucket_default_mem_t20",
+          "sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+          "wall_s": 3.268,
+          "sorted": true,
+          "format_version": 3,
+          "total_distinct": 261863892,
+          "total_observations": 479271168,
+          "bytes": 2385909761
+        }
+      ],
+      "bad_order_pairs": 0,
+      "dump_sha256_count_vs_convert": [
+        "7495b591d914934df5325ef29515a4f8800262e38a8c1ef631d7fe8b4a64cf23",
+        "7495b591d914934df5325ef29515a4f8800262e38a8c1ef631d7fe8b4a64cf23"
+      ],
+      "no_sort_rc": 2,
+      "gates": {
+        "all_29_configs_byte_identical": true,
+        "sorted_header_true_all": true,
+        "actual_file_strictly_sorted": true,
+        "convert_same_data_content_dump_sha_match": true,
+        "v3_no_sort_rc2": true
+      },
+      "all_pass": true,
+      "elapsed_s": 577.19,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "cgroup-1b": {
+      "expected_distinct": 1050000000,
+      "expected_total_obs": 1365000000,
+      "expected_hist": {
+        "1": 735000000,
+        "2": 315000000
+      },
+      "fasta_bytes_before_cleanup": 47775000000,
+      "jf_oracle_summary": {
+        "distinct": 1050000000,
+        "total_obs": 1365000000,
+        "hist": {
+          "1": 735000000,
+          "2": 315000000
+        }
+      },
+      "shas": {
+        "4GiB": "7001bd75457e5ce5be51e6ac03db99a29d7a264c6985c41bece942a819eaeff2",
+        "2GiB": "7001bd75457e5ce5be51e6ac03db99a29d7a264c6985c41bece942a819eaeff2"
+      },
+      "arms": {
+        "4GiB": {
+          "run": {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p22d_l1_work/cgroup_1b/big_1b_distinct.fa",
+              "-o",
+              "/tmp/p22d_l1_work/cgroup_1b/big1b_4GiB.rkdb",
+              "-t",
+              "20",
+              "--engine",
+              "bucket",
+              "--memory",
+              "4GiB",
+              "--format-version",
+              "3",
+              "--memory-report",
+              "/tmp/p22d_l1_work/cgroup_1b/big1b_4GiB_rep.json"
+            ],
+            "rc": 0,
+            "wall_s": 209.6437,
+            "user_s": 395.2,
+            "sys_s": 57.53,
+            "cpu_over_wall": 2.16,
+            "maxrss_bytes": 4260188160,
+            "maxrss_gib": 3.9676,
+            "stderr_tail": "",
+            "stdout_tail": ""
+          },
+          "spill_bytes": 10920000000,
+          "estimated_peak_bytes": 4256116736,
+          "max_leaf_keys": 32768,
+          "leaf_count": 32044,
+          "phase_walls_s": {
+            "pass1": 74.995552246,
+            "pass2": 16.398829599,
+            "assemble": 15.677780293
+          },
+          "cgroup_eval": {
+            "checks": {
+              "rc_zero": true,
+              "zero_oom": true,
+              "zero_oom_kill": true,
+              "anon_le_budget": true,
+              "iff_ok": true,
+              "est_within_10pct_of_anon": true,
+              "smax_ok": true
+            },
+            "all_pass": true
+          },
+          "oracle_comparison": {
+            "distinct_matches_expected": true,
+            "total_obs_matches_expected": true,
+            "distinct_matches_jf": true,
+            "total_obs_matches_jf": true,
+            "histogram_all_bins_equal_jf": true,
+            "histogram_all_bins_equal_expected": true,
+            "sampled_keys_checked": 10000,
+            "sample_count_mismatches_vs_jf": 0
+          }
+        },
+        "2GiB": {
+          "run": {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p22d_l1_work/cgroup_1b/big_1b_distinct.fa",
+              "-o",
+              "/tmp/p22d_l1_work/cgroup_1b/big1b_2GiB.rkdb",
+              "-t",
+              "20",
+              "--engine",
+              "bucket",
+              "--memory",
+              "2GiB",
+              "--format-version",
+              "3",
+              "--memory-report",
+              "/tmp/p22d_l1_work/cgroup_1b/big1b_2GiB_rep.json"
+            ],
+            "rc": 0,
+            "wall_s": 173.8785,
+            "user_s": 275.01,
+            "sys_s": 106.29,
+            "cpu_over_wall": 2.193,
+            "maxrss_bytes": 2127564800,
+            "maxrss_gib": 1.9814,
+            "stderr_tail": "",
+            "stdout_tail": ""
+          },
+          "spill_bytes": 10920000000,
+          "estimated_peak_bytes": 2121781248,
+          "max_leaf_keys": 32768,
+          "leaf_count": 32044,
+          "phase_walls_s": {
+            "pass1": 83.203274322,
+            "pass2": 55.324752375,
+            "assemble": 29.479681629
+          },
+          "cgroup_eval": {
+            "checks": {
+              "rc_zero": true,
+              "zero_oom": true,
+              "zero_oom_kill": true,
+              "anon_le_budget": true,
+              "iff_ok": true,
+              "est_within_10pct_of_anon": true,
+              "smax_ok": true
+            },
+            "all_pass": true
+          },
+          "oracle_comparison": {
+            "distinct_matches_expected": true,
+            "total_obs_matches_expected": true,
+            "distinct_matches_jf": true,
+            "total_obs_matches_jf": true,
+            "histogram_all_bins_equal_jf": true,
+            "histogram_all_bins_equal_expected": true,
+            "sampled_keys_checked": 10000,
+            "sample_count_mismatches_vs_jf": 0
+          }
+        }
+      },
+      "gates": {
+        "jf_oracle_matches_constructed_exact_truth": true,
+        "arm_4GiB_all_budget_checks": true,
+        "arm_2GiB_all_budget_checks": true,
+        "arm_4GiB_full_oracle_match": true,
+        "arm_2GiB_full_oracle_match": true,
+        "cross_budget_sha256_identical": true
+      },
+      "all_pass": true,
+      "elapsed_s": 1276.03,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "cgroup-b": {
+      "cgroup_parent": "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice",
+      "arms": {
+        "4GiB": {
+          "run": {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-C",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/cgroup_b/b_4GiB.rkdb",
+              "-t",
+              "20",
+              "--engine",
+              "bucket",
+              "--memory",
+              "4GiB",
+              "--format-version",
+              "3",
+              "--memory-report",
+              "/tmp/p22d_l1_work/cgroup_b/b_4GiB_report.json"
+            ],
+            "rc": 0,
+            "wall_s": 2.8946,
+            "user_s": 17.6,
+            "sys_s": 3.97,
+            "cpu_over_wall": 7.452,
+            "maxrss_bytes": 4133478400,
+            "maxrss_gib": 3.8496,
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "events": {
+              "low": 0,
+              "high": 0,
+              "max": 713,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0,
+              "sock_throttled": 0
+            },
+            "max_cgroup_anon": 4124934144
+          },
+          "budget_bytes": 4294967296,
+          "spill_bytes": 396092792,
+          "estimated_peak_bytes": 4115460096,
+          "max_leaf_keys": 32768,
+          "phase_walls_s": {
+            "pass1": 0.786404478,
+            "pass2": 1.955501935,
+            "assemble": 0.0
+          },
+          "cgroup_eval": {
+            "checks": {
+              "rc_zero": true,
+              "zero_oom": true,
+              "zero_oom_kill": true,
+              "anon_le_budget": true,
+              "iff_ok": true,
+              "est_within_10pct_of_anon": true,
+              "smax_ok": true
+            },
+            "all_pass": true
+          },
+          "oracle_comparison": {
+            "rk_distinct": 261863892,
+            "rk_total_obs": 479271168,
+            "jf_distinct": 261863892,
+            "jf_total_obs": 479271168,
+            "distinct_matches_jf": true,
+            "total_obs_matches_jf": true,
+            "histogram_all_bins_equal_jf": true,
+            "hist_bin_count": 4003,
+            "sampled_keys_checked": 10000,
+            "present_in_truth_sample": 6000,
+            "sample_count_mismatches": 0
+          }
+        },
+        "2GiB": {
+          "run": {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-C",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/cgroup_b/b_2GiB.rkdb",
+              "-t",
+              "20",
+              "--engine",
+              "bucket",
+              "--memory",
+              "2GiB",
+              "--format-version",
+              "3",
+              "--memory-report",
+              "/tmp/p22d_l1_work/cgroup_b/b_2GiB_report.json"
+            ],
+            "rc": 0,
+            "wall_s": 7.5853,
+            "user_s": 21.03,
+            "sys_s": 8.75,
+            "cpu_over_wall": 3.926,
+            "maxrss_bytes": 1816535040,
+            "maxrss_gib": 1.6918,
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "events": {
+              "low": 0,
+              "high": 0,
+              "max": 13389,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0,
+              "sock_throttled": 0
+            },
+            "max_cgroup_anon": 1810292736
+          },
+          "budget_bytes": 2147483648,
+          "spill_bytes": 3834169344,
+          "estimated_peak_bytes": 1810202624,
+          "max_leaf_keys": 32768,
+          "phase_walls_s": {
+            "pass1": 3.220149877,
+            "pass2": 3.140230751,
+            "assemble": 1.097495181
+          },
+          "cgroup_eval": {
+            "checks": {
+              "rc_zero": true,
+              "zero_oom": true,
+              "zero_oom_kill": true,
+              "anon_le_budget": true,
+              "iff_ok": true,
+              "est_within_10pct_of_anon": true,
+              "smax_ok": true
+            },
+            "all_pass": true
+          },
+          "sha256_matches_other_budget": true
+        }
+      },
+      "oracle_comparison": {
+        "rk_distinct": 261863892,
+        "rk_total_obs": 479271168,
+        "jf_distinct": 261863892,
+        "jf_total_obs": 479271168,
+        "distinct_matches_jf": true,
+        "total_obs_matches_jf": true,
+        "histogram_all_bins_equal_jf": true,
+        "hist_bin_count": 4003,
+        "sampled_keys_checked": 10000,
+        "present_in_truth_sample": 6000,
+        "sample_count_mismatches": 0
+      },
+      "gates": {
+        "arm_4GiB_all_pass": true,
+        "arm_2GiB_forced_spill_all_pass": true,
+        "cross_budget_bytes_match": true,
+        "oracle_distinct_obs_hist_10k_keys_match": true
+      },
+      "all_pass": true,
+      "elapsed_s": 196.73,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "g3-g4": {
+      "jf_size_grid": [
+        "80M",
+        "160M",
+        "320M",
+        "640M"
+      ],
+      "arms": {
+        "rk_v3": {
+          "n": 6,
+          "wall_median_s": 6.7713,
+          "wall_min_s": 6.6415,
+          "wall_max_s": 8.7266,
+          "wall_all_s": [
+            8.0811,
+            6.7737,
+            6.6415,
+            6.7054,
+            8.7266,
+            6.7689
+          ],
+          "maxrss_median_gib": 3.2545,
+          "maxrss_all_gib": [
+            3.2313,
+            3.2466,
+            3.2545,
+            3.2545,
+            3.2546,
+            3.2547
+          ],
+          "cpu_over_wall_median": 12.073,
+          "count_pass_all": true
+        },
+        "jf_80M": {
+          "n": 6,
+          "wall_median_s": 16.5763,
+          "wall_min_s": 16.2422,
+          "wall_max_s": 17.1285,
+          "wall_all_s": [
+            16.9478,
+            16.5709,
+            17.1285,
+            16.3924,
+            16.5817,
+            16.2422
+          ],
+          "maxrss_median_gib": 4.654,
+          "maxrss_all_gib": [
+            4.654,
+            4.654,
+            4.654,
+            4.654,
+            4.654,
+            4.654
+          ],
+          "cpu_over_wall_median": 16.084,
+          "count_pass_all": true
+        },
+        "jf_160M": {
+          "n": 6,
+          "wall_median_s": 14.2907,
+          "wall_min_s": 14.1807,
+          "wall_max_s": 14.3936,
+          "wall_all_s": [
+            14.3866,
+            14.192,
+            14.3936,
+            14.1807,
+            14.2617,
+            14.3197
+          ],
+          "maxrss_median_gib": 4.6539,
+          "maxrss_all_gib": [
+            4.6539,
+            4.6539,
+            4.6539,
+            4.6539,
+            4.6539,
+            4.6539
+          ],
+          "cpu_over_wall_median": 16.416,
+          "count_pass_all": true
+        },
+        "jf_320M": {
+          "n": 6,
+          "wall_median_s": 9.3303,
+          "wall_min_s": 9.266,
+          "wall_max_s": 9.3579,
+          "wall_all_s": [
+            9.266,
+            9.3373,
+            9.3358,
+            9.2952,
+            9.3249,
+            9.3579
+          ],
+          "maxrss_median_gib": 3.1025,
+          "maxrss_all_gib": [
+            3.1025,
+            3.1025,
+            3.1024,
+            3.1025,
+            3.1025,
+            3.1025
+          ],
+          "cpu_over_wall_median": 17.115,
+          "count_pass_all": true
+        },
+        "jf_640M": {
+          "n": 6,
+          "wall_median_s": 9.7233,
+          "wall_min_s": 9.2528,
+          "wall_max_s": 9.8072,
+          "wall_all_s": [
+            9.8072,
+            9.7427,
+            9.704,
+            9.7715,
+            9.2936,
+            9.2528
+          ],
+          "maxrss_median_gib": 6.021,
+          "maxrss_all_gib": [
+            6.021,
+            6.021,
+            6.0209,
+            6.0209,
+            6.021,
+            6.021
+          ],
+          "cpu_over_wall_median": 15.895,
+          "count_pass_all": true
+        }
+      },
+      "best_jf_arm": "jf_320M",
+      "count_pass_by_arm": {
+        "rk_v3": true,
+        "jf_80M": true,
+        "jf_160M": true,
+        "jf_320M": true,
+        "jf_640M": true
+      },
+      "dump_evidence": {
+        "rk_v3": {
+          "distinct": 261863892,
+          "total_obs": 479271168,
+          "sample_mismatches": 0,
+          "sample_checked": 4064
+        },
+        "jf_80M": {
+          "distinct": 261863892,
+          "total_obs": 479271168,
+          "sample_mismatches": 0,
+          "sample_checked": 4064
+        },
+        "jf_160M": {
+          "distinct": 261863892,
+          "total_obs": 479271168,
+          "sample_mismatches": 0,
+          "sample_checked": 4064
+        },
+        "jf_320M": {
+          "distinct": 261863892,
+          "total_obs": 479271168,
+          "sample_mismatches": 0,
+          "sample_checked": 4064
+        },
+        "jf_640M": {
+          "distinct": 261863892,
+          "total_obs": 479271168,
+          "sample_mismatches": 0,
+          "sample_checked": 4064
+        }
+      },
+      "ratios_vs_best_jf": {
+        "wall_median": 0.7257,
+        "maxrss_median": 1.049
+      },
+      "estimated_peak_max_rel_err_vs_maxrss": 0.00103,
+      "gates": {
+        "count_pass_all_arms": true,
+        "spill_bytes_zero_all_runs": true,
+        "wall_le_1_0x_jf_best": true,
+        "maxrss_le_1_05x_jf_best": true,
+        "maxrss_le_1_0x_jf_stretch_promoted": false,
+        "estimated_peak_within_10pct_of_maxrss": true,
+        "byte_identical_across_timed_runs": true
+      },
+      "hard_gate_pass": true,
+      "stretch_1_0x_rss_pass": false,
+      "raw_runs": {
+        "rk_v3": [
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_rk_v3_0/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 8.0811,
+            "user_s": 74.59,
+            "sys_s": 7.72,
+            "cpu_over_wall": 10.186,
+            "maxrss_kib": 3388280,
+            "maxrss_gib": 3.2313,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "count_segment_wall_s": 3.15402474,
+            "spill_bytes": 0,
+            "estimated_peak_bytes": 3466018816,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_rk_v3_9/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.7737,
+            "user_s": 74.46,
+            "sys_s": 8.05,
+            "cpu_over_wall": 12.181,
+            "maxrss_kib": 3404340,
+            "maxrss_gib": 3.2466,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "count_segment_wall_s": 3.158555781,
+            "spill_bytes": 0,
+            "estimated_peak_bytes": 3482628096,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_rk_v3_10/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.6415,
+            "user_s": 74.54,
+            "sys_s": 6.42,
+            "cpu_over_wall": 12.19,
+            "maxrss_kib": 3412572,
+            "maxrss_gib": 3.2545,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "count_segment_wall_s": 3.077361333,
+            "spill_bytes": 0,
+            "estimated_peak_bytes": 3490922496,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_rk_v3_19/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.7054,
+            "user_s": 74.68,
+            "sys_s": 6.25,
+            "cpu_over_wall": 12.069,
+            "maxrss_kib": 3412636,
+            "maxrss_gib": 3.2545,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "count_segment_wall_s": 3.089824781,
+            "spill_bytes": 0,
+            "estimated_peak_bytes": 3491033088,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_rk_v3_20/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 8.7266,
+            "user_s": 74.57,
+            "sys_s": 7.55,
+            "cpu_over_wall": 9.41,
+            "maxrss_kib": 3412700,
+            "maxrss_gib": 3.2546,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "count_segment_wall_s": 3.093823558,
+            "spill_bytes": 0,
+            "estimated_peak_bytes": 3491278848,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/tmp/p20_gates/data/bench_b.plain.fq",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_rk_v3_29/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.7689,
+            "user_s": 75.0,
+            "sys_s": 6.75,
+            "cpu_over_wall": 12.077,
+            "maxrss_kib": 3412820,
+            "maxrss_gib": 3.2547,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "count_segment_wall_s": 3.131306022,
+            "spill_bytes": 0,
+            "estimated_peak_bytes": 3491450880,
+            "count_pass": true
+          }
+        ],
+        "jf_80M": [
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_1/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_1/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 16.9478,
+            "user_s": 269.73,
+            "sys_s": 3.05,
+            "cpu_over_wall": 16.095,
+            "maxrss_kib": 4880024,
+            "maxrss_gib": 4.654,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_8/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_8/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 16.5709,
+            "user_s": 269.53,
+            "sys_s": 2.98,
+            "cpu_over_wall": 16.445,
+            "maxrss_kib": 4880036,
+            "maxrss_gib": 4.654,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_11/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_11/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 17.1285,
+            "user_s": 269.57,
+            "sys_s": 3.14,
+            "cpu_over_wall": 15.921,
+            "maxrss_kib": 4880028,
+            "maxrss_gib": 4.654,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_18/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_18/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 16.3924,
+            "user_s": 260.39,
+            "sys_s": 3.1,
+            "cpu_over_wall": 16.074,
+            "maxrss_kib": 4880036,
+            "maxrss_gib": 4.654,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_21/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_21/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 16.5817,
+            "user_s": 261.41,
+            "sys_s": 3.1,
+            "cpu_over_wall": 15.952,
+            "maxrss_kib": 4880036,
+            "maxrss_gib": 4.654,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_28/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_80M_28/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 16.2422,
+            "user_s": 260.71,
+            "sys_s": 3.09,
+            "cpu_over_wall": 16.242,
+            "maxrss_kib": 4880036,
+            "maxrss_gib": 4.654,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_160M": [
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_2/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_2/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 14.3866,
+            "user_s": 231.98,
+            "sys_s": 2.82,
+            "cpu_over_wall": 16.321,
+            "maxrss_kib": 4880000,
+            "maxrss_gib": 4.6539,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_7/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_7/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 14.192,
+            "user_s": 231.95,
+            "sys_s": 2.8,
+            "cpu_over_wall": 16.541,
+            "maxrss_kib": 4880016,
+            "maxrss_gib": 4.6539,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_12/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_12/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 14.3936,
+            "user_s": 232.41,
+            "sys_s": 2.77,
+            "cpu_over_wall": 16.339,
+            "maxrss_kib": 4880012,
+            "maxrss_gib": 4.6539,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_17/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_17/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 14.1807,
+            "user_s": 232.51,
+            "sys_s": 2.69,
+            "cpu_over_wall": 16.586,
+            "maxrss_kib": 4880016,
+            "maxrss_gib": 4.6539,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_22/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_22/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 14.2617,
+            "user_s": 231.94,
+            "sys_s": 2.84,
+            "cpu_over_wall": 16.462,
+            "maxrss_kib": 4879952,
+            "maxrss_gib": 4.6539,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_27/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_160M_27/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 14.3197,
+            "user_s": 231.61,
+            "sys_s": 2.79,
+            "cpu_over_wall": 16.369,
+            "maxrss_kib": 4880012,
+            "maxrss_gib": 4.6539,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_320M": [
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_3/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_3/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.266,
+            "user_s": 157.61,
+            "sys_s": 2.29,
+            "cpu_over_wall": 17.257,
+            "maxrss_kib": 3253160,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_6/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_6/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.3373,
+            "user_s": 157.22,
+            "sys_s": 2.38,
+            "cpu_over_wall": 17.093,
+            "maxrss_kib": 3253160,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_13/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_13/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.3358,
+            "user_s": 156.51,
+            "sys_s": 2.32,
+            "cpu_over_wall": 17.013,
+            "maxrss_kib": 3253148,
+            "maxrss_gib": 3.1024,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_16/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_16/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.2952,
+            "user_s": 156.95,
+            "sys_s": 2.34,
+            "cpu_over_wall": 17.137,
+            "maxrss_kib": 3253156,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_23/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_23/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.3249,
+            "user_s": 157.53,
+            "sys_s": 2.33,
+            "cpu_over_wall": 17.143,
+            "maxrss_kib": 3253160,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_26/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_320M_26/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.3579,
+            "user_s": 157.27,
+            "sys_s": 2.32,
+            "cpu_over_wall": 17.054,
+            "maxrss_kib": 3253156,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_640M": [
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "640M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_4/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_4/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.8072,
+            "user_s": 152.06,
+            "sys_s": 3.58,
+            "cpu_over_wall": 15.87,
+            "maxrss_kib": 6313428,
+            "maxrss_gib": 6.021,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "640M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_5/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_5/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.7427,
+            "user_s": 151.8,
+            "sys_s": 3.51,
+            "cpu_over_wall": 15.941,
+            "maxrss_kib": 6313428,
+            "maxrss_gib": 6.021,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "640M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_14/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_14/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.704,
+            "user_s": 152.11,
+            "sys_s": 3.61,
+            "cpu_over_wall": 16.047,
+            "maxrss_kib": 6313416,
+            "maxrss_gib": 6.0209,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "640M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_15/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_15/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.7715,
+            "user_s": 152.11,
+            "sys_s": 3.45,
+            "cpu_over_wall": 15.92,
+            "maxrss_kib": 6313412,
+            "maxrss_gib": 6.0209,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "640M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_24/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_24/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.2936,
+            "user_s": 142.44,
+            "sys_s": 3.5,
+            "cpu_over_wall": 15.703,
+            "maxrss_kib": 6313424,
+            "maxrss_gib": 6.021,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "640M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_25/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g34/g34_jf_640M_25/out.jf.timing",
+              "-C",
+              "/tmp/p20_gates/data/bench_b.plain.fq"
+            ],
+            "rc": 0,
+            "wall_s": 9.2528,
+            "user_s": 142.55,
+            "sys_s": 3.49,
+            "cpu_over_wall": 15.783,
+            "maxrss_kib": 6313428,
+            "maxrss_gib": 6.021,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ]
+      },
+      "schedule": [
+        {
+          "pos": 0,
+          "arm": "rk_v3",
+          "wall_s": 8.0811,
+          "maxrss_gib": 3.2313
+        },
+        {
+          "pos": 1,
+          "arm": "jf_80M",
+          "wall_s": 16.9478,
+          "maxrss_gib": 4.654
+        },
+        {
+          "pos": 2,
+          "arm": "jf_160M",
+          "wall_s": 14.3866,
+          "maxrss_gib": 4.6539
+        },
+        {
+          "pos": 3,
+          "arm": "jf_320M",
+          "wall_s": 9.266,
+          "maxrss_gib": 3.1025
+        },
+        {
+          "pos": 4,
+          "arm": "jf_640M",
+          "wall_s": 9.8072,
+          "maxrss_gib": 6.021
+        },
+        {
+          "pos": 5,
+          "arm": "jf_640M",
+          "wall_s": 9.7427,
+          "maxrss_gib": 6.021
+        },
+        {
+          "pos": 6,
+          "arm": "jf_320M",
+          "wall_s": 9.3373,
+          "maxrss_gib": 3.1025
+        },
+        {
+          "pos": 7,
+          "arm": "jf_160M",
+          "wall_s": 14.192,
+          "maxrss_gib": 4.6539
+        },
+        {
+          "pos": 8,
+          "arm": "jf_80M",
+          "wall_s": 16.5709,
+          "maxrss_gib": 4.654
+        },
+        {
+          "pos": 9,
+          "arm": "rk_v3",
+          "wall_s": 6.7737,
+          "maxrss_gib": 3.2466
+        },
+        {
+          "pos": 10,
+          "arm": "rk_v3",
+          "wall_s": 6.6415,
+          "maxrss_gib": 3.2545
+        },
+        {
+          "pos": 11,
+          "arm": "jf_80M",
+          "wall_s": 17.1285,
+          "maxrss_gib": 4.654
+        },
+        {
+          "pos": 12,
+          "arm": "jf_160M",
+          "wall_s": 14.3936,
+          "maxrss_gib": 4.6539
+        },
+        {
+          "pos": 13,
+          "arm": "jf_320M",
+          "wall_s": 9.3358,
+          "maxrss_gib": 3.1024
+        },
+        {
+          "pos": 14,
+          "arm": "jf_640M",
+          "wall_s": 9.704,
+          "maxrss_gib": 6.0209
+        },
+        {
+          "pos": 15,
+          "arm": "jf_640M",
+          "wall_s": 9.7715,
+          "maxrss_gib": 6.0209
+        },
+        {
+          "pos": 16,
+          "arm": "jf_320M",
+          "wall_s": 9.2952,
+          "maxrss_gib": 3.1025
+        },
+        {
+          "pos": 17,
+          "arm": "jf_160M",
+          "wall_s": 14.1807,
+          "maxrss_gib": 4.6539
+        },
+        {
+          "pos": 18,
+          "arm": "jf_80M",
+          "wall_s": 16.3924,
+          "maxrss_gib": 4.654
+        },
+        {
+          "pos": 19,
+          "arm": "rk_v3",
+          "wall_s": 6.7054,
+          "maxrss_gib": 3.2545
+        },
+        {
+          "pos": 20,
+          "arm": "rk_v3",
+          "wall_s": 8.7266,
+          "maxrss_gib": 3.2546
+        },
+        {
+          "pos": 21,
+          "arm": "jf_80M",
+          "wall_s": 16.5817,
+          "maxrss_gib": 4.654
+        },
+        {
+          "pos": 22,
+          "arm": "jf_160M",
+          "wall_s": 14.2617,
+          "maxrss_gib": 4.6539
+        },
+        {
+          "pos": 23,
+          "arm": "jf_320M",
+          "wall_s": 9.3249,
+          "maxrss_gib": 3.1025
+        },
+        {
+          "pos": 24,
+          "arm": "jf_640M",
+          "wall_s": 9.2936,
+          "maxrss_gib": 6.021
+        },
+        {
+          "pos": 25,
+          "arm": "jf_640M",
+          "wall_s": 9.2528,
+          "maxrss_gib": 6.021
+        },
+        {
+          "pos": 26,
+          "arm": "jf_320M",
+          "wall_s": 9.3579,
+          "maxrss_gib": 3.1025
+        },
+        {
+          "pos": 27,
+          "arm": "jf_160M",
+          "wall_s": 14.3197,
+          "maxrss_gib": 4.6539
+        },
+        {
+          "pos": 28,
+          "arm": "jf_80M",
+          "wall_s": 16.2422,
+          "maxrss_gib": 4.654
+        },
+        {
+          "pos": 29,
+          "arm": "rk_v3",
+          "wall_s": 6.7689,
+          "maxrss_gib": 3.2547
+        }
+      ],
+      "rk_output_sha256": [
+        "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64"
+      ],
+      "elapsed_s": 882.55,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "g5-gz": {
+      "input_gz": "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+      "arms": {
+        "rk_gz": {
+          "n": 6,
+          "wall_median_s": 6.7989,
+          "wall_min_s": 6.7152,
+          "wall_max_s": 6.8775,
+          "wall_all_s": [
+            6.7152,
+            6.821,
+            6.7768,
+            6.8775,
+            6.8476,
+            6.7348
+          ],
+          "maxrss_median_gib": 3.134,
+          "maxrss_all_gib": [
+            3.1341,
+            3.0978,
+            3.1339,
+            3.1384,
+            3.1448,
+            3.11
+          ],
+          "cpu_over_wall_median": 12.457,
+          "count_pass_all": true
+        },
+        "jf_gen_80M": {
+          "n": 6,
+          "wall_median_s": 17.1353,
+          "wall_min_s": 16.8785,
+          "wall_max_s": 17.3551,
+          "wall_all_s": [
+            17.2178,
+            17.3551,
+            16.9018,
+            16.8785,
+            17.1537,
+            17.1169
+          ],
+          "maxrss_median_gib": 4.6593,
+          "maxrss_all_gib": [
+            4.6593,
+            4.6593,
+            4.6593,
+            4.6593,
+            4.6594,
+            4.6593
+          ],
+          "cpu_over_wall_median": 16.07,
+          "count_pass_all": true
+        },
+        "jf_pipe_80M": {
+          "n": 6,
+          "wall_median_s": 17.048,
+          "wall_min_s": 16.9147,
+          "wall_max_s": 17.3154,
+          "wall_all_s": [
+            17.084,
+            17.012,
+            17.0981,
+            16.9147,
+            17.3154,
+            16.9641
+          ],
+          "maxrss_median_gib": 4.6586,
+          "maxrss_all_gib": [
+            4.6586,
+            4.6586,
+            4.6586,
+            4.6586,
+            4.6586,
+            4.6586
+          ],
+          "cpu_over_wall_median": 16.181,
+          "count_pass_all": true
+        },
+        "jf_gen_160M": {
+          "n": 6,
+          "wall_median_s": 14.6947,
+          "wall_min_s": 14.2493,
+          "wall_max_s": 14.995,
+          "wall_all_s": [
+            14.8242,
+            14.2493,
+            14.6664,
+            14.6032,
+            14.995,
+            14.7231
+          ],
+          "maxrss_median_gib": 4.6593,
+          "maxrss_all_gib": [
+            4.6593,
+            4.6593,
+            4.6593,
+            4.6593,
+            4.6593,
+            4.6593
+          ],
+          "cpu_over_wall_median": 16.166,
+          "count_pass_all": true
+        },
+        "jf_pipe_160M": {
+          "n": 6,
+          "wall_median_s": 14.5433,
+          "wall_min_s": 14.2727,
+          "wall_max_s": 14.8621,
+          "wall_all_s": [
+            14.2874,
+            14.2727,
+            14.5625,
+            14.524,
+            14.8621,
+            14.7557
+          ],
+          "maxrss_median_gib": 4.6586,
+          "maxrss_all_gib": [
+            4.6586,
+            4.6586,
+            4.6586,
+            4.6586,
+            4.6586,
+            4.6586
+          ],
+          "cpu_over_wall_median": 16.122,
+          "count_pass_all": true
+        },
+        "jf_gen_320M": {
+          "n": 6,
+          "wall_median_s": 9.6685,
+          "wall_min_s": 9.3396,
+          "wall_max_s": 9.715,
+          "wall_all_s": [
+            9.3396,
+            9.6353,
+            9.7074,
+            9.715,
+            9.6831,
+            9.6539
+          ],
+          "maxrss_median_gib": 3.1025,
+          "maxrss_all_gib": [
+            3.1024,
+            3.1025,
+            3.1024,
+            3.1025,
+            3.1024,
+            3.1025
+          ],
+          "cpu_over_wall_median": 16.894,
+          "count_pass_all": true
+        },
+        "jf_pipe_320M": {
+          "n": 6,
+          "wall_median_s": 9.5086,
+          "wall_min_s": 9.2912,
+          "wall_max_s": 9.7393,
+          "wall_all_s": [
+            9.3146,
+            9.3676,
+            9.7069,
+            9.2912,
+            9.6496,
+            9.7393
+          ],
+          "maxrss_median_gib": 3.1056,
+          "maxrss_all_gib": [
+            3.1056,
+            3.1056,
+            3.1056,
+            3.1056,
+            3.1056,
+            3.1056
+          ],
+          "cpu_over_wall_median": 16.642,
+          "count_pass_all": true
+        }
+      },
+      "best_jf_gz_arm": "jf_pipe_320M",
+      "ratios": {
+        "wall": 0.715,
+        "maxrss": 1.0091
+      },
+      "gates": {
+        "count_pass_all_runs": true,
+        "spill_bytes_zero": true,
+        "wall_le_1_05x_jf_best_gz": true,
+        "maxrss_le_1_05x_jf_best_gz": true
+      },
+      "all_pass": true,
+      "raw_runs": {
+        "rk_gz": [
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_rk_gz_0/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.7152,
+            "user_s": 77.41,
+            "sys_s": 6.32,
+            "cpu_over_wall": 12.469,
+            "maxrss_kib": 3286372,
+            "maxrss_gib": 3.1341,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "spill_bytes": 0,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_rk_gz_13/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.821,
+            "user_s": 77.38,
+            "sys_s": 8.28,
+            "cpu_over_wall": 12.558,
+            "maxrss_kib": 3248316,
+            "maxrss_gib": 3.0978,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "spill_bytes": 0,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_rk_gz_14/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.7768,
+            "user_s": 77.49,
+            "sys_s": 7.17,
+            "cpu_over_wall": 12.493,
+            "maxrss_kib": 3286180,
+            "maxrss_gib": 3.1339,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "spill_bytes": 0,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_rk_gz_27/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.8775,
+            "user_s": 77.31,
+            "sys_s": 6.66,
+            "cpu_over_wall": 12.209,
+            "maxrss_kib": 3290812,
+            "maxrss_gib": 3.1384,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "spill_bytes": 0,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_rk_gz_28/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.8476,
+            "user_s": 77.19,
+            "sys_s": 8.02,
+            "cpu_over_wall": 12.444,
+            "maxrss_kib": 3297540,
+            "maxrss_gib": 3.1448,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "spill_bytes": 0,
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/Github/rustkmer/target/release/rustkmer",
+              "count",
+              "-k",
+              "31",
+              "-i",
+              "/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_rk_gz_41/out.rkdb",
+              "-t",
+              "20",
+              "-C",
+              "--engine",
+              "countengine",
+              "--format-version",
+              "3"
+            ],
+            "rc": 0,
+            "wall_s": 6.7348,
+            "user_s": 77.02,
+            "sys_s": 6.45,
+            "cpu_over_wall": 12.394,
+            "maxrss_kib": 3261040,
+            "maxrss_gib": 3.11,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "spill_bytes": 0,
+            "count_pass": true
+          }
+        ],
+        "jf_gen_80M": [
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_1/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_1/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_1/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 17.2178,
+            "user_s": 273.64,
+            "sys_s": 3.13,
+            "cpu_over_wall": 16.075,
+            "maxrss_kib": 4885660,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_12/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_12/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_12/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 17.3551,
+            "user_s": 272.45,
+            "sys_s": 3.21,
+            "cpu_over_wall": 15.884,
+            "maxrss_kib": 4885672,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_15/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_15/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_15/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 16.9018,
+            "user_s": 265.22,
+            "sys_s": 3.13,
+            "cpu_over_wall": 15.877,
+            "maxrss_kib": 4885652,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_26/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_26/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_26/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 16.8785,
+            "user_s": 273.41,
+            "sys_s": 3.0,
+            "cpu_over_wall": 16.376,
+            "maxrss_kib": 4885624,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_29/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_29/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_29/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 17.1537,
+            "user_s": 272.51,
+            "sys_s": 3.07,
+            "cpu_over_wall": 16.065,
+            "maxrss_kib": 4885684,
+            "maxrss_gib": 4.6594,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "80M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_40/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_40/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_80M_40/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 17.1169,
+            "user_s": 273.68,
+            "sys_s": 3.1,
+            "cpu_over_wall": 16.17,
+            "maxrss_kib": 4885676,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_pipe_80M": [
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 80M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_2/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_2/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 17.084,
+            "user_s": 272.24,
+            "sys_s": 2.94,
+            "cpu_over_wall": 16.107,
+            "maxrss_kib": 4884904,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 80M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_11/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_11/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 17.012,
+            "user_s": 272.64,
+            "sys_s": 3.1,
+            "cpu_over_wall": 16.209,
+            "maxrss_kib": 4884928,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 80M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_16/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_16/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 17.0981,
+            "user_s": 273.04,
+            "sys_s": 3.16,
+            "cpu_over_wall": 16.154,
+            "maxrss_kib": 4884920,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 80M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_25/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_25/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 16.9147,
+            "user_s": 273.66,
+            "sys_s": 3.0,
+            "cpu_over_wall": 16.356,
+            "maxrss_kib": 4884924,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 80M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_30/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_30/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 17.3154,
+            "user_s": 273.13,
+            "sys_s": 3.14,
+            "cpu_over_wall": 15.955,
+            "maxrss_kib": 4884928,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 80M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_39/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_80M_39/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 16.9641,
+            "user_s": 272.75,
+            "sys_s": 3.07,
+            "cpu_over_wall": 16.259,
+            "maxrss_kib": 4884904,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_gen_160M": [
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_3/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_3/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_3/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 14.8242,
+            "user_s": 235.18,
+            "sys_s": 2.76,
+            "cpu_over_wall": 16.051,
+            "maxrss_kib": 4885644,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_10/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_10/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_10/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 14.2493,
+            "user_s": 227.21,
+            "sys_s": 2.85,
+            "cpu_over_wall": 16.145,
+            "maxrss_kib": 4885640,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_17/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_17/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_17/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 14.6664,
+            "user_s": 235.93,
+            "sys_s": 2.84,
+            "cpu_over_wall": 16.28,
+            "maxrss_kib": 4885600,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_24/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_24/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_24/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 14.6032,
+            "user_s": 235.73,
+            "sys_s": 2.81,
+            "cpu_over_wall": 16.335,
+            "maxrss_kib": 4885612,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_31/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_31/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_31/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 14.995,
+            "user_s": 235.84,
+            "sys_s": 2.76,
+            "cpu_over_wall": 15.912,
+            "maxrss_kib": 4885636,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "160M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_38/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_38/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_160M_38/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 14.7231,
+            "user_s": 235.57,
+            "sys_s": 2.74,
+            "cpu_over_wall": 16.186,
+            "maxrss_kib": 4885660,
+            "maxrss_gib": 4.6593,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_pipe_160M": [
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 160M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_4/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_4/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 14.2874,
+            "user_s": 226.89,
+            "sys_s": 2.91,
+            "cpu_over_wall": 16.084,
+            "maxrss_kib": 4884896,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 160M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_9/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_9/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 14.2727,
+            "user_s": 227.04,
+            "sys_s": 2.78,
+            "cpu_over_wall": 16.102,
+            "maxrss_kib": 4884896,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 160M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_18/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_18/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 14.5625,
+            "user_s": 235.63,
+            "sys_s": 2.75,
+            "cpu_over_wall": 16.369,
+            "maxrss_kib": 4884888,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 160M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_23/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_23/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 14.524,
+            "user_s": 235.27,
+            "sys_s": 2.79,
+            "cpu_over_wall": 16.391,
+            "maxrss_kib": 4884848,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 160M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_32/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_32/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 14.8621,
+            "user_s": 236.22,
+            "sys_s": 2.75,
+            "cpu_over_wall": 16.079,
+            "maxrss_kib": 4884896,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 160M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_37/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_160M_37/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 14.7557,
+            "user_s": 235.55,
+            "sys_s": 2.64,
+            "cpu_over_wall": 16.142,
+            "maxrss_kib": 4884904,
+            "maxrss_gib": 4.6586,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_gen_320M": [
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_5/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_5/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_5/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 9.3396,
+            "user_s": 151.82,
+            "sys_s": 2.37,
+            "cpu_over_wall": 16.509,
+            "maxrss_kib": 3253152,
+            "maxrss_gib": 3.1024,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_8/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_8/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_8/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 9.6353,
+            "user_s": 161.41,
+            "sys_s": 2.21,
+            "cpu_over_wall": 16.981,
+            "maxrss_kib": 3253156,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_19/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_19/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_19/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 9.7074,
+            "user_s": 162.22,
+            "sys_s": 2.22,
+            "cpu_over_wall": 16.94,
+            "maxrss_kib": 3253148,
+            "maxrss_gib": 3.1024,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_22/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_22/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_22/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 9.715,
+            "user_s": 161.33,
+            "sys_s": 2.22,
+            "cpu_over_wall": 16.835,
+            "maxrss_kib": 3253156,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_33/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_33/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_33/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 9.6831,
+            "user_s": 161.09,
+            "sys_s": 2.24,
+            "cpu_over_wall": 16.867,
+            "maxrss_kib": 3253152,
+            "maxrss_gib": 3.1024,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/home/forrest/.local/bin/jellyfish",
+              "count",
+              "-m",
+              "31",
+              "-s",
+              "320M",
+              "-t",
+              "20",
+              "-o",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_36/out.jf",
+              "--timing",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_36/out.jf.timing",
+              "-C",
+              "-g",
+              "/tmp/p22d_l1_work/g5gz/gz_t_jf_gen_320M_36/gen.txt",
+              "-G",
+              "1"
+            ],
+            "rc": 0,
+            "wall_s": 9.6539,
+            "user_s": 161.16,
+            "sys_s": 2.19,
+            "cpu_over_wall": 16.921,
+            "maxrss_kib": 3253160,
+            "maxrss_gib": 3.1025,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ],
+        "jf_pipe_320M": [
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 320M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_6/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_6/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 9.3146,
+            "user_s": 151.75,
+            "sys_s": 2.38,
+            "cpu_over_wall": 16.547,
+            "maxrss_kib": 3256484,
+            "maxrss_gib": 3.1056,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 320M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_7/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_7/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 9.3676,
+            "user_s": 151.71,
+            "sys_s": 2.41,
+            "cpu_over_wall": 16.452,
+            "maxrss_kib": 3256504,
+            "maxrss_gib": 3.1056,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 320M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_20/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_20/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 9.7069,
+            "user_s": 161.01,
+            "sys_s": 2.26,
+            "cpu_over_wall": 16.82,
+            "maxrss_kib": 3256496,
+            "maxrss_gib": 3.1056,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 320M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_21/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_21/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 9.2912,
+            "user_s": 151.73,
+            "sys_s": 2.34,
+            "cpu_over_wall": 16.582,
+            "maxrss_kib": 3256504,
+            "maxrss_gib": 3.1056,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 320M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_34/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_34/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 9.6496,
+            "user_s": 161.62,
+            "sys_s": 2.28,
+            "cpu_over_wall": 16.985,
+            "maxrss_kib": 3256500,
+            "maxrss_gib": 3.1056,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          },
+          {
+            "argv": [
+              "/bin/bash",
+              "-c",
+              "gzip -dc '/home/forrest/Github/rustkmer/target/benchmarks/slice/crr_4m_r1.fq.gz' | '/home/forrest/.local/bin/jellyfish' count -m 31 -s 320M -t 20 -C -o '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_35/out.jf' --timing '/tmp/p22d_l1_work/g5gz/gz_t_jf_pipe_320M_35/out.jf.timing' /dev/stdin"
+            ],
+            "rc": 0,
+            "wall_s": 9.7393,
+            "user_s": 160.39,
+            "sys_s": 2.29,
+            "cpu_over_wall": 16.703,
+            "maxrss_kib": 3256492,
+            "maxrss_gib": 3.1056,
+            "maxrss_source": "max(gnu_time_maxrss, tree_sum_vmrss_sampler_20ms)",
+            "stderr_tail": "",
+            "stdout_tail": "",
+            "stderr_full": "",
+            "count_pass": true
+          }
+        ]
+      },
+      "elapsed_s": 811.54,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "g7": {
+      "sections_by_budget": {
+        "2GiB": {
+          "cgroup_budget_bytes": 2147483648,
+          "arms": {
+            "rk_bucket": {
+              "n": 6,
+              "wall_median_s": 8.4944,
+              "wall_min_s": 7.1674,
+              "wall_max_s": 9.7351,
+              "wall_all_s": [
+                7.1674,
+                9.7351,
+                9.0417,
+                9.5589,
+                7.947,
+                7.4469
+              ],
+              "maxrss_median_gib": 1.6925,
+              "maxrss_all_gib": [
+                1.6957,
+                1.6917,
+                1.6932,
+                1.6918,
+                1.6919,
+                1.6957
+              ],
+              "cpu_over_wall_median": 3.531,
+              "count_pass_all": true
+            },
+            "kmc_sm": {
+              "n": 6,
+              "wall_median_s": 3.5306,
+              "wall_min_s": 3.3449,
+              "wall_max_s": 4.1795,
+              "wall_all_s": [
+                4.1795,
+                3.3904,
+                3.5076,
+                3.3449,
+                3.5536,
+                3.5742
+              ],
+              "maxrss_median_gib": 1.8923,
+              "maxrss_all_gib": [
+                1.8816,
+                1.8909,
+                1.8937,
+                1.8932,
+                1.8925,
+                1.8922
+              ],
+              "cpu_over_wall_median": 6.018,
+              "count_pass_all": true
+            }
+          },
+          "count_pass_by_arm": {
+            "rk_bucket": true,
+            "kmc_sm": true
+          },
+          "cp_details_kmc": [],
+          "ratios": {
+            "rk_over_kmc_wall_median": 2.4059
+          },
+          "gates": {
+            "both_arms_count_pass_true": true,
+            "both_arms_n_ge_5": true,
+            "wall_le_1_0x_kmc_challenge": false,
+            "wall_le_1_05x_kmc_hard_floor": false
+          },
+          "hard_gate_pass": false,
+          "challenge_pass": false,
+          "raw_runs": {
+            "rk_bucket": [
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_0/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "2GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_0/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 7.1674,
+                "user_s": 21.01,
+                "sys_s": 9.1,
+                "cpu_over_wall": 4.201,
+                "maxrss_bytes": 1820704768,
+                "maxrss_gib": 1.6957,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 3834169344,
+                "max_cgroup_anon_gib": 1.6899,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 14014,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_3/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "2GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_3/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 9.7351,
+                "user_s": 21.3,
+                "sys_s": 8.46,
+                "cpu_over_wall": 3.057,
+                "maxrss_bytes": 1816502272,
+                "maxrss_gib": 1.6917,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 3834169344,
+                "max_cgroup_anon_gib": 1.6859,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 13480,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_4/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "2GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_4/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 9.0417,
+                "user_s": 21.26,
+                "sys_s": 8.15,
+                "cpu_over_wall": 3.253,
+                "maxrss_bytes": 1818054656,
+                "maxrss_gib": 1.6932,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 3834169344,
+                "max_cgroup_anon_gib": 1.6875,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 13744,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_7/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "2GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_7/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 9.5589,
+                "user_s": 20.91,
+                "sys_s": 8.63,
+                "cpu_over_wall": 3.09,
+                "maxrss_bytes": 1816530944,
+                "maxrss_gib": 1.6918,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 3834169344,
+                "max_cgroup_anon_gib": 1.686,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 13506,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_8/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "2GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_8/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 7.947,
+                "user_s": 21.0,
+                "sys_s": 9.27,
+                "cpu_over_wall": 3.809,
+                "maxrss_bytes": 1816645632,
+                "maxrss_gib": 1.6919,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 3834169344,
+                "max_cgroup_anon_gib": 1.6861,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 13729,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_11/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "2GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_rk_bucket_11/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 7.4469,
+                "user_s": 21.04,
+                "sys_s": 8.77,
+                "cpu_over_wall": 4.003,
+                "maxrss_bytes": 1820741632,
+                "maxrss_gib": 1.6957,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 3834169344,
+                "max_cgroup_anon_gib": 1.6899,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 13319,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              }
+            ],
+            "kmc_sm": [
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m2",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_1/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_1/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 4.1795,
+                "user_s": 18.51,
+                "sys_s": 2.63,
+                "cpu_over_wall": 5.058,
+                "maxrss_bytes": 2020347904,
+                "maxrss_gib": 1.8816,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 1.8762,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1440,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m2",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_2/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_2/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.3904,
+                "user_s": 18.64,
+                "sys_s": 2.65,
+                "cpu_over_wall": 6.28,
+                "maxrss_bytes": 2030321664,
+                "maxrss_gib": 1.8909,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 1.8857,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1431,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m2",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_5/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_5/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.5076,
+                "user_s": 18.55,
+                "sys_s": 2.61,
+                "cpu_over_wall": 6.033,
+                "maxrss_bytes": 2033373184,
+                "maxrss_gib": 1.8937,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 1.8884,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1433,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m2",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_6/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_6/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.3449,
+                "user_s": 18.52,
+                "sys_s": 2.54,
+                "cpu_over_wall": 6.296,
+                "maxrss_bytes": 2032754688,
+                "maxrss_gib": 1.8932,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 1.8878,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1443,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m2",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_9/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_9/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.5536,
+                "user_s": 18.63,
+                "sys_s": 2.7,
+                "cpu_over_wall": 6.002,
+                "maxrss_bytes": 2032021504,
+                "maxrss_gib": 1.8925,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 1.8871,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1447,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m2",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_10/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_2GiB_kmc_sm_10/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.5742,
+                "user_s": 18.46,
+                "sys_s": 2.78,
+                "cpu_over_wall": 5.943,
+                "maxrss_bytes": 2031706112,
+                "maxrss_gib": 1.8922,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 1.8869,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1446,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              }
+            ]
+          },
+          "rk_unique_output_shas": [
+            "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64"
+          ]
+        },
+        "4GiB": {
+          "cgroup_budget_bytes": 4294967296,
+          "arms": {
+            "rk_bucket": {
+              "n": 6,
+              "wall_median_s": 2.8986,
+              "wall_min_s": 2.8489,
+              "wall_max_s": 2.933,
+              "wall_all_s": [
+                2.9064,
+                2.896,
+                2.8489,
+                2.933,
+                2.9011,
+                2.861
+              ],
+              "maxrss_median_gib": 3.8825,
+              "maxrss_all_gib": [
+                3.8772,
+                3.9062,
+                3.8654,
+                3.8633,
+                3.9012,
+                3.8877
+              ],
+              "cpu_over_wall_median": 7.503,
+              "count_pass_all": true
+            },
+            "kmc_sm": {
+              "n": 6,
+              "wall_median_s": 3.116,
+              "wall_min_s": 3.0974,
+              "wall_max_s": 3.3093,
+              "wall_all_s": [
+                3.3093,
+                3.0981,
+                3.128,
+                3.1282,
+                3.104,
+                3.0974
+              ],
+              "maxrss_median_gib": 3.5719,
+              "maxrss_all_gib": [
+                3.5744,
+                3.5943,
+                3.6138,
+                3.5694,
+                3.5649,
+                3.5658
+              ],
+              "cpu_over_wall_median": 7.079,
+              "count_pass_all": true
+            }
+          },
+          "count_pass_by_arm": {
+            "rk_bucket": true,
+            "kmc_sm": true
+          },
+          "cp_details_kmc": [],
+          "ratios": {
+            "rk_over_kmc_wall_median": 0.9302
+          },
+          "gates": {
+            "both_arms_count_pass_true": true,
+            "both_arms_n_ge_5": true,
+            "wall_le_1_0x_kmc_challenge": true,
+            "wall_le_1_05x_kmc_hard_floor": true
+          },
+          "hard_gate_pass": true,
+          "challenge_pass": true,
+          "raw_runs": {
+            "rk_bucket": [
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_0/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "4GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_0/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 2.9064,
+                "user_s": 17.63,
+                "sys_s": 4.03,
+                "cpu_over_wall": 7.452,
+                "maxrss_bytes": 4163063808,
+                "maxrss_gib": 3.8772,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 396092792,
+                "max_cgroup_anon_gib": 3.8689,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1047,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_3/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "4GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_3/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 2.896,
+                "user_s": 17.68,
+                "sys_s": 4.0,
+                "cpu_over_wall": 7.486,
+                "maxrss_bytes": 4194279424,
+                "maxrss_gib": 3.9062,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 396092792,
+                "max_cgroup_anon_gib": 3.9021,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1160,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_4/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "4GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_4/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 2.8489,
+                "user_s": 17.78,
+                "sys_s": 4.0,
+                "cpu_over_wall": 7.645,
+                "maxrss_bytes": 4150476800,
+                "maxrss_gib": 3.8654,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 396092792,
+                "max_cgroup_anon_gib": 3.8599,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1067,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_7/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "4GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_7/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 2.933,
+                "user_s": 17.7,
+                "sys_s": 3.8,
+                "cpu_over_wall": 7.33,
+                "maxrss_bytes": 4148232192,
+                "maxrss_gib": 3.8633,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 396092792,
+                "max_cgroup_anon_gib": 3.8527,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 961,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_8/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "4GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_8/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 2.9011,
+                "user_s": 17.83,
+                "sys_s": 3.99,
+                "cpu_over_wall": 7.521,
+                "maxrss_bytes": 4188860416,
+                "maxrss_gib": 3.9012,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 396092792,
+                "max_cgroup_anon_gib": 3.894,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1163,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/home/forrest/Github/rustkmer/target/release/rustkmer",
+                  "count",
+                  "-k",
+                  "31",
+                  "-C",
+                  "-i",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "-o",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_11/out.rkdb",
+                  "-t",
+                  "20",
+                  "--engine",
+                  "bucket",
+                  "--memory",
+                  "4GiB",
+                  "--format-version",
+                  "3",
+                  "--memory-report",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_rk_bucket_11/rep.json"
+                ],
+                "rc": 0,
+                "wall_s": 2.861,
+                "user_s": 17.79,
+                "sys_s": 3.88,
+                "cpu_over_wall": 7.574,
+                "maxrss_bytes": 4174409728,
+                "maxrss_gib": 3.8877,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "count_pass": true,
+                "spill_bytes": 396092792,
+                "max_cgroup_anon_gib": 3.884,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1089,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              }
+            ],
+            "kmc_sm": [
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m4",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_1/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_1/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.3093,
+                "user_s": 18.99,
+                "sys_s": 3.31,
+                "cpu_over_wall": 6.739,
+                "maxrss_bytes": 3837992960,
+                "maxrss_gib": 3.5744,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 3.5691,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1044,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m4",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_2/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_2/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.0981,
+                "user_s": 18.67,
+                "sys_s": 3.3,
+                "cpu_over_wall": 7.091,
+                "maxrss_bytes": 3859333120,
+                "maxrss_gib": 3.5943,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 3.589,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1075,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m4",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_5/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_5/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.128,
+                "user_s": 18.69,
+                "sys_s": 3.35,
+                "cpu_over_wall": 7.046,
+                "maxrss_bytes": 3880280064,
+                "maxrss_gib": 3.6138,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 3.6084,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1061,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m4",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_6/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_6/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.1282,
+                "user_s": 18.9,
+                "sys_s": 3.22,
+                "cpu_over_wall": 7.071,
+                "maxrss_bytes": 3832614912,
+                "maxrss_gib": 3.5694,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 3.564,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1047,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m4",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_9/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_9/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.104,
+                "user_s": 18.79,
+                "sys_s": 3.41,
+                "cpu_over_wall": 7.152,
+                "maxrss_bytes": 3827810304,
+                "maxrss_gib": 3.5649,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 3.5598,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1061,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              },
+              {
+                "argv": [
+                  "/tmp/p20_gates/kmc_env/bin/kmc",
+                  "-k31",
+                  "-ci1",
+                  "-cs1000000",
+                  "-t20",
+                  "-m4",
+                  "-sm",
+                  "-fq",
+                  "/tmp/p20_gates/data/bench_b.plain.fq",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_10/kmcdb",
+                  "/tmp/p22d_l1_work/g7/g7_4GiB_kmc_sm_10/wtmp/"
+                ],
+                "rc": 0,
+                "wall_s": 3.0974,
+                "user_s": 18.59,
+                "sys_s": 3.36,
+                "cpu_over_wall": 7.086,
+                "maxrss_bytes": 3828801536,
+                "maxrss_gib": 3.5658,
+                "stderr_tail": "",
+                "stdout_tail": "",
+                "cp_info": {
+                  "distinct": 261863892,
+                  "total_obs": 479271168,
+                  "sample_mismatches": 0,
+                  "sample_checked": 2128
+                },
+                "count_pass": true,
+                "max_cgroup_anon_gib": 3.5605,
+                "events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 1046,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0,
+                  "sock_throttled": 0
+                }
+              }
+            ]
+          },
+          "rk_unique_output_shas": [
+            "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64"
+          ]
+        }
+      },
+      "overall_summary": {
+        "any_budget_hard_floor_le_1_05x_kmc": true,
+        "best_rk_over_best_kmc_ratio": 0.9302
+      },
+      "all_pass": true,
+      "elapsed_s": 1982.49,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "g8-size": {
+      "k_rows": [
+        {
+          "k": 8,
+          "v3_bytes": 165960,
+          "distinct": 32896,
+          "v3_b_per_key": 5.045,
+          "jf_min_valid_b_per_key": 6.0146,
+          "jf_le_v3_b_per_key": true,
+          "k31_le_9_5_and_2_5gb": null,
+          "jf_candidates": [
+            {
+              "s": "1M",
+              "bytes": 197856,
+              "distinct": 32896,
+              "count_pass": true
+            },
+            {
+              "s": "4M",
+              "bytes": 197856,
+              "distinct": 32896,
+              "count_pass": true
+            },
+            {
+              "s": "16M",
+              "bytes": 197856,
+              "distinct": 32896,
+              "count_pass": true
+            },
+            {
+              "s": "80M",
+              "bytes": 197856,
+              "distinct": 32896,
+              "count_pass": true
+            },
+            {
+              "s": "160M",
+              "bytes": 197864,
+              "distinct": 32896,
+              "count_pass": true
+            },
+            {
+              "s": "320M",
+              "bytes": 197864,
+              "distinct": 32896,
+              "count_pass": true
+            }
+          ],
+          "info_observations": 571279448
+        },
+        {
+          "k": 16,
+          "v3_bytes": 942055199,
+          "distinct": 177422335,
+          "v3_b_per_key": 5.3097,
+          "jf_min_valid_b_per_key": 8.0,
+          "jf_le_v3_b_per_key": true,
+          "k31_le_9_5_and_2_5gb": null,
+          "jf_candidates": [
+            {
+              "s": "4M",
+              "bytes": 1419380056,
+              "distinct": 177422335,
+              "count_pass": true
+            },
+            {
+              "s": "16M",
+              "bytes": 1419380056,
+              "distinct": 177422335,
+              "count_pass": true
+            },
+            {
+              "s": "64M",
+              "bytes": 1419380064,
+              "distinct": 177422335,
+              "count_pass": true
+            },
+            {
+              "s": "80M",
+              "bytes": 1419380064,
+              "distinct": 177422335,
+              "count_pass": true
+            },
+            {
+              "s": "160M",
+              "bytes": 1419380064,
+              "distinct": 177422335,
+              "count_pass": true
+            },
+            {
+              "s": "320M",
+              "bytes": 1419380072,
+              "distinct": 177422335,
+              "count_pass": true
+            }
+          ],
+          "info_observations": 539272203
+        },
+        {
+          "k": 21,
+          "v3_bytes": 1651736885,
+          "distinct": 229694874,
+          "v3_b_per_key": 7.191,
+          "jf_min_valid_b_per_key": 10.0,
+          "jf_le_v3_b_per_key": true,
+          "k31_le_9_5_and_2_5gb": null,
+          "jf_candidates": [
+            {
+              "s": "640M",
+              "bytes": 2296950236,
+              "distinct": 229694874,
+              "count_pass": true
+            },
+            {
+              "s": "1280M",
+              "bytes": 2296950260,
+              "distinct": 229694874,
+              "count_pass": true
+            },
+            {
+              "s": "80M",
+              "bytes": 2296950212,
+              "distinct": 229694874,
+              "count_pass": true
+            },
+            {
+              "s": "160M",
+              "bytes": 2296950212,
+              "distinct": 229694874,
+              "count_pass": true
+            },
+            {
+              "s": "320M",
+              "bytes": 2296950220,
+              "distinct": 229694874,
+              "count_pass": true
+            }
+          ],
+          "info_observations": 519271168
+        },
+        {
+          "k": 31,
+          "v3_bytes": 2385909761,
+          "distinct": 261863892,
+          "v3_b_per_key": 9.1113,
+          "jf_min_valid_b_per_key": 12.0,
+          "jf_le_v3_b_per_key": true,
+          "k31_le_9_5_and_2_5gb": true,
+          "jf_candidates": [
+            {
+              "s": "640M",
+              "bytes": 3142368400,
+              "distinct": 261863892,
+              "count_pass": true
+            },
+            {
+              "s": "1280M",
+              "bytes": 3142368432,
+              "distinct": 261863892,
+              "count_pass": true
+            },
+            {
+              "s": "80M",
+              "bytes": 3142368384,
+              "distinct": 261863892,
+              "count_pass": true
+            },
+            {
+              "s": "160M",
+              "bytes": 3142368384,
+              "distinct": 261863892,
+              "count_pass": true
+            },
+            {
+              "s": "320M",
+              "bytes": 3142368384,
+              "distinct": 261863892,
+              "count_pass": true
+            }
+          ],
+          "info_observations": 479271168
+        },
+        {
+          "k": 51,
+          "v3_bytes": 3794287465,
+          "distinct": 269764696,
+          "v3_b_per_key": 14.0652,
+          "jf_min_valid_b_per_key": 17.0,
+          "jf_le_v3_b_per_key": true,
+          "k31_le_9_5_and_2_5gb": null,
+          "jf_candidates": [
+            {
+              "s": "640M",
+              "bytes": 4586001928,
+              "distinct": 269764696,
+              "count_pass": true
+            },
+            {
+              "s": "1280M",
+              "bytes": 4586001984,
+              "distinct": 269764696,
+              "count_pass": true
+            },
+            {
+              "s": "80M",
+              "bytes": 4586001912,
+              "distinct": 269764696,
+              "count_pass": true
+            },
+            {
+              "s": "160M",
+              "bytes": 4586001912,
+              "distinct": 269764696,
+              "count_pass": true
+            },
+            {
+              "s": "320M",
+              "bytes": 4586001904,
+              "distinct": 269764696,
+              "count_pass": true
+            }
+          ],
+          "info_observations": 399271168
+        },
+        {
+          "k": 64,
+          "v3_bytes": 4327186482,
+          "distinct": 253739976,
+          "v3_b_per_key": 17.0536,
+          "jf_min_valid_b_per_key": 20.0,
+          "jf_le_v3_b_per_key": true,
+          "k31_le_9_5_and_2_5gb": null,
+          "jf_candidates": [
+            {
+              "s": "640M",
+              "bytes": 5074801872,
+              "distinct": 253739976,
+              "count_pass": true
+            },
+            {
+              "s": "1280M",
+              "bytes": 5074801952,
+              "distinct": 253739976,
+              "count_pass": true
+            },
+            {
+              "s": "80M",
+              "bytes": 5074801848,
+              "distinct": 253739976,
+              "count_pass": true
+            },
+            {
+              "s": "160M",
+              "bytes": 5074801848,
+              "distinct": 253739976,
+              "count_pass": true
+            },
+            {
+              "s": "320M",
+              "bytes": 5074801856,
+              "distinct": 253739976,
+              "count_pass": true
+            }
+          ],
+          "info_observations": 347271168
+        }
+      ],
+      "archive": {
+        "archive_bytes": 1578196828,
+        "uncompressed_bytes": 2385909761,
+        "archive_bytes_per_key": 6.0268,
+        "size_ratio_vs_uncompressed": 0.6615,
+        "hints": {
+          "query": {
+            "rc": 4,
+            "mentions_decompress_hint": true
+          },
+          "dump": {
+            "rc": 4,
+            "mentions_decompress_hint": true
+          },
+          "stats": {
+            "rc": 4,
+            "mentions_decompress_hint": true
+          }
+        },
+        "uncompressed_sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64",
+        "decompressed_sha256": "8e33829179d73d881326e5b3f12dd471d5ca5161cee787b2a1305006a6412e64"
+      },
+      "gates": {
+        "all_6k_b_per_key_le_jf": true,
+        "k31_le_9_5_b_per_key_and_le_2_5gb": true,
+        "compressed_smaller_than_uncompressed": true,
+        "query_dump_stats_on_archive_rc4_with_hint": true,
+        "decompress_byte_identical_sha256": true
+      },
+      "all_pass": true,
+      "elapsed_s": 1658.38,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "g9": {
+      "n_keys": 100000,
+      "n_present_rows": 65000,
+      "n_absent_rows": 35000,
+      "jf_batch_mode_selected": "stdin_interactive_i",
+      "jf_batch_modes_valid": [
+        "positional_chunks",
+        "stdin_interactive_i"
+      ],
+      "jf_mode_probe_walls_s": {
+        "positional_chunks": 0.6758257979527116,
+        "stdin_interactive_i": 0.24492358299903572
+      },
+      "rk_walls_s": [
+        0.12047,
+        0.10766,
+        0.09749,
+        0.0993,
+        0.09615,
+        0.09807,
+        0.09879,
+        0.10628
+      ],
+      "jf_walls_s": [
+        0.23345,
+        0.22789,
+        0.21508,
+        0.21405,
+        0.21808,
+        0.21454,
+        0.21427,
+        0.23094
+      ],
+      "rk_median_wall_s": 0.09904,
+      "jf_median_wall_s": 0.21658,
+      "rk_over_jf_ratio": 0.4573,
+      "load_modes": {
+        "identical": true,
+        "nonzero_counts": 13012,
+        "n": 20000,
+        "sample_max_count": 178,
+        "ran": true
+      },
+      "cold_record": {
+        "measured": true,
+        "method": "user-space 3 GiB file read inside 128 MiB cgroup to evict page cache (no root drop_caches); immediately queried",
+        "rk_cold_wall_s": 0.09981,
+        "jf_cold_wall_s": 0.6631
+      },
+      "gates": {
+        "rk_100k_results_exact_in_original_order": true,
+        "jf_results_exact": true,
+        "rk_over_jf_wall_le_1_0x": true,
+        "rk_wall_le_1_0s_reference": true,
+        "three_load_modes_identical": true
+      },
+      "all_pass": true,
+      "elapsed_s": 50.52,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "skew-cgroup": {
+      "distinct_keys": 12000000,
+      "skew_12bp_prefix_fraction": 0.9,
+      "budget_bytes": 100663296,
+      "expected_total_obs": 15600000,
+      "cgroup_run": {
+        "argv": [
+          "/home/forrest/Github/rustkmer/target/release/rustkmer",
+          "count",
+          "-k",
+          "31",
+          "-i",
+          "/tmp/p22d_l1_work/skew/skew90_12m.fasta",
+          "-o",
+          "/tmp/p22d_l1_work/skew/skew_cg.rkdb",
+          "-t",
+          "16",
+          "--engine",
+          "bucket",
+          "--memory",
+          "96MiB",
+          "--format-version",
+          "3",
+          "--memory-report",
+          "/tmp/p22d_l1_work/skew/skew_rep.json"
+        ],
+        "rc": 0,
+        "wall_s": 3.9851,
+        "user_s": 5.98,
+        "sys_s": 2.7,
+        "cpu_over_wall": 2.178,
+        "maxrss_bytes": 103981056,
+        "maxrss_gib": 0.0968,
+        "stderr_tail": "",
+        "stdout_tail": ""
+      },
+      "cgroup_eval": {
+        "checks": {
+          "rc_zero": true,
+          "zero_oom": true,
+          "zero_oom_kill": true,
+          "anon_le_budget": true,
+          "iff_ok": true,
+          "est_within_10pct_of_anon": true,
+          "smax_ok": true
+        },
+        "all_pass": true
+      },
+      "rk_dump_summary": {
+        "distinct": 12000000,
+        "total_obs": 15600000
+      },
+      "jf_summary": {
+        "distinct": 12000000,
+        "total_obs": 15600000
+      },
+      "oracle_mismatches": 0,
+      "oracle_sha256": "2de2bdc19032c7a495a0374c6ec53ae42d84a4cfa37c6b3af25e1c862b236498",
+      "gates": {
+        "cgroup_budget_checks_pass": true,
+        "distinct_and_obs_match_python_oracle": true,
+        "jf_agrees_with_python_oracle": true,
+        "full_12m_keys_oracle_mismatches_zero": true,
+        "cross_budget_sha_matches_countengine": true
+      },
+      "all_pass": true,
+      "elapsed_s": 41.85,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    },
+    "u64": {
+      "merge_modes": {
+        "default_auto": {
+          "rc": 0,
+          "queried_count": 5000000000,
+          "info_total_observations": 5000000000,
+          "exact_5e9": true,
+          "output_path": "/tmp/p22d_l1_work/u64/u64_merge_default_auto.rkdb"
+        },
+        "memory_mode": {
+          "rc": 0,
+          "queried_count": 5000000000,
+          "info_total_observations": 5000000000,
+          "exact_5e9": true,
+          "output_path": "/tmp/p22d_l1_work/u64/u64_merge_memory_mode.rkdb"
+        },
+        "streaming_mode": {
+          "rc": 0,
+          "queried_count": 5000000000,
+          "info_total_observations": 5000000000,
+          "exact_5e9": true,
+          "output_path": "/tmp/p22d_l1_work/u64/u64_merge_streaming_mode.rkdb"
+        },
+        "prefix_cache_flag": {
+          "rc": 0,
+          "queried_count": 5000000000,
+          "info_total_observations": 5000000000,
+          "exact_5e9": true,
+          "output_path": "/tmp/p22d_l1_work/u64/u64_merge_prefix_cache_flag.rkdb"
+        }
+      },
+      "pyo3_check": {
+        "ran": true,
+        "rc": 0,
+        "ok": true,
+        "detail": "{\"q1_count\": 5000000000, \"q1_type\": \"int\", \"q2_count\": 5000000000, \"dump_max\": 5000000000, \"ok\": true}",
+        "err": ""
+      },
+      "golden_cargo_test_tail": "w_count_path_matches_all_six_committed_sorted_goldens ... ok\ntest database_query_binary_search_answers_every_oracle_key_from_the_new_write_path ... ok\ntest unsorted_cells_carry_the_same_record_multiset ... ok\ntest header_bytes_match_the_frozen_v2_literals ... ok\ntest prefix_query_answers_exactly_on_files_produced_by_the_new_write_path ... ok\ntest disk_query_answers_exactly_on_unsorted_database ... ok\n\ntest result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s\n\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running tests/golden_sha256_tests.rs (target/debug/deps/golden_sha256_tests-699dc2bba5f87e71)\n     Running tests/golden_tests.rs (target/debug/deps/golden_tests-5598597fdf53baf8)\n     Running tests/rkdb_v2_byte_identity_tests.rs (target/debug/deps/rkdb_v2_byte_identity_tests-ab9e008a5a25ac14)\n",
+      "convert_roundtrip_dump_equal": true,
+      "ratchet_summary": {
+        "ok": true,
+        "phase": "ratchet"
+      },
+      "gates": {
+        "merge_2_5e9_plus_2_5e9_exact_all_modes": true,
+        "pyo3_u64_int_counts": true,
+        "original_v2_golden_and_byte_identity_tests_pass": true,
+        "convert_v2_v3_v2_dump_identical": true,
+        "script_gate_v2_wrapper_ratchet_expected_28_buggy_8": true
+      },
+      "all_pass": true,
+      "elapsed_s": 13.78,
+      "worktree_head": "e127f490f859626a01c4f77fdb15f865951b0790"
+    }
+  }
+}

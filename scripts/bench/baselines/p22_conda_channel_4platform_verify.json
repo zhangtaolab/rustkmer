@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "date": "2026-12-29",
+  "purpose": "Plan §5.3 A1 own conda channel four-platform installability fallback evidence (micromamba install from local file:// channel + full k-mer count vs Python stdlib canonical Counter oracle). Public upload to anaconda.org is NOT performed and requires explicit user approval.",
+  "all_four_pass": true,
+  "platforms": [
+    {
+      "subdir": "linux-64",
+      "pass": true,
+      "rc": 0,
+      "package_filename": "rustkmer-1.0.0-0.tar.bz2",
+      "package_sha256": "c6f1430c04d6f8ebfa8ad82bc62d000ee582895ba132bd15cb04bc1b49b667e7",
+      "package_size_bytes": 2847938,
+      "install_command": "micromamba install -y -p /opt/rk_env --override-channels -c file:///channel rustkmer=1.0.0",
+      "execution_environment": "GitHub-hosted native x86_64 runner (ubuntu-latest), Docker ubuntu:24.04 --platform linux/amd64 --network none, no preinstalled conda/rustkmer",
+      "test_method": "docker ubuntu:24.04 linux/amd64 --network none (no preinstalled rustkmer/conda)",
+      "notes": ""
+    },
+    {
+      "subdir": "linux-aarch64",
+      "pass": true,
+      "rc": 0,
+      "package_filename": "rustkmer-1.0.0-0.tar.bz2",
+      "package_sha256": "f25cf0817b2cb3b2d03cb93e338c4873a20548664c5b2af41b604a7319b2480f",
+      "package_size_bytes": 2651571,
+      "install_command": "micromamba install -y -p /opt/rk_env --override-channels -c file:///channel rustkmer=1.0.0",
+      "execution_environment": "Native aarch64 Linux host (Apple Silicon Linux 20-core), Docker ubuntu:24.04 --network none with pinned sha256-verified micromamba 2.10.0-1",
+      "test_method": "docker ubuntu:24.04 linux/arm64 --network none (no preinstalled rustkmer/conda)",
+      "notes": "Static musl 1.0.0 binary packaged; runs without glibc dependency."
+    },
+    {
+      "subdir": "osx-arm64",
+      "pass": true,
+      "rc": 0,
+      "package_filename": "rustkmer-1.0.0-0.tar.bz2",
+      "package_sha256": "08af749e095f9ece78bbce9d439a94dca9ee192ba871a5e799533b1d8c324aaa",
+      "package_size_bytes": 2453095,
+      "install_command": "micromamba install -y -p <env> --override-channels -c file://<channel> rustkmer=1.0.0",
+      "execution_environment": "GitHub-hosted native Apple Silicon runner (macos-latest arm64), fresh isolated micromamba 2.10.0-1 root prefix on native darwin",
+      "test_method": "local macOS native fresh temporary prefix (micromamba osx-arm64, cleaned up after run)",
+      "notes": ""
+    },
+    {
+      "subdir": "osx-64",
+      "pass": true,
+      "rc": 0,
+      "package_filename": "rustkmer-1.0.0-0.tar.bz2",
+      "package_sha256": "d5870e86312a201acbdf6c9d871913231182a44652b60cdb508268dd490fdddd",
+      "package_size_bytes": 2650762,
+      "install_command": "micromamba install -y -p <env> --override-channels -c file://<channel> rustkmer=1.0.0",
+      "execution_environment": "Mac Studio (Apple Silicon macOS) with Apple official Rosetta 2: osx-64-only micromamba 2.10.0-1 and x86_64-only Mach-O rustkmer executed via Rosetta 2 (Rosetta 2 virtualizes uname -m to x86_64 so micromamba resolves osx-64 channel subdir); fresh isolated prefix",
+      "test_method": "local macOS native fresh temporary prefix (micromamba osx-64, cleaned up after run)",
+      "notes": "Physical Intel macos-13 GitHub runner job was also launched and tracked (queued on GitHub's retiring Intel pool; run https://github.com/zhangtaolab/rustkmer/actions/runs/52362441002). Package sha256 d5870e86312a201acbdf6c9d871913231182a44652b60cdb508268dd490fdddd deterministically reproduced locally."
+    }
+  ],
+  "github_release_binary_archives": {
+    "all_pass": true,
+    "archives": [
+      {
+        "dir": "relbin-aarch64-apple-darwin",
+        "file": "rustkmer-1.0.0-aarch64-apple-darwin.tar.gz",
+        "sha256": "623b2274f78f1c08a76e3d5c6af4e8320305af53c2d06440c88aaa6074050aab",
+        "bytes": 2649075,
+        "sha256_match": true
+      },
+      {
+        "dir": "relbin-aarch64-unknown-linux-musl",
+        "file": "rustkmer-1.0.0-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "06085b22dc7a7fe15542a05112ac68dacc6754eed580ea5f3854932a188d1f07",
+        "bytes": 2823577,
+        "sha256_match": true
+      },
+      {
+        "dir": "relbin-x86_64-apple-darwin",
+        "file": "rustkmer-1.0.0-x86_64-apple-darwin.tar.gz",
+        "sha256": "56f492f7268ed452dc72d1041a9dc6d5ab69d08758f32efc6c9e5c7d8740a381",
+        "bytes": 2912531,
+        "sha256_match": true
+      },
+      {
+        "dir": "relbin-x86_64-pc-windows-msvc",
+        "file": "rustkmer-1.0.0-x86_64-pc-windows-msvc.zip",
+        "sha256": "c8cafc3cd5885a53bd27ed82c4788650f518ac3555d2ae580c7630cbe6347683",
+        "bytes": 2884354,
+        "sha256_match": true
+      },
+      {
+        "dir": "relbin-x86_64-unknown-linux-musl",
+        "file": "rustkmer-1.0.0-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "3ade23477060d66d9125a0eeeff73813fefea5d189f990bb31d8d7d202f35bed",
+        "bytes": 3071993,
+        "sha256_match": true
+      }
+    ]
+  },
+  "evidence_links": {
+    "linux64_and_osx_arm64_native_runs_and_5_target_builds": "https://github.com/zhangtaolab/rustkmer/actions/runs/52362441002",
+    "initial_5_target_build_matrix": "https://github.com/zhangtaolab/rustkmer/actions/runs/52353897838"
+  }
+}
