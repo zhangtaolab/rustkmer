@@ -91,6 +91,10 @@ pub struct HistogramArgs {
     /// Maximum coverage bin emitted in --approximate mode (default 2000; trailing all-zero bins beyond the last nonzero bin are omitted)
     #[arg(long = "max-coverage", value_name = "N")]
     pub max_coverage: Option<u64>,
+
+    /// Worker threads for --approximate parallel sampling (default follows count thread resolution: -t > RUSTKMER_THREADS > RAYON_NUM_THREADS > CPU count; output is identical for any thread count)
+    #[arg(short = 't', long = "threads", value_parser = clap::value_parser!(u32).range(1..=1024))]
+    pub threads: Option<u32>,
 }
 
 #[derive(ClapArgs, Debug, Clone)]
@@ -460,7 +464,7 @@ pub enum Commands {
         #[arg(help = "Filter out k-mers with count above this threshold")]
         max_count: Option<u64>,
 
-        /// Output RKDB binary format version: 2 (legacy default in 0.6.x) or 3 (canonical sorted v3 with exact u64 counts). v3 always writes sorted binary output.
+        /// Output RKDB binary format version: 3 (default, canonical sorted v3 with exact u64 counts) or 2 (legacy v2 with u32 counts). `count --engine compact` defaults to v2 only when --format-version is omitted; v3 always writes sorted binary output.
         #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
         format_version: Option<u16>,
 

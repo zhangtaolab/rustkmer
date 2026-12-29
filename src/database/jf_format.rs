@@ -179,7 +179,7 @@ pub fn read_jf_header(path: &Path) -> ProcessingResult<JfHeader> {
     })
 }
 
-fn decode_key_and_count(rec: &[u8], hdr: &JfHeader) -> (u128, u64) {
+pub(crate) fn decode_key_and_count(rec: &[u8], hdr: &JfHeader) -> (u128, u64) {
     let kb = hdr.key_bytes;
     let mut kbuf = [0u8; 16];
     kbuf[..kb].copy_from_slice(&rec[..kb]);
@@ -223,18 +223,24 @@ pub fn read_jf_pairs(path: &Path) -> ProcessingResult<(JfHeader, Vec<(u128, u64)
         remaining -= nrec;
     }
 
-    // Merge by key in a BTreeMap to produce strictly ascending unique keys deterministically.
-    let mut merged: BTreeMap<u128, u64> = BTreeMap::new();
+    // Sort + adjacent merge produces identical sorted unique non-zero pairs to BTreeMap insertion
+    // while avoiding tens of millions of individual tree-node heap allocations.
+    raw_pairs.sort_unstable_by_key(|p| p.0);
+    let mut out: Vec<(u128, u64)> = Vec::with_capacity(raw_pairs.len());
     for (k, c) in raw_pairs {
         if c == 0 {
             continue;
         }
-        let entry = merged.entry(k).or_insert(0);
-        *entry = entry
-            .checked_add(c)
-            .ok_or_else(|| ProcessingError::overflow("u64 count overflow merging .jf keys"))?;
+        if let Some(last) = out.last_mut() {
+            if last.0 == k {
+                last.1 = last.1.checked_add(c).ok_or_else(|| {
+                    ProcessingError::overflow("u64 count overflow merging .jf keys")
+                })?;
+                continue;
+            }
+        }
+        out.push((k, c));
     }
-    let out: Vec<(u128, u64)> = merged.into_iter().collect();
     Ok((hdr, out))
 }
 

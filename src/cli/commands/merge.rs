@@ -139,7 +139,7 @@ pub struct MergeArgs {
     )]
     pub merge_mode: String,
 
-    /// Output RKDB binary format version for merged result (default: v2; v3 writes canonical sorted v3 with exact u64 counts)
+    /// Output RKDB binary format version for merged result (default: 3, canonical sorted v3 with exact u64 counts; pass 2 for legacy u32 v2 output)
     #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
     pub format_version: Option<u16>,
 
@@ -148,7 +148,7 @@ pub struct MergeArgs {
     pub compress_blocks: bool,
 
     /// Set-algebra operator for Phase 21 streaming merge (23 SPEC operators or alias `union-sum`).
-    /// When omitted, legacy default merge routes are unchanged (Phase 21b does not switch default merge).
+    /// When omitted, merge defaults to count summation (Op::Sum) into the target --format-version (default v3).
     #[arg(long = "op", value_name = "OP")]
     pub op: Option<String>,
 

@@ -134,6 +134,67 @@ pub struct NtCardEstimator {
     sampled_occurrences: u64,
 }
 
+/// Immutable, `Copy` parameters for stateless parallel chunk sampling.
+///
+/// Workers never hold a `2^r` multiplicity table; each worker only returns the bucket indices of
+/// subsampled hits (expected `windows / 2^s` integers). Merging all hit lists into a single table
+/// performs exact integer additions, so the resulting bucket table is identical to sequential
+/// `add_sequence` regardless of worker count or scheduling order.
+#[derive(Debug, Clone, Copy)]
+pub struct NtCardChunkSampler {
+    kmer_size: usize,
+    canonical: bool,
+    mask: u128,
+    sample_shift: u32,
+    bucket_mask: u64,
+}
+
+impl NtCardChunkSampler {
+    /// Sample all valid k-mers in `bytes` (which may contain multiple sequences separated by any
+    /// non-ACGT byte, e.g. `b'N'`), returning `(windows, sampled_occurrences, hit_bucket_indices)`.
+    pub fn sample_chunk(&self, bytes: &[u8]) -> (u64, u64, Vec<u32>) {
+        let k = self.kmer_size;
+        let canonical = self.canonical;
+        let mask = self.mask;
+        let sample_shift = self.sample_shift;
+        let bucket_mask = self.bucket_mask;
+        let mut val: u128 = 0;
+        let mut run_len: usize = 0;
+        let mut windows = 0u64;
+        let mut sampled = 0u64;
+        let mut hits = Vec::new();
+        for &byte in bytes {
+            if let Some(code) = base_code(byte) {
+                val = ((val << 2) | code) & mask;
+                run_len += 1;
+                if run_len >= k {
+                    windows += 1;
+                    let key = if canonical {
+                        match canonical_kmer_u128(val, k) {
+                            Ok(c) => c,
+                            Err(_) => continue,
+                        }
+                    } else {
+                        val
+                    };
+                    let h = mix64(
+                        (key as u64) ^ ((key >> 64) as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93),
+                    );
+                    if (h >> sample_shift) == 0 {
+                        let idx = (h & bucket_mask) as usize;
+                        hits.push(idx as u32);
+                        sampled += 1;
+                    }
+                }
+            } else {
+                val = 0;
+                run_len = 0;
+            }
+        }
+        (windows, sampled, hits)
+    }
+}
+
 impl NtCardEstimator {
     pub fn new(params: NtCardParams) -> Result<Self, ProcessingError> {
         params.validate()?;
@@ -157,6 +218,45 @@ impl NtCardEstimator {
     /// Fixed table memory in bytes (`8 * 2^r`).
     pub fn table_bytes(&self) -> usize {
         std::mem::size_of::<u64>() * self.buckets.len()
+    }
+
+    /// Extract the `Copy` sampling context for parallel workers.
+    pub fn chunk_sampler(&self) -> NtCardChunkSampler {
+        NtCardChunkSampler {
+            kmer_size: self.params.kmer_size,
+            canonical: self.params.canonical,
+            mask: self.mask,
+            sample_shift: self.sample_shift,
+            bucket_mask: self.bucket_mask,
+        }
+    }
+
+    /// Merge pre-sampled hit bucket indices and window counters into this single multiplicity table.
+    ///
+    /// Because bucket accumulation is exact integer addition, merging partial hit lists produces
+    /// the identical table as sequential `add_sequence` calls in any order.
+    pub fn merge_sample_hits(
+        &mut self,
+        windows: u64,
+        sampled_occurrences: u64,
+        hit_bucket_indices: &[u32],
+    ) -> Result<(), ProcessingError> {
+        if sampled_occurrences != hit_bucket_indices.len() as u64 {
+            return Err(ProcessingError::usage(format!(
+                "internal ntCard merge mismatch: sampled_occurrences={} hit_len={}",
+                sampled_occurrences,
+                hit_bucket_indices.len()
+            )));
+        }
+        for &idx in hit_bucket_indices {
+            let slot = self.buckets.get_mut(idx as usize).ok_or_else(|| {
+                ProcessingError::usage(format!("ntCard hit bucket index {idx} out of bounds"))
+            })?;
+            *slot = slot.saturating_add(1);
+        }
+        self.total_windows = self.total_windows.saturating_add(windows);
+        self.sampled_occurrences = self.sampled_occurrences.saturating_add(sampled_occurrences);
+        Ok(())
     }
 
     /// Feed one sequence record (skip-N semantics identical to exact `count`).
