@@ -696,6 +696,12 @@ fn try_execute_binned_v3_count(params: &BinnedCliParams<'_>) -> ProcessingResult
     // compressed, FASTA, or missing inputs take the standard CountEngine path with its exact
     // error messages and provenance handling.
     for p in params.files {
+        // BAM/SAM are never plain 4-line FASTQ; route directly to the streaming sequence readers.
+        if p.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("bam") || ext.eq_ignore_ascii_case("sam"))
+        {
+            return Ok(false);
+        }
         match detect_sequence_kind(p) {
             Ok(SequenceKind::Fastq) => {}
             Ok(_) => return Ok(false),

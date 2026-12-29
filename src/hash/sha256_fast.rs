@@ -171,7 +171,9 @@ impl FastSha256 {
         }
     }
 
-    pub fn update(&mut self, mut data: &[u8]) {
+    pub fn update(&mut self, data: &[u8]) {
+        #[cfg(target_arch = "aarch64")]
+        let mut data = data;
         self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
         match &mut self.backend {
             Backend::Soft(h) => h.update(data),

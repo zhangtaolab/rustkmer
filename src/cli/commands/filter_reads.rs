@@ -50,7 +50,7 @@ fn parse_nonnegative_f64(s: &str) -> Result<f64, String> {
     about = "Filter, trim, or hard-mask reads by k-mer membership in a reference database (kmc_tools filter style)"
 )]
 pub struct FilterReadsArgs {
-    /// Reference k-mer database (.rkdb, .jf, .kmc prefix, or strict text; KFF if enabled)
+    /// Reference k-mer database (.rkdb, .jf, .kmc prefix, or .kff KFF container)
     #[arg(
         short = 'd',
         visible_short_alias = 'r',
@@ -115,7 +115,7 @@ pub struct FilterReadsArgs {
     #[arg(short = 'q', long = "quiet")]
     pub quiet: bool,
 
-    /// Reference database container format (auto sniffs .rkdb v2/v3, .jf, .kmc)
+    /// Reference database container format (auto sniffs .rkdb v2/v3, .jf, .kmc, .kff)
     #[arg(long = "db-format", value_enum, default_value = "auto")]
     pub db_format: DbFormatArg,
 }

@@ -18,7 +18,7 @@
 //! while main joins them, keeping live OS thread count at `main + N rayon + N workers = 2N + 1`.
 //! For `threads == 1` no OS threads are spawned (`main + 1 rayon = 2`).
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex, OnceLock};
@@ -467,7 +467,7 @@ fn flush_worker_bins(
         {
             // Unlink immediately on Unix: inode is reclaimed by the kernel when the last handle
             // closes, even on abnormal process exit. Pass 2 reads via the open handle.
-            let _ = fs::remove_file(&path);
+            let _ = std::fs::remove_file(&path);
         }
         *spill_file = Some(f);
     }
