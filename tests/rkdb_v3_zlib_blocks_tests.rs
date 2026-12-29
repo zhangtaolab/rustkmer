@@ -361,3 +361,42 @@ fn compressed_blocks_corruption_or_truncation_fails_cleanly() {
         );
     }
 }
+
+#[test]
+fn parallel_transcode_is_deterministic_and_byte_identical_across_thread_pools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let n = 300_000usize;
+    let pairs = make_pairs(31, n);
+    let plain_path = tmp.path().join("plain.rkdb");
+    write_v3_sorted_to_file(&plain_path, 31, true, V3Metadata::new(31, true).unwrap(), pairs.clone())
+        .unwrap();
+
+    let out1 = tmp.path().join("cb_threads_1.rkdb");
+    let out4 = tmp.path().join("cb_threads_4.rkdb");
+    let out16 = tmp.path().join("cb_threads_16.rkdb");
+
+    for (threads, out) in [(1usize, &out1), (4, &out4), (16, &out16)] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                transcode_v3_to_zlib_blocks_file(&plain_path, out, OverwritePolicy::AllowOverwrite)
+                    .unwrap();
+            });
+    }
+
+    let b1 = fs::read(&out1).unwrap();
+    assert_eq!(b1, fs::read(&out4).unwrap(), "1-thread vs 4-thread bytes differ");
+    assert_eq!(b1, fs::read(&out16).unwrap(), "1-thread vs 16-thread bytes differ");
+
+    let vr = V3FileReader::open(&out1).unwrap();
+    assert_eq!(vr.header().codec, CODEC_ZLIB_BLOCKS);
+    let mut got = Vec::with_capacity(pairs.len());
+    vr.for_each_entry(|k, c| {
+        got.push((k, c));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(got, pairs, "parallel transcoded entries must match input pairs");
+}
