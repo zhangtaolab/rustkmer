@@ -1,0 +1,18 @@
+>allgood desc one
+ACGTACGTACGT
+>bad_tail
+ACGTACGTTTTTTT
+>bad_mid_recover
+ACGTACGTTTTTTACGTACGTACGT
+>bad_head
+TTTTTTACGTACGTACGT
+>allbad
+GGGGGGGGGGGGGG
+>short_read
+ACGTA
+>n_middle
+ACGTACGTNACGTACGT
+>partial_min
+ACGTACGACGTACG
+>one_valid_win
+ACGTACGGGGGG

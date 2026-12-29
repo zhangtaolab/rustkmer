@@ -397,11 +397,10 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                 }
 
                 let file_stats = engine.count_file(file_path_obj, kind).map_err(|e| {
-                    KmerError::ProcessingError(format!(
-                        "Failed to process file {}: {}",
-                        file_path_obj.display(),
-                        e
-                    ))
+                    ProcessingError::with_context(
+                        format!("Failed to process file {}", file_path_obj.display()),
+                        e,
+                    )
                 })?;
 
                 // One warning per 4096-record batch that contained skipped

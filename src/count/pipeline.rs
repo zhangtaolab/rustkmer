@@ -388,6 +388,15 @@ pub(crate) fn compute_plain_chunk_ranges(
 /// Return `Some(file_len)` when `path` is an uncompressed plain regular file large enough for
 /// parallel chunking (`>= MIN_PARALLEL_FILE_BYTES`), else `None` (compressed -> SequenceStream).
 pub(crate) fn plain_parallel_candidate(path: &Path) -> Option<u64> {
+    // BAM (BGZF) and SAM (tab-separated text) are not raw FASTA/FASTQ chunk sources;
+    // route them through SequenceStream so records and inclusion rules stay exact.
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bam") || ext.eq_ignore_ascii_case("sam"))
+    {
+        return None;
+    }
     let file = File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() < MIN_PARALLEL_FILE_BYTES {
