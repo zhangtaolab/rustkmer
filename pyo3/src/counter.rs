@@ -487,10 +487,12 @@ impl PyCounter {
     /// from pyrustkmer import PyDatabase, LoadMode
     /// db = PyDatabase("output.rkdb", LoadMode.Preload)
     /// ```
+    #[pyo3(signature = (file_path, *, format_version=None))]
     fn save_database(
         &self,
         py: Python<'_>,
         file_path: &Bound<'_, pyo3::types::PyString>,
+        format_version: Option<u8>,
     ) -> PyResult<()> {
         // CRITICAL (T-02-11 / Pitfall 4): extract ALL Python arguments into
         // owned, `Send` Rust types BEFORE entering the detach closure. The
@@ -506,7 +508,14 @@ impl PyCounter {
         // be built without the GIL, so the closure returns the private `Send`
         // error enum and it is mapped to `PyValueError` afterwards, keeping
         // the four user-visible messages verbatim.
-        py.detach(move || save_database_on_counter(&counter, &path_str))
+        let version = format_version.unwrap_or(2);
+        if version != 2 && version != 3 {
+            return Err(PyErr::new::<PyValueError, _>(format!(
+                "format_version must be 2 or 3, got {}",
+                version
+            )));
+        }
+        py.detach(move || save_database_on_counter(&counter, &path_str, version))
             .map_err(|e: SaveDatabaseError| PyErr::new::<PyValueError, _>(e.to_string()))
     }
 
@@ -645,19 +654,22 @@ impl PyCounter {
     /// for kmer, count in counts.items():
     ///     print(f"{kmer}: {count}")
     /// ```
-    fn get_all_counts(&self) -> PyResult<std::collections::HashMap<String, u64>> {
+    fn get_all_counts(&self, py: Python<'_>) -> PyResult<std::collections::HashMap<String, u64>> {
         use rustkmer::kmer::encoding::decode_kmer_u128;
 
-        let mut result = std::collections::HashMap::new();
-        let kmer_counts = self.counter.get_all_counts();
-        let k = self.counter.kmer_length();
+        let counter = self.counter.clone();
+        Ok(py.detach(move || {
+            let mut result = std::collections::HashMap::new();
+            let kmer_counts = counter.get_all_counts();
+            let k = counter.kmer_length();
 
-        for (encoded, count) in kmer_counts {
-            let kmer_str = decode_kmer_u128(encoded, k);
-            result.insert(kmer_str, u64::from(count));
-        }
+            for (encoded, count) in kmer_counts {
+                let kmer_str = decode_kmer_u128(encoded, k);
+                result.insert(kmer_str, u64::from(count));
+            }
 
-        Ok(result)
+            result
+        }))
     }
 
     fn __repr__(&self) -> String {
@@ -714,6 +726,8 @@ enum SaveDatabaseError {
     CreateFile(String),
     /// Writing (or flushing) the database failed.
     Write(String),
+    /// Writing the v3 `.rkdb` database failed (atomic staging removes partial output).
+    V3Write(String),
 }
 
 impl std::fmt::Display for SaveDatabaseError {
@@ -723,6 +737,7 @@ impl std::fmt::Display for SaveDatabaseError {
             Self::Database(e) => write!(f, "Failed to create database: {}", e),
             Self::CreateFile(e) => write!(f, "Failed to create file: {}", e),
             Self::Write(e) => write!(f, "Failed to write database: {}", e),
+            Self::V3Write(e) => write!(f, "Failed to write v3 database: {}", e),
         }
     }
 }
@@ -745,6 +760,7 @@ impl std::fmt::Display for SaveDatabaseError {
 fn save_database_on_counter(
     counter: &Arc<RustPyCounter>,
     path: &str,
+    format_version: u8,
 ) -> Result<(), SaveDatabaseError> {
     use rayon::prelude::*;
     use rustkmer::database::format::RKDatabase;
@@ -762,6 +778,32 @@ fn save_database_on_counter(
     // unstable/parallel mandate. No stable re-sort, no second sort downstream.
     pairs.par_sort_unstable_by_key(|&(kmer, _)| kmer);
 
+    if format_version == 3 {
+        use rustkmer::database::format_v3::{
+            write_v3_sorted_to_file_with_policy, V3Metadata,
+        };
+        use rustkmer::io::atomic::OverwritePolicy;
+
+        let k = u16::try_from(counter.kmer_length())
+            .map_err(|e| SaveDatabaseError::V3Write(e.to_string()))?;
+        let mut meta = V3Metadata::new(k, counter.canonical_mode())
+            .map_err(|e| SaveDatabaseError::V3Write(e.to_string()))?;
+        meta.producer = "pyrustkmer".to_string();
+        let v3_pairs: Vec<(u128, u64)> = pairs
+            .into_iter()
+            .map(|(kmer, count)| (kmer, u64::from(count)))
+            .collect();
+        write_v3_sorted_to_file_with_policy(
+            Path::new(path),
+            k,
+            counter.canonical_mode(),
+            meta,
+            v3_pairs,
+            OverwritePolicy::AllowOverwrite,
+        )
+        .map_err(|e| SaveDatabaseError::V3Write(e.to_string()))?;
+        return Ok(());
+    }
     // Defensive arm: the constructor currently cannot fail; see
     // SaveDatabaseError::Database for why the mapping is kept.
     let db = RKDatabase::from_sorted_kmer_pairs(

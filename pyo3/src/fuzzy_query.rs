@@ -324,6 +324,7 @@ pub struct PyFuzzyQuery {
 impl PyFuzzyQuery {
     fn run_query(
         &self,
+        py: Python<'_>,
         pattern: &str,
         max_mutations: u32,
         position_mutations: &str,
@@ -381,11 +382,17 @@ impl PyFuzzyQuery {
             )
         };
 
-        let start = Instant::now();
-        let data = self.reader.fuzzy_query(&query).map_err(|e| {
-            PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("Fuzzy query failed: {}", e))
-        })?;
-        let ms = start.elapsed().as_millis() as u64;
+        let reader = self.reader.clone();
+        let (data, ms) = py
+            .detach(move || {
+                let start = Instant::now();
+                let data = reader.fuzzy_query(&query).map_err(|e| e.to_string())?;
+                let ms = start.elapsed().as_millis() as u64;
+                Ok((data, ms))
+            })
+            .map_err(|e: String| {
+                PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("Fuzzy query failed: {}", e))
+            })?;
         Ok(fuzzy_data_to_py(
             &pattern_upper,
             data,
@@ -401,7 +408,7 @@ impl PyFuzzyQuery {
 impl PyFuzzyQuery {
     /// Create from a `PyDatabase`, a path `str`, or `os.PathLike`.
     #[new]
-    fn new(source: &Bound<'_, pyo3::types::PyAny>) -> PyResult<Self> {
+    fn new(py: Python<'_>, source: &Bound<'_, pyo3::types::PyAny>) -> PyResult<Self> {
         if let Ok(db_ref) = source.extract::<pyo3::PyRef<'_, PyDatabase>>() {
             let kmer_size = db_ref.header.kmer_size as usize;
             return Ok(Self {
@@ -411,12 +418,15 @@ impl PyFuzzyQuery {
             });
         }
         if let Ok(pb) = source.extract::<PathBuf>() {
-            let reader = DatabaseReader::open(&pb, true).map_err(|e| {
-                PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                    "Failed to load database for fuzzy queries: {}",
-                    e
-                ))
-            })?;
+            let pb_open = pb.clone();
+            let reader = py
+                .detach(move || DatabaseReader::open(&pb_open, true).map_err(|e| e.to_string()))
+                .map_err(|e: String| {
+                    PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                        "Failed to load database for fuzzy queries: {}",
+                        e
+                    ))
+                })?;
             let kmer_size = reader.kmer_size();
             return Ok(Self {
                 reader: Arc::new(reader),
@@ -432,22 +442,25 @@ impl PyFuzzyQuery {
     #[pyo3(signature = (pattern, max_mutations=0, max_results=None))]
     fn fuzzy_query(
         &self,
+        py: Python<'_>,
         pattern: &Bound<'_, pyo3::types::PyString>,
         max_mutations: u32,
         max_results: Option<usize>,
     ) -> PyResult<PyFuzzyResult> {
-        self.run_query(&pattern.to_string_lossy(), max_mutations, "", max_results)
+        self.run_query(py, &pattern.to_string_lossy(), max_mutations, "", max_results)
     }
 
     #[pyo3(signature = (pattern, max_mutations, position_mutations, max_results=None))]
     fn fuzzy_query_with_position_mutations(
         &self,
+        py: Python<'_>,
         pattern: &Bound<'_, pyo3::types::PyString>,
         max_mutations: u32,
         position_mutations: &str,
         max_results: Option<usize>,
     ) -> PyResult<PyFuzzyResult> {
         self.run_query(
+            py,
             &pattern.to_string_lossy(),
             max_mutations,
             position_mutations,
@@ -458,22 +471,25 @@ impl PyFuzzyQuery {
     #[pyo3(signature = (pattern, max_mutations=0, max_results=None))]
     fn query_fuzzy(
         &self,
+        py: Python<'_>,
         pattern: &Bound<'_, pyo3::types::PyString>,
         max_mutations: u32,
         max_results: Option<usize>,
     ) -> PyResult<PyFuzzyResult> {
-        self.run_query(&pattern.to_string_lossy(), max_mutations, "", max_results)
+        self.run_query(py, &pattern.to_string_lossy(), max_mutations, "", max_results)
     }
 
     #[pyo3(signature = (pattern, max_mutations, position_mutations, max_results=None))]
     fn query_fuzzy_position(
         &self,
+        py: Python<'_>,
         pattern: &Bound<'_, pyo3::types::PyString>,
         max_mutations: u32,
         position_mutations: &str,
         max_results: Option<usize>,
     ) -> PyResult<PyFuzzyResult> {
         self.run_query(
+            py,
             &pattern.to_string_lossy(),
             max_mutations,
             position_mutations,
