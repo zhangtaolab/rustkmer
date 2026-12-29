@@ -778,6 +778,8 @@ pub enum Commands {
         #[arg(short = 'U', long = "max-count")]
         max_count: Option<u64>,
     },
+    /// Filter, trim, or hard-mask reads against a reference k-mer database (kmc_tools filter semantics)
+    FilterReads(crate::cli::commands::filter_reads::FilterReadsArgs),
 }
 
 // Filtering helper functions for the Count command

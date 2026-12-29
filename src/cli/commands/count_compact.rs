@@ -226,12 +226,10 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
                 };
 
                 if let Err(e) = result {
-                    return Err(KmerError::ProcessingError(format!(
-                        "Failed to process file {}: {}",
-                        file_path_obj.display(),
-                        e
-                    ))
-                    .into());
+                    return Err(ProcessingError::with_context(
+                        format!("Failed to process file {}", file_path_obj.display()),
+                        e,
+                    ));
                 }
 
                 if !*quiet {

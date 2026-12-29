@@ -10,6 +10,7 @@ pub mod count_compact;
 pub mod dump;
 pub mod fastq_stats;
 pub mod filter;
+pub mod filter_reads;
 pub mod fuzzy;
 pub mod histogram;
 pub mod info;
