@@ -368,8 +368,14 @@ fn parallel_transcode_is_deterministic_and_byte_identical_across_thread_pools() 
     let n = 300_000usize;
     let pairs = make_pairs(31, n);
     let plain_path = tmp.path().join("plain.rkdb");
-    write_v3_sorted_to_file(&plain_path, 31, true, V3Metadata::new(31, true).unwrap(), pairs.clone())
-        .unwrap();
+    write_v3_sorted_to_file(
+        &plain_path,
+        31,
+        true,
+        V3Metadata::new(31, true).unwrap(),
+        pairs.clone(),
+    )
+    .unwrap();
 
     let out1 = tmp.path().join("cb_threads_1.rkdb");
     let out4 = tmp.path().join("cb_threads_4.rkdb");
@@ -387,8 +393,16 @@ fn parallel_transcode_is_deterministic_and_byte_identical_across_thread_pools() 
     }
 
     let b1 = fs::read(&out1).unwrap();
-    assert_eq!(b1, fs::read(&out4).unwrap(), "1-thread vs 4-thread bytes differ");
-    assert_eq!(b1, fs::read(&out16).unwrap(), "1-thread vs 16-thread bytes differ");
+    assert_eq!(
+        b1,
+        fs::read(&out4).unwrap(),
+        "1-thread vs 4-thread bytes differ"
+    );
+    assert_eq!(
+        b1,
+        fs::read(&out16).unwrap(),
+        "1-thread vs 16-thread bytes differ"
+    );
 
     let vr = V3FileReader::open(&out1).unwrap();
     assert_eq!(vr.header().codec, CODEC_ZLIB_BLOCKS);
@@ -398,5 +412,8 @@ fn parallel_transcode_is_deterministic_and_byte_identical_across_thread_pools() 
         Ok(())
     })
     .unwrap();
-    assert_eq!(got, pairs, "parallel transcoded entries must match input pairs");
+    assert_eq!(
+        got, pairs,
+        "parallel transcoded entries must match input pairs"
+    );
 }

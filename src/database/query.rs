@@ -315,6 +315,8 @@ pub enum UnifiedQueryReader {
     Binary(DatabaseQuery),
     BinaryV3(Box<crate::database::format_v3::V3FileReader>),
     Text(TextDbReader),
+    /// Zero-load mmap random-access index for external `.jf` and `.kmc` containers.
+    ExternalIndex(crate::database::external_index::ExternalIndexReader),
     /// Sorted unique in-memory key/count index for external `.jf` and `.kmc` containers.
     SortedExternal {
         info: DatabaseHeader,
@@ -340,6 +342,11 @@ impl UnifiedQueryReader {
             ))),
             DatabaseFileKind::Text => Ok(Self::Text(TextDbReader::from_file(p)?)),
             DatabaseFileKind::Jellyfish => {
+                if let Ok(r) = crate::database::external_index::JfIndexReader::open(p) {
+                    return Ok(Self::ExternalIndex(
+                        crate::database::external_index::ExternalIndexReader::Jf(r),
+                    ));
+                }
                 let (jh, pairs) = crate::database::jf_format::read_jf_pairs(p)?;
                 let mut info = DatabaseHeader::new(jh.k as u8, pairs.len() as u64, jh.canonical);
                 info.version = 2;
@@ -362,6 +369,7 @@ impl UnifiedQueryReader {
             Self::Binary(q) => q.get_info(),
             Self::BinaryV3(r) => r.info_header(),
             Self::Text(r) => r.get_info(),
+            Self::ExternalIndex(r) => r.header(),
             Self::SortedExternal { info, .. } => info,
         }
     }
@@ -371,6 +379,7 @@ impl UnifiedQueryReader {
             Self::Binary(q) => q.query_kmer(kmer).map(|opt| opt.map(u64::from)),
             Self::BinaryV3(r) => r.probe_str(kmer),
             Self::Text(r) => r.query_kmer(kmer).map(|opt| opt.map(u64::from)),
+            Self::ExternalIndex(r) => r.query_str(kmer),
             Self::SortedExternal { info, pairs } => {
                 let k = info.kmer_size as usize;
                 if kmer.len() != k {
@@ -409,6 +418,14 @@ impl UnifiedQueryReader {
             Self::Text(r) => r
                 .query_multiple(kmers)
                 .map(|v| v.into_iter().map(|(k, c)| (k, u64::from(c))).collect()),
+            Self::ExternalIndex(r) => {
+                let mut out = Vec::with_capacity(kmers.len());
+                for k in kmers {
+                    let cnt = r.query_str(k)?.unwrap_or(0);
+                    out.push((k.clone(), cnt));
+                }
+                Ok(out)
+            }
             Self::SortedExternal { .. } => {
                 let mut out = Vec::with_capacity(kmers.len());
                 for k in kmers {

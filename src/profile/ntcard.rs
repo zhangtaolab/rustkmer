@@ -178,8 +178,7 @@ impl NtCardChunkSampler {
                         val
                     };
                     let h = mix64(
-                        (key as u64)
-                            ^ ((key >> 64) as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93),
+                        (key as u64) ^ ((key >> 64) as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93),
                     );
                     if (h >> sample_shift) == 0 {
                         let idx = (h & bucket_mask) as usize;
@@ -242,7 +241,7 @@ impl NtCardEstimator {
         sampled_occurrences: u64,
         hit_bucket_indices: &[u32],
     ) -> Result<(), ProcessingError> {
-        if u64::try_from(sampled_occurrences).unwrap_or(u64::MAX) != hit_bucket_indices.len() as u64 {
+        if sampled_occurrences != hit_bucket_indices.len() as u64 {
             return Err(ProcessingError::usage(format!(
                 "internal ntCard merge mismatch: sampled_occurrences={} hit_len={}",
                 sampled_occurrences,

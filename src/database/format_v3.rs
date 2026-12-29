@@ -2630,11 +2630,6 @@ pub fn write_sorted_u64_runs_v3_to_file<V: V3CountVal>(
         byte_offset: u64,
     }
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.max(1))
-        .build()
-        .map_err(|e| ProcessingError::with_context("Failed to build v3 merge pool", e))?;
-
     let mut all_entries: Vec<V3BucketEntry> = Vec::new();
     let mut all_rel_offsets: Vec<u32> = Vec::new();
     let mut data_offset_cursor = local_data_offset;
@@ -2643,72 +2638,71 @@ pub fn write_sorted_u64_runs_v3_to_file<V: V3CountVal>(
     let wave_size = threads.clamp(1, 64).max(1);
 
     for wave in bounds.chunks(wave_size) {
-        let raw_outs: Vec<ProcessingResult<RangeOut>> = pool.install(|| {
-            wave.par_iter()
-                .map(|&(lo, hi)| -> ProcessingResult<RangeOut> {
-                    let mut slices: Vec<(&[u64], &[V], usize)> = Vec::with_capacity(runs.len());
-                    for (keys, vals) in runs {
-                        let a = keys.partition_point(|&k| k < lo);
-                        let b = match hi {
-                            Some(hv) => keys.partition_point(|&k| k < hv),
-                            None => keys.len(),
-                        };
-                        if a < b {
-                            slices.push((&keys[a..b], &vals[a..b], 0));
-                        }
+        let raw_outs: Vec<ProcessingResult<RangeOut>> = wave
+            .par_iter()
+            .map(|&(lo, hi)| -> ProcessingResult<RangeOut> {
+                let mut slices: Vec<(&[u64], &[V], usize)> = Vec::with_capacity(runs.len());
+                for (keys, vals) in runs {
+                    let a = keys.partition_point(|&k| k < lo);
+                    let b = match hi {
+                        Some(hv) => keys.partition_point(|&k| k < hv),
+                        None => keys.len(),
+                    };
+                    if a < b {
+                        slices.push((&keys[a..b], &vals[a..b], 0));
                     }
-                    let cursor = std::io::Cursor::new(Vec::new());
-                    let mut vw = V3Writer::new(
-                        cursor,
-                        kmer_size,
-                        canonical,
-                        V3Metadata::new(kmer_size, canonical)?,
-                    )?;
-                    let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize)>> =
-                        std::collections::BinaryHeap::with_capacity(slices.len());
-                    for (i, (k, _, _)) in slices.iter().enumerate() {
-                        if let Some(&kv) = k.first() {
-                            heap.push(std::cmp::Reverse((kv, i)));
-                        }
+                }
+                let cursor = std::io::Cursor::new(Vec::new());
+                let mut vw = V3Writer::new(
+                    cursor,
+                    kmer_size,
+                    canonical,
+                    V3Metadata::new(kmer_size, canonical)?,
+                )?;
+                let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<(u64, usize)>> =
+                    std::collections::BinaryHeap::with_capacity(slices.len());
+                for (i, (k, _, _)) in slices.iter().enumerate() {
+                    if let Some(&kv) = k.first() {
+                        heap.push(std::cmp::Reverse((kv, i)));
                     }
-                    while let Some(std::cmp::Reverse((key, i))) = heap.pop() {
-                        let mut cnt = slices[i].1[slices[i].2].to_count_u64();
-                        slices[i].2 += 1;
-                        if let Some(&nk) = slices[i].0.get(slices[i].2) {
-                            heap.push(std::cmp::Reverse((nk, i)));
-                        }
-                        while heap.peek().is_some_and(|h| h.0 .0 == key) {
-                            if let Some(std::cmp::Reverse((_, j))) = heap.pop() {
-                                cnt = cnt
-                                    .checked_add(slices[j].1[slices[j].2].to_count_u64())
-                                    .ok_or_else(|| {
-                                        ProcessingError::overflow("v3 merge count overflow")
-                                    })?;
-                                slices[j].2 += 1;
-                                if let Some(&nk) = slices[j].0.get(slices[j].2) {
-                                    heap.push(std::cmp::Reverse((nk, j)));
-                                }
+                }
+                while let Some(std::cmp::Reverse((key, i))) = heap.pop() {
+                    let mut cnt = slices[i].1[slices[i].2].to_count_u64();
+                    slices[i].2 += 1;
+                    if let Some(&nk) = slices[i].0.get(slices[i].2) {
+                        heap.push(std::cmp::Reverse((nk, i)));
+                    }
+                    while heap.peek().is_some_and(|h| h.0 .0 == key) {
+                        if let Some(std::cmp::Reverse((_, j))) = heap.pop() {
+                            cnt = cnt
+                                .checked_add(slices[j].1[slices[j].2].to_count_u64())
+                                .ok_or_else(|| {
+                                    ProcessingError::overflow("v3 merge count overflow")
+                                })?;
+                            slices[j].2 += 1;
+                            if let Some(&nk) = slices[j].0.get(slices[j].2) {
+                                heap.push(std::cmp::Reverse((nk, j)));
                             }
                         }
-                        vw.push(u128::from(key), cnt)?;
                     }
-                    let (all_bytes, mut entries, rel_offsets, l_off, local_distinct, local_obs) =
-                        vw.finish_range_data_parts()?;
-                    for e in &mut entries {
-                        e.data_offset -= l_off;
-                    }
-                    Ok(RangeOut {
-                        all_bytes,
-                        slice_start: l_off as usize,
-                        entries,
-                        rel_offsets,
-                        distinct: local_distinct,
-                        obs: local_obs,
-                        byte_offset: 0,
-                    })
+                    vw.push(u128::from(key), cnt)?;
+                }
+                let (all_bytes, mut entries, rel_offsets, l_off, local_distinct, local_obs) =
+                    vw.finish_range_data_parts()?;
+                for e in &mut entries {
+                    e.data_offset -= l_off;
+                }
+                Ok(RangeOut {
+                    all_bytes,
+                    slice_start: l_off as usize,
+                    entries,
+                    rel_offsets,
+                    distinct: local_distinct,
+                    obs: local_obs,
+                    byte_offset: 0,
                 })
-                .collect()
-        });
+            })
+            .collect();
         let mut outs = raw_outs.into_iter().collect::<ProcessingResult<Vec<_>>>()?;
         for out in &mut outs {
             out.byte_offset = data_offset_cursor;
@@ -2716,10 +2710,8 @@ pub fn write_sorted_u64_runs_v3_to_file<V: V3CountVal>(
             total_distinct += out.distinct;
             total_observations += out.obs;
         }
-        pool.install(|| {
-            outs.par_iter()
-                .try_for_each(|o| pos_write_all(file, &o.all_bytes[o.slice_start..], o.byte_offset))
-        })?;
+        outs.par_iter()
+            .try_for_each(|o| pos_write_all(file, &o.all_bytes[o.slice_start..], o.byte_offset))?;
         for out in outs {
             for mut e in out.entries {
                 e.data_offset += out.byte_offset;
@@ -3701,7 +3693,9 @@ impl<W: Write + Seek> V3CompressedBlockWriter<W> {
         encoded: &[u8],
     ) -> ProcessingResult<()> {
         if block_keys.is_empty() || block_keys.len() != block_counts.len() {
-            return Err(invalid("pre-encoded compressed block key/count length mismatch"));
+            return Err(invalid(
+                "pre-encoded compressed block key/count length mismatch",
+            ));
         }
         if let Some(prev) = self.last_key {
             if block_keys[0] <= prev {
@@ -3956,8 +3950,10 @@ pub fn transcode_v3_to_zlib_blocks_file(
                 let end_g = start_g
                     .checked_add(view.buckets[b_idx].record_count)
                     .ok_or_else(|| invalid("bucket end index overflow"))?;
-                let mut keys: Vec<u128> = Vec::with_capacity(view.buckets[b_idx].record_count as usize);
-                let mut counts: Vec<u64> = Vec::with_capacity(view.buckets[b_idx].record_count as usize);
+                let mut keys: Vec<u128> =
+                    Vec::with_capacity(view.buckets[b_idx].record_count as usize);
+                let mut counts: Vec<u64> =
+                    Vec::with_capacity(view.buckets[b_idx].record_count as usize);
                 view.for_each_range(start_g, end_g, &mut |key, cnt| {
                     keys.push(key);
                     counts.push(cnt);
@@ -3967,10 +3963,15 @@ pub fn transcode_v3_to_zlib_blocks_file(
                 for (s, chunk_keys) in keys.chunks(dbk).enumerate() {
                     let s_idx = s * dbk;
                     let e_idx = s_idx + chunk_keys.len();
-                    let bytes = encode_zlib_block_bytes(&keys[s_idx..e_idx], &counts[s_idx..e_idx], kb)?;
+                    let bytes =
+                        encode_zlib_block_bytes(&keys[s_idx..e_idx], &counts[s_idx..e_idx], kb)?;
                     blocks.push((s_idx, e_idx, bytes));
                 }
-                Ok(BucketEncoded { keys, counts, blocks })
+                Ok(BucketEncoded {
+                    keys,
+                    counts,
+                    blocks,
+                })
             })
             .collect();
 

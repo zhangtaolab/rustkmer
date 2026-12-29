@@ -74,7 +74,8 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
         let table_bytes = 8usize * params.bucket_count();
         let mut estimator = NtCardEstimator::new(params).map_err(anyhow::Error::new)?;
         let threads =
-            crate::cli::commands::count::resolve_thread_count(args.threads.map(|t| t as usize)).max(1);
+            crate::cli::commands::count::resolve_thread_count(args.threads.map(|t| t as usize))
+                .max(1);
         let _ = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build_global();
@@ -86,7 +87,8 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
         // produces the exact same table and histogram as sequential single-thread processing.
         const TARGET_BATCH_BYTES: usize = 2 * 1024 * 1024;
         let chunk_sampler = estimator.chunk_sampler();
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, ProcessingError>>(threads.max(2));
+        let (tx, rx) =
+            std::sync::mpsc::sync_channel::<Result<Vec<u8>, ProcessingError>>(threads.max(2));
         let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
         let shared_error = std::sync::Arc::new(std::sync::Mutex::new(None::<ProcessingError>));
         let partial_results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

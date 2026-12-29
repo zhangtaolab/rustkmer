@@ -8,7 +8,6 @@
 //! KMC writing is intentionally not provided in 1.0.0; users export `.rkdb` or text and convert
 //! with official `kmc_tools`.
 
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -123,7 +122,7 @@ pub fn read_kmc_header(path: &Path) -> ProcessingResult<KmcHeader> {
     parse_kmc_layout_for_path(path).map(|(hdr, _, _)| hdr)
 }
 
-fn parse_kmc_layout_for_path(path: &Path) -> ProcessingResult<(KmcHeader, u64, u64)> {
+pub(crate) fn parse_kmc_layout_for_path(path: &Path) -> ProcessingResult<(KmcHeader, u64, u64)> {
     let (pre_path, suf_path) = resolve_kmc_paths(path)?;
     let pre_len = std::fs::metadata(&pre_path)
         .map_err(|e| invalid_io("Cannot stat .kmc_pre", e))?
@@ -301,6 +300,9 @@ fn parse_kmc_layout_for_path(path: &Path) -> ProcessingResult<(KmcHeader, u64, u
 /// Read all KMC records and return `(header, sorted_unique_internal_pairs)` matching
 /// `kmc_tools transform <db> dump` default semantics (including header min/max count filtering).
 pub fn read_kmc_pairs(path: &Path) -> ProcessingResult<(KmcHeader, Vec<(u128, u64)>)> {
+    use memmap2::MmapOptions;
+    use rayon::prelude::*;
+
     let (hdr, whole_lut_size, _hpos) = parse_kmc_layout_for_path(path)?;
     let (pre_path, suf_path) = resolve_kmc_paths(path)?;
     let mut pre = File::open(&pre_path).map_err(|e| invalid_io("Cannot open .kmc_pre", e))?;
@@ -323,10 +325,12 @@ pub fn read_kmc_pairs(path: &Path) -> ProcessingResult<(KmcHeader, Vec<(u128, u6
         lut[last] = hdr.total_kmers;
     }
 
-    let mut suf_file = File::open(&suf_path).map_err(|e| invalid_io("Cannot open .kmc_suf", e))?;
-    suf_file
-        .seek(SeekFrom::Start(4))
-        .map_err(|e| invalid_io("Cannot seek into .kmc_suf", e))?;
+    // Memory-map `.kmc_suf` so all suffix records are read via contiguous slices with zero per-record
+    // read() syscalls (replacing `total` individual 10-20 byte read_exact calls on a raw File).
+    let suf_file = File::open(&suf_path).map_err(|e| invalid_io("Cannot open .kmc_suf", e))?;
+    // SAFETY: read-only mapping; record slices are bounds-checked before iteration below.
+    let suf_mmap = unsafe { MmapOptions::new().map(&suf_file) }
+        .map_err(|e| invalid_io("Cannot mmap .kmc_suf", e))?;
 
     let pre_mask: u64 = if hdr.lut_prefix_len == 0 {
         0
@@ -335,28 +339,40 @@ pub fn read_kmc_pairs(path: &Path) -> ProcessingResult<(KmcHeader, Vec<(u128, u6
     };
     let suf_bits = 2u32 * (u32::from(hdr.k) - hdr.lut_prefix_len);
     let rec_size = hdr.suf_size + hdr.counter_size as usize;
-
-    let mut merged: BTreeMap<u128, u64> = BTreeMap::new();
-    let mut rec_buf = vec![0u8; rec_size.max(1)];
-    let mut lut_pos = 0usize;
+    let suf_size = hdr.suf_size;
+    let counter_size = hdr.counter_size as usize;
+    let min_count = u64::from(hdr.min_count);
+    let max_count = hdr.max_count;
     let total = hdr.total_kmers;
+    let total_usize =
+        usize::try_from(total).map_err(|_| invalid("KMC total_kmers usize overflow"))?;
+    let body_bytes = total
+        .checked_mul(rec_size as u64)
+        .and_then(|v| v.checked_add(4))
+        .ok_or_else(|| invalid("KMC suffix byte size overflow"))?;
+    if body_bytes > suf_mmap.len() as u64 {
+        return Err(invalid("Truncated .kmc_suf record body in mmap"));
+    }
 
-    for i in 0..total {
-        suf_file
-            .read_exact(&mut rec_buf[..rec_size])
-            .map_err(|e| invalid_io("Truncated .kmc_suf record", e))?;
-        while lut_pos < lut.len() && lut[lut_pos] == i {
+    let mut pairs: Vec<(u128, u64)> = Vec::with_capacity(total_usize);
+    let mut lut_pos = 0usize;
+    for (i, rec) in suf_mmap[4..body_bytes as usize]
+        .chunks_exact(rec_size)
+        .enumerate()
+    {
+        let i_u64 = i as u64;
+        while lut_pos < lut.len() && lut[lut_pos] == i_u64 {
             lut_pos += 1;
         }
         if lut_pos >= lut.len() {
             return Err(invalid(format!(
-                "Corrupt KMC LUT: cursor exhausted at suffix index {i} of {total}"
+                "Corrupt KMC LUT: cursor exhausted at suffix index {i_u64} of {total}"
             )));
         }
         let prefix_val = (lut_pos as u64) & pre_mask;
 
         let mut sval: u128 = 0;
-        for &b in &rec_buf[..hdr.suf_size] {
+        for &b in &rec[..suf_size] {
             sval = (sval << 8) | u128::from(b);
         }
         let full: u128 = if suf_bits >= 128 {
@@ -366,27 +382,39 @@ pub fn read_kmc_pairs(path: &Path) -> ProcessingResult<(KmcHeader, Vec<(u128, u6
         };
         let key_internal = full;
 
-        let mut cnt: u64 = 0;
-        for b in 0..(hdr.counter_size as usize) {
-            cnt |= u64::from(rec_buf[hdr.suf_size + b]) << (8 * b);
-        }
-        if hdr.counter_size == 0 {
-            cnt = 1;
+        let mut cnt: u64 = 1;
+        if counter_size != 0 {
+            let mut cbuf = [0u8; 8];
+            cbuf[..counter_size].copy_from_slice(&rec[suf_size..suf_size + counter_size]);
+            cnt = u64::from_le_bytes(cbuf);
         }
 
-        if hdr.counter_size != 0 && (cnt < u64::from(hdr.min_count) || cnt > hdr.max_count) {
+        if counter_size != 0 && (cnt < min_count || cnt > max_count) {
             continue;
         }
         if cnt == 0 {
             continue;
         }
-        let entry = merged.entry(key_internal).or_insert(0);
-        *entry = entry
-            .checked_add(cnt)
-            .ok_or_else(|| ProcessingError::overflow("u64 count overflow merging KMC keys"))?;
+        pairs.push((key_internal, cnt));
     }
 
-    Ok((hdr, merged.into_iter().collect()))
+    // Parallel sort + adjacent checked merge produces the identical ascending unique pairs
+    // (skipping count 0, summing duplicates with checked u64 addition) as BTreeMap insertion.
+    pairs.par_sort_unstable_by_key(|p| p.0);
+    let mut out: Vec<(u128, u64)> = Vec::with_capacity(pairs.len());
+    for (k, c) in pairs {
+        if let Some(last) = out.last_mut() {
+            if last.0 == k {
+                last.1 = last.1.checked_add(c).ok_or_else(|| {
+                    ProcessingError::overflow("u64 count overflow merging KMC keys")
+                })?;
+                continue;
+            }
+        }
+        out.push((k, c));
+    }
+
+    Ok((hdr, out))
 }
 
 #[cfg(test)]

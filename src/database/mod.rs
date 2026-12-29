@@ -3,6 +3,7 @@
 //! Provides efficient storage and retrieval of k-mer counts with
 //! support for indexed binary format and high-performance query operations.
 
+pub mod external_index;
 pub mod format;
 pub mod format_v3;
 pub mod index;

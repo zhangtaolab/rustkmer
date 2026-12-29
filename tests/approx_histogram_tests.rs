@@ -299,26 +299,27 @@ fn approximate_parallel_threads_and_gzip_produce_byte_identical_output() {
         gz_w.finish().unwrap();
     }
 
-    let run = |input: &std::path::Path, out_name: &str, threads: usize, extra: &[&str]| -> Vec<u8> {
-        let out = tmp.path().join(out_name);
-        let _ = std::fs::remove_file(&out);
-        let mut args: Vec<String> = vec![
-            "histogram".into(),
-            "--approximate".into(),
-            "-i".into(),
-            input.to_string_lossy().into_owned(),
-            "-k".into(),
-            "31".into(),
-            "-o".into(),
-            out.to_string_lossy().into_owned(),
-            "--threads".into(),
-            threads.to_string(),
-        ];
-        args.extend(extra.iter().map(|s| s.to_string()));
-        let res = run(&args);
-        assert!(res.status.success(), "failed: {}", stderr(&res));
-        std::fs::read(&out).unwrap()
-    };
+    let run =
+        |input: &std::path::Path, out_name: &str, threads: usize, extra: &[&str]| -> Vec<u8> {
+            let out = tmp.path().join(out_name);
+            let _ = std::fs::remove_file(&out);
+            let mut args: Vec<String> = vec![
+                "histogram".into(),
+                "--approximate".into(),
+                "-i".into(),
+                input.to_string_lossy().into_owned(),
+                "-k".into(),
+                "31".into(),
+                "-o".into(),
+                out.to_string_lossy().into_owned(),
+                "--threads".into(),
+                threads.to_string(),
+            ];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            let res = run(&args);
+            assert!(res.status.success(), "failed: {}", stderr(&res));
+            std::fs::read(&out).unwrap()
+        };
 
     for extra in [&[][..], &["-C"][..]] {
         let b1 = run(&fq, "t1.hist", 1, extra);
@@ -328,6 +329,9 @@ fn approximate_parallel_threads_and_gzip_produce_byte_identical_output() {
         assert!(!b1.is_empty());
         assert_eq!(b1, b4, "t=1 and t=4 must be byte-identical");
         assert_eq!(b1, b12, "t=1 and t=12 must be byte-identical");
-        assert_eq!(b1, bgz, "plain and gzip parallel runs must be byte-identical");
+        assert_eq!(
+            b1, bgz,
+            "plain and gzip parallel runs must be byte-identical"
+        );
     }
 }
