@@ -52,6 +52,7 @@ smallvec = "1.13"
 # High-performance hash map
 hashbrown = "0.17"
 ahash = "0.8.17"
+foldhash = "0.2"
 
 # Iterator utilities
 itertools = "0.16"

@@ -163,20 +163,24 @@ pub fn read_db_pairs_u64_with_format(
             ));
         }
     };
-    pairs.sort_unstable_by_key(|p| p.0);
-    // Merge any accidental duplicate keys (none expected in validated DBs) with checked u64 sum.
-    let mut dedup: Vec<(u128, u64)> = Vec::with_capacity(pairs.len());
-    for (k, c) in pairs {
-        if let Some(last) = dedup.last_mut() {
-            if last.0 == k {
-                last.1 = last.1.checked_add(c).ok_or_else(|| {
-                    ProcessingError::overflow("u64 count overflow in read_db_pairs_u64")
-                })?;
-                continue;
-            }
-        }
-        dedup.push((k, c));
+    if !pairs.is_sorted_by_key(|p| p.0) {
+        pairs.sort_unstable_by_key(|p| p.0);
     }
-    dedup.retain(|(_, c)| *c > 0);
-    Ok(dedup)
+    // Merge accidental duplicate keys in place (two cursors, no extra Vec) with checked u64 sum.
+    let mut write_idx = 0usize;
+    for read_idx in 0..pairs.len() {
+        let (k, c) = pairs[read_idx];
+        if write_idx > 0 && pairs[write_idx - 1].0 == k {
+            let last = &mut pairs[write_idx - 1];
+            last.1 = last.1.checked_add(c).ok_or_else(|| {
+                ProcessingError::overflow("u64 count overflow in read_db_pairs_u64")
+            })?;
+        } else {
+            pairs[write_idx] = (k, c);
+            write_idx += 1;
+        }
+    }
+    pairs.truncate(write_idx);
+    pairs.retain(|(_, c)| *c > 0);
+    Ok(pairs)
 }

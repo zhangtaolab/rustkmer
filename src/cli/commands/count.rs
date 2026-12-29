@@ -146,6 +146,7 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
             max_count,
             show_warnings,
             format_version,
+            preset: _,
             engine: _engine,
             compress_blocks,
             memory,

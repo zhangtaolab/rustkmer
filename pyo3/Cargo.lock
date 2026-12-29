@@ -985,6 +985,7 @@ dependencies = [
  "dashmap",
  "env_logger",
  "flate2",
+ "foldhash",
  "hashbrown 0.17.2",
  "indicatif",
  "itertools",
