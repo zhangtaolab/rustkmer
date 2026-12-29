@@ -92,6 +92,16 @@ pub fn read_db_summary_info_with_format(
                 format_version: 0,
             })
         }
+        DatabaseFileKind::Kff => {
+            let h = crate::database::kff_format::read_kff_header(path)?;
+            Ok(DbSummaryInfo {
+                kmer_size: h.k as u8,
+                canonical: h.canonical,
+                sorted: h.ordered,
+                total_distinct: h.total_kmers,
+                format_version: 0,
+            })
+        }
     }
 }
 
@@ -131,6 +141,10 @@ pub fn read_db_pairs_u64_with_format(
         }
         DatabaseFileKind::Kmc => {
             let (_, pairs) = crate::database::kmc_format::read_kmc_pairs(path)?;
+            pairs
+        }
+        DatabaseFileKind::Kff => {
+            let (_, pairs) = crate::database::kff_format::read_kff_pairs(path)?;
             pairs
         }
     };

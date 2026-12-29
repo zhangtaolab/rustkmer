@@ -99,7 +99,9 @@ fn calculate_statistics(
     })?;
     if matches!(
         kind,
-        crate::database::DatabaseFileKind::Jellyfish | crate::database::DatabaseFileKind::Kmc
+        crate::database::DatabaseFileKind::Jellyfish
+            | crate::database::DatabaseFileKind::Kmc
+            | crate::database::DatabaseFileKind::Kff
     ) {
         let info = crate::database::pairs_io::read_db_summary_info_with_format(&path, db_format)
             .map_err(|e| StatsError::InvalidFormat {
@@ -181,7 +183,8 @@ fn calculate_statistics(
         }
         crate::database::DatabaseFileKind::Binary
         | crate::database::DatabaseFileKind::Jellyfish
-        | crate::database::DatabaseFileKind::Kmc => {}
+        | crate::database::DatabaseFileKind::Kmc
+        | crate::database::DatabaseFileKind::Kff => {}
     }
 
     // Open database file
