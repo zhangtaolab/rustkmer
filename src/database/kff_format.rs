@@ -35,7 +35,6 @@ use rayon::prelude::*;
 use crate::database::format::DatabaseHeader;
 use crate::error::{ProcessingError, ProcessingResult};
 use crate::io::atomic::{AtomicFileWriter, OverwritePolicy};
-use crate::kmer::canonical::canonical_kmer_u128;
 
 const FILE_MAGIC: &[u8; 3] = b"KFF";
 const KMC_STANDARD_ENCODING: u8 = 0x1b; // A=0, C=1, G=2, T=3
@@ -538,6 +537,27 @@ fn encode_v_section(vars: &[(&[u8], u64)]) -> Vec<u8> {
     out
 }
 
+/// SWAR reverse-complement canonicalization for a right-aligned `2*k`-bit key (`k` in `1..=64`).
+/// Returns `min(kv, revcomp(kv))` when `canonical` is true, else `kv` unchanged.
+#[inline]
+fn canonical_kv_if_needed(kv: u128, canonical: bool, k: usize) -> u128 {
+    if !canonical {
+        return kv;
+    }
+    let mask: u128 = if k == 64 {
+        u128::MAX
+    } else {
+        (1u128 << (2 * k)) - 1
+    };
+    let mut v = !kv & mask;
+    v = ((v & 0x3333_3333_3333_3333_3333_3333_3333_3333u128) << 2)
+        | ((v >> 2) & 0x3333_3333_3333_3333_3333_3333_3333_3333u128);
+    v = ((v & 0x0F0F_0F0F_0F0F_0F0F_0F0F_0F0F_0F0F_0F0Fu128) << 4)
+        | ((v >> 4) & 0x0F0F_0F0F_0F0F_0F0F_0F0F_0F0F_0F0F_0F0Fu128);
+    let rc = v.swap_bytes() >> (128 - 2 * k);
+    kv.min(rc)
+}
+
 /// Serialize `(u128 key, u64 count)` pairs into a KFF v1 file readable by KMC `kmc_tools`
 /// (`kmc_tools info`, `kmc_tools transform ... dump/compact`) and by [`read_kff_pairs`].
 ///
@@ -563,35 +583,89 @@ pub fn write_kff_file(
             "KFF output supports k in 1..=64, got {k}"
         )));
     }
+    let k_usize = usize::from(k);
     let key_mask: u128 = if k == 64 {
         u128::MAX
     } else {
         (1u128 << (2 * u32::from(k))) - 1
     };
 
-    let mut merged: BTreeMap<u128, u64> = BTreeMap::new();
-    for &(ki, c) in pairs {
-        if c == 0 {
-            continue;
+    // Fast path: input is already strictly ascending, non-zero, in-range, and already
+    // canonical when required (e.g. exported directly from a canonical RKDB). Then the
+    // sorted/deduplicated set is `pairs` itself — no BTreeMap or re-canonicalization needed.
+    let mut fast_min = u64::MAX;
+    let mut fast_max = 0u64;
+    let mut fast_ok = pairs.windows(2).all(|w| w[0].0 < w[1].0);
+    if fast_ok {
+        for &(ki, c) in pairs {
+            if c == 0
+                || (ki & !key_mask) != 0
+                || canonical_kv_if_needed(ki, canonical, k_usize) != ki
+            {
+                fast_ok = false;
+                break;
+            }
+            fast_min = fast_min.min(c);
+            fast_max = fast_max.max(c);
         }
-        let mut kv = ki & key_mask;
-        if canonical {
-            kv = canonical_kmer_u128(kv, usize::from(k))?;
-        }
-        let e = merged.entry(kv).or_insert(0);
-        *e = e
-            .checked_add(c)
-            .ok_or_else(|| ProcessingError::overflow("u64 count overflow writing KFF"))?;
     }
 
-    let max_count = merged.values().copied().max().unwrap_or(0);
-    let min_count = merged.values().copied().min().unwrap_or(1);
+    let slow_pairs: Vec<(u128, u64)> = if fast_ok {
+        Vec::new()
+    } else {
+        let mut v: Vec<(u128, u64)> = Vec::with_capacity(pairs.len());
+        for &(ki, c) in pairs {
+            if c == 0 {
+                continue;
+            }
+            let kv = canonical_kv_if_needed(ki & key_mask, canonical, k_usize);
+            v.push((kv, c));
+        }
+        if !v.is_sorted_by_key(|p| p.0) {
+            if v.len() >= 65_536 {
+                v.par_sort_unstable_by_key(|p| p.0);
+            } else {
+                v.sort_unstable_by_key(|p| p.0);
+            }
+        }
+        let mut write_idx = 0usize;
+        for read_idx in 0..v.len() {
+            let (key, cnt) = v[read_idx];
+            if write_idx > 0 && v[write_idx - 1].0 == key {
+                let last = &mut v[write_idx - 1];
+                last.1 = last
+                    .1
+                    .checked_add(cnt)
+                    .ok_or_else(|| ProcessingError::overflow("u64 count overflow writing KFF"))?;
+            } else {
+                v[write_idx] = (key, cnt);
+                write_idx += 1;
+            }
+        }
+        v.truncate(write_idx);
+        v
+    };
+    let out: &[(u128, u64)] = if fast_ok { pairs } else { &slow_pairs };
+
+    let (min_count, max_count) = if out.is_empty() {
+        (1, 0)
+    } else if fast_ok {
+        (fast_min, fast_max)
+    } else {
+        let mut mn = u64::MAX;
+        let mut mx = 0u64;
+        for &(_, c) in out {
+            mn = mn.min(c);
+            mx = mx.max(c);
+        }
+        (mn, mx)
+    };
     let cw: usize = if max_count <= u64::from(u32::MAX) {
         4
     } else {
         8
     };
-    let footer_max_count = if merged.is_empty() {
+    let footer_max_count = if out.is_empty() {
         u64::from(u32::MAX)
     } else {
         max_count
@@ -629,17 +703,17 @@ pub fn write_kff_file(
 
     // Single raw 'r' section with nb_blocks = number of pairs.
     let r_start = pos;
-    let n_pairs = u64::try_from(merged.len()).map_err(|_| invalid("KFF pair count overflow"))?;
+    let n_pairs = u64::try_from(out.len()).map_err(|_| invalid("KFF pair count overflow"))?;
     write_all(b"r", &mut pos)?;
     write_all(&n_pairs.to_be_bytes(), &mut pos)?;
 
-    let mut rec_buf = Vec::with_capacity(256 * 1024);
-    for (kv, cnt) in &merged {
+    let mut rec_buf = Vec::with_capacity(4 * 1024 * 1024);
+    for (kv, cnt) in out {
         let kb = kv.to_be_bytes();
         rec_buf.extend_from_slice(&kb[16 - seq_bytes..]);
         let cb = cnt.to_be_bytes();
         rec_buf.extend_from_slice(&cb[8 - cw..]);
-        if rec_buf.len() >= 256 * 1024 {
+        if rec_buf.len() >= 4 * 1024 * 1024 {
             write_all(&rec_buf, &mut pos)?;
             rec_buf.clear();
         }
