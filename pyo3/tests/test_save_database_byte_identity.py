@@ -114,7 +114,7 @@ def _run_python_arm(fasta, out, threads_arg):
 
 def _run_cli_arm(fasta, out, threads_arg):
     """Run one CLI count arm; threads_arg is "1", "4", or "default"."""
-    command = [str(RUSTKMER), "count", "-k", "21", "-C"]
+    command = [str(RUSTKMER), "count", "--format-version", "2", "-k", "21", "-C"]
     if threads_arg != "default":
         command += ["--threads", threads_arg]
     command += ["-i", str(fasta), "-o", str(out), "-q"]
