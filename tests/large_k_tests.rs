@@ -289,9 +289,18 @@ fn count_matches_kmc_jf_truth_and_reference_across_k() {
             DatabaseFileKind::LargeK,
             "large-k file must sniff as LargeK, never v2/v3"
         );
+        let expected_cw: u64 = if exp_max <= u64::from(u8::MAX) {
+            1
+        } else if exp_max <= u64::from(u16::MAX) {
+            2
+        } else if exp_max <= u64::from(u32::MAX) {
+            4
+        } else {
+            8
+        };
         assert_eq!(
             std::fs::read(&out_db).unwrap().len() as u64,
-            24 + exp_distinct as u64 * ((2 * k as u64).div_ceil(8) + 8)
+            24 + exp_distinct as u64 * ((2 * k as u64).div_ceil(8) + expected_cw)
         );
 
         let rows = dump_db_pairs(&out_db);
@@ -316,6 +325,7 @@ fn count_matches_kmc_jf_truth_and_reference_across_k() {
         let reader = LargeKReader::open(&out_db).unwrap();
         assert_eq!(reader.k(), k);
         assert_eq!(reader.canonical(), canonical);
+        assert_eq!(reader.count_bytes() as u64, expected_cw);
         assert_eq!(reader.record_count() as usize, exp_distinct);
 
         if k == 65 && canonical {

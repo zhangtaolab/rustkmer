@@ -11,7 +11,7 @@ pub mod kmer;
 pub mod store;
 
 pub use count::{execute_largek_count, merge_largek_databases};
-pub use kmer::{BigKNtCardSampler, BigKmer, BigKmerScanner};
+pub use kmer::{revcomp_bits, BigKNtCardSampler, BigKmer, BigKmerScanner};
 pub use store::{
     write_largek_db, LargeKReader, LARGEK_FORMAT_VERSION, LARGEK_HEADER_LEN, LARGEK_MAGIC,
 };

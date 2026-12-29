@@ -250,6 +250,131 @@ fn low_bit_mask(k: usize) -> [u64; BIGKMER_LIMBS] {
     mask
 }
 
+/// Bit-reversal + adjacent-pair swap mask (2-bit group lane isolation).
+const PAIR_LO_MASK: u64 = 0x5555_5555_5555_5555;
+
+/// Bitwise reverse-complement of the low `2k` bits of `limbs`, right-aligned.
+///
+/// Produces the exact same result as `BigKmer(limbs).revcomp(k)` without the
+/// 256-entry byte table.
+#[inline]
+pub fn revcomp_bits(limbs: &[u64; BIGKMER_LIMBS], k: usize) -> [u64; BIGKMER_LIMBS] {
+    debug_assert!((1..=256).contains(&k));
+    let shift = 512 - 2 * k;
+    let mut aligned = [0u64; BIGKMER_LIMBS];
+    if shift == 0 {
+        aligned.copy_from_slice(limbs);
+    } else {
+        let ls = shift / 64;
+        let bs = shift % 64;
+        for i in (ls..BIGKMER_LIMBS).rev() {
+            let src = i - ls;
+            let mut v = limbs[src] << bs;
+            if bs != 0 && src > 0 {
+                v |= limbs[src - 1] >> (64 - bs);
+            }
+            aligned[i] = v;
+        }
+    }
+
+    let mut out = [0u64; BIGKMER_LIMBS];
+    for i in 0..BIGKMER_LIMBS {
+        let r = aligned[BIGKMER_LIMBS - 1 - i].reverse_bits();
+        let swapped = ((r >> 1) & PAIR_LO_MASK) | ((r & PAIR_LO_MASK) << 1);
+        out[i] = !swapped;
+    }
+    let mask = low_bit_mask(k);
+    for (slot, m) in out.iter_mut().zip(mask.iter()) {
+        *slot &= *m;
+    }
+    out
+}
+
+const BASE_LUT: [u8; 256] = {
+    let mut lut = [255u8; 256];
+    lut[b'A' as usize] = 0;
+    lut[b'a' as usize] = 0;
+    lut[b'C' as usize] = 1;
+    lut[b'c' as usize] = 1;
+    lut[b'G' as usize] = 2;
+    lut[b'g' as usize] = 2;
+    lut[b'T' as usize] = 3;
+    lut[b't' as usize] = 3;
+    lut
+};
+
+/// Lightweight rolling canonical k-mer scanner maintaining only the forward limbs.
+pub struct RollingBigKmerScanner {
+    k: usize,
+    canonical: bool,
+    nlimbs: usize,
+    top_limb: usize,
+    top_mask: u64,
+    fwd: [u64; BIGKMER_LIMBS],
+    run_len: usize,
+}
+
+impl RollingBigKmerScanner {
+    pub fn new(k: usize, canonical: bool) -> Self {
+        debug_assert!((1..=256).contains(&k));
+        let bits = 2 * k;
+        let nlimbs = bits.div_ceil(64);
+        let top_limb = nlimbs - 1;
+        let rem = bits % 64;
+        let top_mask = if rem == 0 {
+            u64::MAX
+        } else {
+            (1u64 << rem) - 1
+        };
+        Self {
+            k,
+            canonical,
+            nlimbs,
+            top_limb,
+            top_mask,
+            fwd: [0; BIGKMER_LIMBS],
+            run_len: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn reset(&mut self) {
+        self.fwd = [0; BIGKMER_LIMBS];
+        self.run_len = 0;
+    }
+
+    #[inline(always)]
+    pub fn push(&mut self, byte: u8) -> Option<BigKmer> {
+        let code = BASE_LUT[byte as usize];
+        if code <= 3 {
+            let mut carry = u64::from(code);
+            for limb in self.fwd[..self.nlimbs].iter_mut() {
+                let next = *limb >> 62;
+                *limb = (*limb << 2) | carry;
+                carry = next;
+            }
+            self.fwd[self.top_limb] &= self.top_mask;
+            self.run_len += 1;
+            if self.run_len >= self.k {
+                if !self.canonical {
+                    return Some(BigKmer(self.fwd));
+                }
+                let rc = revcomp_bits(&self.fwd, self.k);
+                for i in (0..=self.top_limb).rev() {
+                    if self.fwd[i] != rc[i] {
+                        return Some(BigKmer(if self.fwd[i] < rc[i] { self.fwd } else { rc }));
+                    }
+                }
+                return Some(BigKmer(self.fwd));
+            }
+            None
+        } else {
+            self.fwd = [0; BIGKMER_LIMBS];
+            self.run_len = 0;
+            None
+        }
+    }
+}
 /// Incremental skip-N k-mer window scanner over DNA byte streams.
 ///
 /// Non-ACGT bytes (including `N`/`n` and IUPAC ambiguity codes) reset the rolling
@@ -466,6 +591,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn revcomp_bits_and_rolling_scanner_match_reference() {
+        let mut rng = XorShift(0xDEAD_BEEF_CAFE_BABE);
+        for k in [65usize, 66, 67, 100, 127, 128, 129, 151, 200, 255, 256] {
+            for _ in 0..300 {
+                let s: String = (0..k).map(|_| b"ACGT"[rng.idx(4)] as char).collect();
+                let key = BigKmer::from_dna(&s).unwrap();
+                assert_eq!(
+                    revcomp_bits(&key.0, k),
+                    key.revcomp(k).0,
+                    "revcomp_bits mismatch k={k}"
+                );
+            }
+            let mut fwd_scan = RollingBigKmerScanner::new(k, false);
+            let mut can_scan = RollingBigKmerScanner::new(k, true);
+            let mut stream = Vec::new();
+            for seg in 0..20 {
+                if seg > 0 {
+                    stream.extend_from_slice(b"NNnN");
+                }
+                let len = k + rng.idx(200);
+                for _ in 0..len {
+                    stream.push(b"ACGTacgt"[rng.idx(8)]);
+                }
+            }
+            let mut naive_fwd = Vec::new();
+            let mut naive_can = Vec::new();
+            for start in 0..stream.len().saturating_sub(k - 1) {
+                let window = &stream[start..start + k];
+                if window.iter().all(|b| b"ACGTacgt".contains(b)) {
+                    let key = BigKmer::from_acgt_bytes(window).unwrap();
+                    naive_fwd.push(key);
+                    naive_can.push(key.canonical_key(k));
+                }
+            }
+            let got_fwd: Vec<_> = stream.iter().filter_map(|&b| fwd_scan.push(b)).collect();
+            let got_can: Vec<_> = stream.iter().filter_map(|&b| can_scan.push(b)).collect();
+            assert_eq!(got_fwd, naive_fwd, "fwd rolling mismatch k={k}");
+            assert_eq!(got_can, naive_can, "canonical rolling mismatch k={k}");
+        }
+    }
     #[test]
     fn ordering_is_numeric_big_endian_limbs() {
         let a = BigKmer([0, 0, 0, 0, 0, 0, 0, 1]);

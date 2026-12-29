@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
-use ahash::AHashMap;
+use rayon::prelude::*;
 
 use crate::cli::args::{Args, EngineArg};
 use crate::cli::commands::merge::MergeArgs;
@@ -19,10 +19,311 @@ use crate::io::atomic::OverwritePolicy;
 use crate::io::discovery::{DiscoveryConfig, FileDiscovery};
 use crate::io::input_specs::expand_inputs;
 use crate::io::sequence_stream::{SequenceRecord, SequenceStream};
-use crate::largek::kmer::{BigKmer, BigKmerScanner};
-use crate::largek::store::{write_largek_db, LargeKReader};
+use crate::largek::kmer::{BigKmer, RollingBigKmerScanner};
+use crate::largek::store::{
+    count_width_for_max, write_largek_db, write_largek_db_bodies, LargeKReader,
+};
 
 const COUNT_BATCH_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_PREFIX_BITS: usize = 14;
+
+/// Fixed big-endian limb suffix stored inside one monotone prefix bucket.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SufW<const W: usize>([u64; W]);
+
+#[inline(always)]
+fn top_prefix(limbs: &[u64; 8], two_k: usize, p: usize) -> u32 {
+    let shift = two_k - p;
+    let ls = shift / 64;
+    let bs = shift % 64;
+    let mut v = limbs[ls] >> bs;
+    if bs != 0 && ls + 1 < 8 {
+        v |= limbs[ls + 1] << (64 - bs);
+    }
+    v as u32
+}
+
+#[inline(always)]
+fn extract_suffix<const W: usize>(limbs: &[u64; 8], suf_bits: usize) -> SufW<W> {
+    let mut s = [0u64; W];
+    for (slot, item) in s.iter_mut().enumerate() {
+        let src_limb = W - 1 - slot;
+        let bit_lo = 64 * src_limb;
+        let valid = (suf_bits - bit_lo).min(64);
+        let mask = if valid >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << valid) - 1
+        };
+        *item = limbs[src_limb] & mask;
+    }
+    SufW(s)
+}
+
+#[inline]
+fn key_from_suffix<const W: usize>(bucket: u32, suf: &SufW<W>, suf_bits: usize) -> BigKmer {
+    let mut limbs = [0u64; 8];
+    for i in 0..W {
+        limbs[i] = suf.0[W - 1 - i];
+    }
+    let li = suf_bits / 64;
+    let bs = suf_bits % 64;
+    let b = u64::from(bucket);
+    limbs[li] |= b << bs;
+    if bs != 0 && li + 1 < 8 {
+        limbs[li + 1] |= b >> (64 - bs);
+    }
+    BigKmer(limbs)
+}
+
+fn choose_prefix_bits(paths: &[PathBuf]) -> usize {
+    let total_bytes: u64 = paths
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    let est_windows = total_bytes / 2;
+    let mut p = DEFAULT_PREFIX_BITS;
+    while p > 10 && est_windows / (1u64 << p) < 1000 {
+        p -= 1;
+    }
+    p
+}
+
+struct WorkerLocal<const W: usize> {
+    sufs: Vec<SufW<W>>,
+    bids: Vec<u32>,
+    hist: Vec<usize>,
+}
+
+/// Core two-pass prefix-binned counter returning per-bucket sorted, filtered runs.
+/// Concatenating the returned outer `Vec` in index order yields globally sorted
+/// unique records with no duplicates.
+fn count_binned_buckets<const W: usize>(
+    paths: &[PathBuf],
+    k: usize,
+    canonical: bool,
+    threads: usize,
+    filter: &CountFilter,
+    p: usize,
+) -> ProcessingResult<Vec<Vec<(BigKmer, u64)>>> {
+    let two_k = 2 * k;
+    let suf_bits = two_k - p;
+    let buckets = 1usize << p;
+    let worker_count = threads.clamp(1, 256);
+    let paths_owned: Vec<PathBuf> = paths.to_vec();
+
+    let workers: Vec<WorkerLocal<W>> =
+        std::thread::scope(|scope| -> ProcessingResult<Vec<WorkerLocal<W>>> {
+            let (tx, rx) = mpsc::sync_channel::<ProcessingResult<Vec<u8>>>(worker_count.max(2));
+            let rx = Arc::new(Mutex::new(rx));
+
+            let prod_handle = scope.spawn(move || -> ProcessingResult<()> {
+                let mut buf = Vec::with_capacity(COUNT_BATCH_BYTES);
+                for path in &paths_owned {
+                    let mut stream = match SequenceStream::open(path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            return Ok(());
+                        }
+                    };
+                    let mut rec = SequenceRecord::default();
+                    loop {
+                        let has = match stream.next_into(&mut rec) {
+                            Ok(h) => h,
+                            Err(e) => {
+                                let _ = tx.send(Err(e));
+                                return Ok(());
+                            }
+                        };
+                        if !has {
+                            break;
+                        }
+                        if let Err(msg) = rec.check() {
+                            let pe = ProcessingError::invalid_input(format!(
+                                "Invalid sequence record in {}: {}",
+                                path.display(),
+                                msg
+                            ));
+                            let _ = tx.send(Err(pe));
+                            return Ok(());
+                        }
+                        buf.extend_from_slice(rec.seq());
+                        buf.push(b'N');
+                        if buf.len() >= COUNT_BATCH_BYTES {
+                            if tx.send(Ok(std::mem::take(&mut buf))).is_err() {
+                                return Ok(());
+                            }
+                            buf = Vec::with_capacity(COUNT_BATCH_BYTES);
+                        }
+                    }
+                }
+                if !buf.is_empty() {
+                    let _ = tx.send(Ok(buf));
+                }
+                Ok(())
+            });
+
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                let rx = Arc::clone(&rx);
+                handles.push(scope.spawn(move || -> ProcessingResult<WorkerLocal<W>> {
+                    let mut sufs: Vec<SufW<W>> = Vec::new();
+                    let mut bids: Vec<u32> = Vec::new();
+                    let mut hist = vec![0usize; buckets];
+                    let mut scanner = RollingBigKmerScanner::new(k, canonical);
+                    loop {
+                        let msg = match rx.lock() {
+                            Ok(guard) => guard.recv(),
+                            Err(_) => break,
+                        };
+                        match msg {
+                            Ok(Ok(buf)) => {
+                                for &byte in buf.iter() {
+                                    if let Some(key) = scanner.push(byte) {
+                                        let b = top_prefix(&key.0, two_k, p) as usize;
+                                        sufs.push(extract_suffix::<W>(&key.0, suf_bits));
+                                        bids.push(b as u32);
+                                        hist[b] += 1;
+                                    }
+                                }
+                            }
+                            Ok(Err(pe)) => return Err(pe),
+                            Err(_) => break,
+                        }
+                    }
+                    Ok(WorkerLocal { sufs, bids, hist })
+                }));
+            }
+
+            drop(rx);
+            prod_handle
+                .join()
+                .map_err(|_| ProcessingError::new("large-k producer thread panicked"))??;
+            let mut out = Vec::with_capacity(worker_count);
+            for h in handles {
+                match h.join() {
+                    Ok(res) => out.push(res?),
+                    Err(_) => {
+                        return Err(ProcessingError::new(
+                            "large-k counting worker thread panicked",
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        })?;
+
+    // Global per-bucket histogram and exact total element count.
+    let mut lens = vec![0usize; buckets];
+    for w in &workers {
+        for b in 0..buckets {
+            lens[b] += w.hist[b];
+        }
+    }
+    let total_occ: usize = lens.iter().sum();
+    let mut dest = vec![SufW([0u64; W]); total_occ];
+
+    // Safe disjoint slice partitioning: by_thread[t][b] is worker t's slice in bucket b.
+    let nthreads = workers.len();
+    let mut by_thread: Vec<Vec<&mut [SufW<W>]>> =
+        (0..nthreads).map(|_| Vec::with_capacity(buckets)).collect();
+    let mut rest = dest.as_mut_slice();
+    for b in 0..buckets {
+        let (bucket_slice, tail) = rest.split_at_mut(lens[b]);
+        rest = tail;
+        let mut b_rest = bucket_slice;
+        for (t, item) in by_thread.iter_mut().enumerate() {
+            let n = workers[t].hist[b];
+            let (sub, tail_b) = b_rest.split_at_mut(n);
+            b_rest = tail_b;
+            item.push(sub);
+        }
+    }
+
+    let jobs: Vec<(WorkerLocal<W>, Vec<&mut [SufW<W>]>)> =
+        workers.into_iter().zip(by_thread).collect();
+    jobs.into_par_iter().for_each(|(w, mut slices)| {
+        let mut cursors = vec![0usize; buckets];
+        for (i, &bid) in w.bids.iter().enumerate() {
+            let b = bid as usize;
+            let pos = cursors[b];
+            slices[b][pos] = w.sufs[i];
+            cursors[b] = pos + 1;
+        }
+    });
+
+    // Phase 2: sort each bucket in place, count runs and apply filter.
+    let mut bucket_slices: Vec<&mut [SufW<W>]> = Vec::with_capacity(buckets);
+    let mut rest_d = dest.as_mut_slice();
+    for &len in &lens {
+        let (s, tail) = rest_d.split_at_mut(len);
+        bucket_slices.push(s);
+        rest_d = tail;
+    }
+
+    let bucket_runs: Vec<Vec<(BigKmer, u64)>> = bucket_slices
+        .into_par_iter()
+        .enumerate()
+        .map(|(b, slice)| {
+            slice.sort_unstable();
+            let mut runs: Vec<(BigKmer, u64)> = Vec::new();
+            let mut i = 0usize;
+            while i < slice.len() {
+                let cur = slice[i];
+                let mut j = i + 1;
+                while j < slice.len() && slice[j] == cur {
+                    j += 1;
+                }
+                let cnt = (j - i) as u64;
+                if cnt > 0 && filter.passes(cnt) {
+                    runs.push((key_from_suffix(b as u32, &cur, suf_bits), cnt));
+                }
+                i = j;
+            }
+            runs
+        })
+        .collect();
+
+    Ok(bucket_runs)
+}
+
+fn count_binned_dispatch(
+    paths: &[PathBuf],
+    k: usize,
+    canonical: bool,
+    threads: usize,
+    filter: &CountFilter,
+) -> ProcessingResult<Vec<Vec<(BigKmer, u64)>>> {
+    // Validate all inputs exist and are readable before doing work.
+    for p in paths {
+        if !p.is_file() {
+            return Err(ProcessingError::invalid_input(format!(
+                "Input sequence file not found: {}",
+                p.display()
+            )));
+        }
+        SequenceStream::open(p)?;
+    }
+    let p_bits = choose_prefix_bits(paths);
+    let suf_bits = 2 * k - p_bits;
+    let w = suf_bits.div_ceil(64).max(2);
+    macro_rules! dispatch_w {
+        ($w:expr) => {
+            match $w {
+                2 => count_binned_buckets::<2>(paths, k, canonical, threads, filter, p_bits),
+                3 => count_binned_buckets::<3>(paths, k, canonical, threads, filter, p_bits),
+                4 => count_binned_buckets::<4>(paths, k, canonical, threads, filter, p_bits),
+                5 => count_binned_buckets::<5>(paths, k, canonical, threads, filter, p_bits),
+                6 => count_binned_buckets::<6>(paths, k, canonical, threads, filter, p_bits),
+                7 => count_binned_buckets::<7>(paths, k, canonical, threads, filter, p_bits),
+                _ => count_binned_buckets::<8>(paths, k, canonical, threads, filter, p_bits),
+            }
+        };
+    }
+    dispatch_w!(w)
+}
 
 /// Parallel large-k sequence counter over expanded sequence files.
 /// Returns sorted unique `(key, count)` records after applying `filter`.
@@ -33,139 +334,13 @@ pub fn count_largek_paths(
     threads: usize,
     filter: &CountFilter,
 ) -> ProcessingResult<Vec<(BigKmer, u64)>> {
-    // Open every input first (fail rc=4 before creating any output file).
-    for p in paths {
-        if !p.is_file() {
-            return Err(ProcessingError::invalid_input(format!(
-                "Input sequence file not found: {}",
-                p.display()
-            )));
-        }
-        SequenceStream::open(p)?;
+    let buckets = count_binned_dispatch(paths, k, canonical, threads, filter)?;
+    let total: usize = buckets.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for b in buckets {
+        out.extend(b);
     }
-
-    let worker_count = threads.clamp(1, 256);
-    let paths_owned: Vec<PathBuf> = paths.to_vec();
-
-    let maps: Vec<AHashMap<BigKmer, u64>> = std::thread::scope(|scope| {
-        let (tx, rx) = mpsc::sync_channel::<ProcessingResult<Vec<u8>>>(worker_count.max(2));
-        let rx = Arc::new(Mutex::new(rx));
-
-        let prod_handle = scope.spawn(move || -> ProcessingResult<()> {
-            let mut buf = Vec::with_capacity(COUNT_BATCH_BYTES);
-            for path in &paths_owned {
-                let mut stream = match SequenceStream::open(path) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        let _ = tx.send(Err(e));
-                        return Ok(());
-                    }
-                };
-                let mut rec = SequenceRecord::default();
-                loop {
-                    let has = match stream.next_into(&mut rec) {
-                        Ok(h) => h,
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
-                            return Ok(());
-                        }
-                    };
-                    if !has {
-                        break;
-                    }
-                    if let Err(msg) = rec.check() {
-                        let pe = ProcessingError::invalid_input(format!(
-                            "Invalid sequence record in {}: {}",
-                            path.display(),
-                            msg
-                        ));
-                        let _ = tx.send(Err(pe));
-                        return Ok(());
-                    }
-                    buf.extend_from_slice(rec.seq());
-                    buf.push(b'N');
-                    if buf.len() >= COUNT_BATCH_BYTES {
-                        if tx.send(Ok(std::mem::take(&mut buf))).is_err() {
-                            return Ok(());
-                        }
-                        buf = Vec::with_capacity(COUNT_BATCH_BYTES);
-                    }
-                }
-            }
-            if !buf.is_empty() {
-                let _ = tx.send(Ok(buf));
-            }
-            Ok(())
-        });
-
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            let rx = Arc::clone(&rx);
-            handles.push(
-                scope.spawn(move || -> ProcessingResult<AHashMap<BigKmer, u64>> {
-                    let mut local: AHashMap<BigKmer, u64> = AHashMap::new();
-                    let mut scanner = BigKmerScanner::new(k, canonical);
-                    loop {
-                        let msg = match rx.lock() {
-                            Ok(guard) => guard.recv(),
-                            Err(_) => return Ok(local),
-                        };
-                        match msg {
-                            Ok(Ok(buf)) => {
-                                scanner.count_chunk(&buf, &mut local)?;
-                            }
-                            Ok(Err(pe)) => return Err(pe),
-                            Err(_) => break,
-                        }
-                    }
-                    Ok(local)
-                }),
-            );
-        }
-
-        // Drop the scope's receiver handle so channel disconnects if all workers exit early.
-        drop(rx);
-        // Producer dropping `tx` closes the channel, waking workers to exit cleanly.
-        prod_handle
-            .join()
-            .map_err(|_| ProcessingError::new("large-k producer thread panicked"))??;
-        let mut out = Vec::with_capacity(worker_count);
-        for h in handles {
-            match h.join() {
-                Ok(res) => out.push(res?),
-                Err(_) => {
-                    return Err(ProcessingError::new(
-                        "large-k counting worker thread panicked",
-                    ));
-                }
-            }
-        }
-        Ok(out)
-    })?;
-
-    // Merge per-worker maps with checked u64 addition.
-    let mut merged: AHashMap<BigKmer, u64> = AHashMap::new();
-    for map in maps {
-        for (k, c) in map {
-            match merged.get_mut(&k) {
-                Some(existing) => {
-                    *existing = existing.checked_add(c).ok_or_else(|| {
-                        ProcessingError::overflow("large-k count exceeded u64::MAX")
-                    })?;
-                }
-                None => {
-                    merged.insert(k, c);
-                }
-            }
-        }
-    }
-
-    let mut records: Vec<(BigKmer, u64)> = merged
-        .into_iter()
-        .filter(|(_, c)| *c > 0 && filter.passes(*c))
-        .collect();
-    records.sort_unstable_by_key(|r| r.0);
-    Ok(records)
+    Ok(out)
 }
 
 /// `count -k 65..256` execution path writing the native large-k container.
@@ -292,7 +467,7 @@ pub fn execute_largek_count(args: &Args) -> ProcessingResult<()> {
 
     let start = Instant::now();
     let filter = CountFilter::new(None, None);
-    let records = count_largek_paths(
+    let bucket_runs = count_binned_dispatch(
         &files_to_process,
         *k,
         *canonical,
@@ -300,11 +475,43 @@ pub fn execute_largek_count(args: &Args) -> ProcessingResult<()> {
         &args.command.create_count_filter().unwrap_or(filter),
     )?;
 
-    write_largek_db(
+    let total_records: usize = bucket_runs.iter().map(Vec::len).sum();
+    let max_count: u64 = bucket_runs
+        .iter()
+        .flat_map(|b| b.iter().map(|(_, c)| *c))
+        .max()
+        .unwrap_or(0);
+    let cw = count_width_for_max(max_count);
+    let kb = crate::largek::store::key_bytes_for_k(*k);
+    let stride = kb + cw;
+
+    let bodies: Vec<Vec<u8>> = bucket_runs
+        .into_par_iter()
+        .map(|records| {
+            let mut body = Vec::with_capacity(records.len() * stride);
+            for (key, count) in records {
+                body.extend_from_slice(&key.to_be_bytes_compact(kb));
+                let start = body.len();
+                body.resize(start + cw, 0);
+                let dst = &mut body[start..start + cw];
+                match cw {
+                    1 => dst[0] = count as u8,
+                    2 => dst.copy_from_slice(&(count as u16).to_le_bytes()),
+                    4 => dst.copy_from_slice(&(count as u32).to_le_bytes()),
+                    _ => dst.copy_from_slice(&count.to_le_bytes()),
+                }
+            }
+            body
+        })
+        .collect();
+
+    write_largek_db_bodies(
         Path::new(out_path),
         *k,
         *canonical,
-        &records,
+        cw,
+        total_records as u64,
+        &bodies,
         OverwritePolicy::AllowOverwrite,
     )?;
 
@@ -313,7 +520,7 @@ pub fn execute_largek_count(args: &Args) -> ProcessingResult<()> {
             "Large-k count completed: k={}, canonical={}, distinct={}, threads={}, elapsed={:.3}s, output={}",
             k,
             canonical,
-            records.len(),
+            total_records,
             resolved_threads,
             start.elapsed().as_secs_f64(),
             out_path
