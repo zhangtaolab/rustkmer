@@ -179,6 +179,8 @@ fn valid_count_text_matches_binary_in_all_consumers() {
         for (fmt, out) in [("binary", &bin_db), ("text", &txt_db)] {
             let out = run(&[
                 "count",
+                "--format-version",
+                "2",
                 "-k",
                 "5",
                 "--engine",
@@ -364,6 +366,8 @@ fn merge_overflow_preserves_preexisting_destination_and_cleans_staging() {
     for extra in variants {
         let mut args = vec![
             "merge",
+            "--format-version",
+            "2",
             "-i",
             db1.to_str().unwrap(),
             db2.to_str().unwrap(),

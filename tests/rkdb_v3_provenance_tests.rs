@@ -275,7 +275,17 @@ fn lineage_audit_prefers_embedded_sha256_and_keeps_sampling_fallback() {
         let (sa, ha) = run_pipeline(&fa, &db_a_v3, 19, canonical);
 
         let c2 = if canonical { vec!["-C"] } else { vec![] };
-        let mut v2_args = vec!["count", "-k", "19", "-i", s(&fa), "-o", s(&db_a_v2)];
+        let mut v2_args = vec![
+            "count",
+            "--format-version",
+            "2",
+            "-k",
+            "19",
+            "-i",
+            s(&fa),
+            "-o",
+            s(&db_a_v2),
+        ];
         v2_args.extend(c2.clone());
         assert!(rk(&v2_args).status.success());
 

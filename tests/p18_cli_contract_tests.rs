@@ -526,6 +526,8 @@ fn compact_fallback_stderr_warning_and_strict_engine() {
     let ref_db = tmp.path().join("countengine_k31.rkdb");
     let rref = run_bin(&[
         "count",
+        "--format-version",
+        "2",
         "--engine",
         "countengine",
         "-k",

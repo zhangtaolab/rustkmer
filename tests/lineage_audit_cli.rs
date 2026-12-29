@@ -78,6 +78,8 @@ fn prepare_pipeline(root: &Path) -> Pipeline {
         second.display().to_string(),
         "-o".to_owned(),
         database.display().to_string(),
+        "--format-version".to_owned(),
+        "2".to_owned(),
         "--format".to_owned(),
         "binary".to_owned(),
         "--quiet".to_owned(),

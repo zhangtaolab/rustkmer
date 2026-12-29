@@ -40,6 +40,8 @@ fn run_count(input: &Path, out: &Path, k: usize, engine: Option<&str>) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustkmer"));
     cmd.args([
         "count",
+        "--format-version",
+        "2",
         "-k",
         &k.to_string(),
         "-C",
@@ -120,6 +122,8 @@ fn dual_engine_counts_match_reference_and_each_other() {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustkmer"));
             cmd.args([
                 "count",
+                "--format-version",
+                "2",
                 "-k",
                 &k.to_string(),
                 "-C",

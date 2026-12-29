@@ -464,6 +464,10 @@ pub enum Commands {
         #[arg(long = "format-version", value_parser = clap::value_parser!(u16).range(2..=3))]
         format_version: Option<u16>,
 
+        /// Write directly queryable per-block compressed RKDB v3 (codec=zlib-blocks; implies v3, cannot combine with --format-version 2 or --engine compact)
+        #[arg(long = "compress-blocks")]
+        compress_blocks: bool,
+
         /// Counting backend engine (default: countengine)
         #[arg(long = "engine", value_enum, default_value = "countengine")]
         engine: EngineArg,

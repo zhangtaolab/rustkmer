@@ -57,6 +57,7 @@ pub fn execute_count_compact(args: &Args) -> ProcessingResult<()> {
             file_list,
             strict_engine,
             format_version,
+            compress_blocks: _,
             memory: _,
             memory_report: _,
         } => {

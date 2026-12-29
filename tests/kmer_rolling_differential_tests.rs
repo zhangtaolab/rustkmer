@@ -282,7 +282,13 @@ fn write_fastq(path: &Path, sequences: &[&[u8]]) {
 /// Run the real CLI binary (the production hot loop) and write a text table.
 fn run_cli_count(inputs: &[&Path], k: usize, canonical: bool, output: &Path) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rustkmer"));
-    command.arg("count").arg("-k").arg(k.to_string()).arg("-i");
+    command
+        .arg("count")
+        .arg("--format-version")
+        .arg("2")
+        .arg("-k")
+        .arg(k.to_string())
+        .arg("-i");
     for input in inputs {
         command.arg(input);
     }

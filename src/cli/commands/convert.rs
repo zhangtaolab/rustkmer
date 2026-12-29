@@ -40,6 +40,10 @@ pub struct ConvertArgs {
     #[arg(long = "decompress", conflicts_with = "compress")]
     pub decompress: bool,
 
+    /// Write directly queryable per-block compressed RKDB v3 (codec=zlib-blocks; implies v3, supports point query without full decompression)
+    #[arg(long = "compress-blocks", conflicts_with = "compress")]
+    pub compress_blocks: bool,
+
     /// Refuse to overwrite an existing output path (exit code 3)
     #[arg(long = "no-clobber")]
     pub no_clobber: bool,
@@ -105,10 +109,23 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("jf")),
     };
 
+    if args.compress_blocks && args.decompress {
+        return Err(ProcessingError::usage(
+            "--compress-blocks cannot be combined with --decompress".to_string(),
+        ));
+    }
+    if args.compress_blocks && args.format_version == Some(2) {
+        return Err(ProcessingError::usage(
+            "--compress-blocks writes RKDB v3 block-compressed output; cannot combine with --format-version 2"
+                .to_string(),
+        ));
+    }
+
     if out_jf {
-        if args.compress || args.decompress || args.format_version.is_some() {
+        if args.compress || args.decompress || args.format_version.is_some() || args.compress_blocks
+        {
             return Err(ProcessingError::usage(
-                "Jellyfish .jf output cannot be combined with --compress, --decompress, or --format-version",
+                "Jellyfish .jf output cannot be combined with --compress, --decompress, --compress-blocks, or --format-version",
             ));
         }
         let info = read_db_summary_info_with_format(&args.input, args.db_format)?;
@@ -214,6 +231,41 @@ pub fn execute_convert(args: &ConvertArgs) -> ProcessingResult<()> {
         args.input.clone()
     };
     let _keep_temp_alive = &tmp_holder;
+
+    if args.compress_blocks {
+        if kind == DatabaseFileKind::BinaryV3 {
+            // `effective_input` is uncompressed plain v3 here (gzip archives already decompressed to temp).
+            // Transcode streaming preserving source provenance via V3FileReader metadata.
+            crate::database::format_v3::transcode_v3_to_zlib_blocks_file(
+                &effective_input,
+                &args.output,
+                policy,
+            )?;
+        } else {
+            let info = read_db_summary_info(&effective_input)?;
+            let mut pairs = read_db_pairs_u64(&effective_input)?;
+            pairs.sort_unstable_by_key(|p| p.0);
+            pairs.dedup_by_key(|p| p.0);
+            let mut meta = V3Metadata::new(u16::from(info.kmer_size), info.canonical)?;
+            meta.producer = "convert".to_string();
+            meta.input_digests = if kind == DatabaseFileKind::Kmc {
+                Vec::new()
+            } else {
+                crate::database::format_v3::sha256_and_size_of_files(std::slice::from_ref(
+                    &args.input,
+                ))?
+            };
+            crate::database::format_v3::write_v3_zlib_blocks_to_file_with_policy(
+                &args.output,
+                u16::from(info.kmer_size),
+                info.canonical,
+                meta,
+                pairs,
+                policy,
+            )?;
+        }
+        return Ok(());
+    }
 
     if target_v == 3 {
         if kind == DatabaseFileKind::BinaryV3 {

@@ -444,7 +444,7 @@ fn build_db_from_pairs(
     fs::write(&fa, text).unwrap();
     let out = dir.join(format!("{}.rkdb", name));
     let k_str = k.to_string();
-    let mut args = vec!["count", "-k", k_str.as_str()];
+    let mut args = vec!["count", "--format-version", "2", "-k", k_str.as_str()];
     if canonical {
         args.push("-C");
     }

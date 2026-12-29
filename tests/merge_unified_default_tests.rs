@@ -95,7 +95,17 @@ fn default_merge_v2_matches_pre_phase21_reference_bytes_and_modes() {
         vec!["--merge-mode", "streaming"],
     ] {
         let out = tmp.path().join(format!("out_{}.rkdb", extra.len()));
-        let mut argv = vec!["merge", "-i", s(&pa), s(&pb), "-o", s(&out), "-q"];
+        let mut argv = vec![
+            "merge",
+            "--format-version",
+            "2",
+            "-i",
+            s(&pa),
+            s(&pb),
+            "-o",
+            s(&out),
+            "-q",
+        ];
         for e in &extra {
             argv.push(e);
         }
@@ -108,7 +118,7 @@ fn default_merge_v2_matches_pre_phase21_reference_bytes_and_modes() {
         assert_eq!(
             detect_database_file_kind(&out).unwrap(),
             DatabaseFileKind::Binary,
-            "default merge without --format-version must stay v2"
+            "explicit --format-version 2 merge must produce v2"
         );
         assert_eq!(
             fs::read(&out).unwrap(),
@@ -197,9 +207,44 @@ fn default_merge_v3_u64_exact_and_deterministic_across_modes() {
         }
     }
 
-    // Without --format-version, default merge stays v2 and 5e9 > u32::MAX triggers rc=5 OVERFLOW atomically.
+    // Default (v3) merge handles 5e9 exactly with rc=0; explicit --format-version 2 keeps u32 overflow rc=5 atomically.
+    let out_default_u64 = tmp.path().join("default_u64.rkdb");
+    let r_def = run(&[
+        "merge",
+        "-i",
+        s(&va),
+        s(&vb),
+        "-o",
+        s(&out_default_u64),
+        "-q",
+    ]);
+    assert_eq!(
+        r_def.status.code(),
+        Some(0),
+        "default v3 merge must handle u64 counts without overflow: {}",
+        String::from_utf8_lossy(&r_def.stderr)
+    );
+    let def_pairs = read_db_pairs_u64(&out_default_u64).unwrap();
+    assert!(
+        def_pairs
+            .iter()
+            .any(|&(k, c)| k == 100 && c == 5_000_000_000),
+        "merged v3 pairs must contain (100, 5e9), got {:?}",
+        &def_pairs[..def_pairs.len().min(10)]
+    );
+
     let out_v2_ov = tmp.path().join("default_ov.rkdb");
-    let r_ov = run(&["merge", "-i", s(&va), s(&vb), "-o", s(&out_v2_ov), "-q"]);
+    let r_ov = run(&[
+        "merge",
+        "--format-version",
+        "2",
+        "-i",
+        s(&va),
+        s(&vb),
+        "-o",
+        s(&out_v2_ov),
+        "-q",
+    ]);
     assert_eq!(r_ov.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&r_ov.stderr).contains("OVERFLOW"));
     assert!(!out_v2_ov.exists());
@@ -263,6 +308,8 @@ fn default_merge_guards_errors_atomicity_and_check_compatibility() {
         "-o",
         s(&out_pc),
         "--use-prefix-cache",
+        "--format-version",
+        "2",
         "-q",
     ]);
     assert!(
