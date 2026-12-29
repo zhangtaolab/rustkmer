@@ -75,6 +75,22 @@ pub struct HistogramArgs {
     /// Read sequence input paths from a list file (one per line; mutually exclusive with --database)
     #[arg(long = "file-list", value_name = "FILE")]
     pub file_list: Vec<std::path::PathBuf>,
+
+    /// Stream sequence input (-i/--input or --file-list) with fixed-memory ntCard sampling to estimate the histogram (no full in-memory k-mer table; compatible with `profile -i`)
+    #[arg(long = "approximate")]
+    pub approximate: bool,
+
+    /// Sampling bits s for --approximate: subsample k-mers whose hash top s bits are zero (sampling rate 2^-s, default 10 = 1/1024; range 1..=40)
+    #[arg(long = "sample-bits", value_parser = clap::value_parser!(u32).range(1..=40))]
+    pub sample_bits: Option<u32>,
+
+    /// Resolution bits r for --approximate: multiplicity table uses 2^r buckets (fixed 8*2^r bytes memory, default 24 = 128 MiB; range 12..=28)
+    #[arg(long = "resolution-bits", value_parser = clap::value_parser!(u32).range(12..=28))]
+    pub resolution_bits: Option<u32>,
+
+    /// Maximum coverage bin emitted in --approximate mode (default 2000; trailing all-zero bins beyond the last nonzero bin are omitted)
+    #[arg(long = "max-coverage", value_name = "N")]
+    pub max_coverage: Option<u64>,
 }
 
 #[derive(ClapArgs, Debug, Clone)]

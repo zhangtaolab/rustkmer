@@ -11,6 +11,7 @@ mod error;
 mod fit;
 pub mod histogram;
 mod model;
+pub mod ntcard;
 mod optimize;
 mod partitions;
 pub mod reliability;
