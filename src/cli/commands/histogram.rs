@@ -15,7 +15,7 @@ use crate::io::sequence_stream::{SequenceRecord, SequenceStream};
 use crate::kmer::canonical::canonical_kmer_u128;
 
 struct HistogramSummary {
-    kmer_size: u8,
+    kmer_size: usize,
     distinct_entries: u64,
     weighted_kmer_total: u128,
     max_coverage: u64,
@@ -72,7 +72,11 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
             max_coverage: args.max_coverage.unwrap_or(DEFAULT_MAX_COVERAGE),
         };
         let table_bytes = 8usize * params.bucket_count();
-        let mut estimator = NtCardEstimator::new(params).map_err(anyhow::Error::new)?;
+        let mut estimator = if k > 64 {
+            NtCardEstimator::new_for_large_k(params).map_err(anyhow::Error::new)?
+        } else {
+            NtCardEstimator::new(params).map_err(anyhow::Error::new)?
+        };
         let threads =
             crate::cli::commands::count::resolve_thread_count(args.threads.map(|t| t as usize))
                 .max(1);
@@ -80,91 +84,23 @@ pub fn execute_histogram(args: HistogramArgs) -> anyhow::Result<()> {
             .num_threads(threads)
             .build_global();
 
-        // Parallel sampling with fixed multiplicity memory: the primary `2^r` bucket table lives
-        // only in `estimator`; parallel workers receive 2 MiB record batches (sequences separated
-        // by `N` so windows never cross records) and emit only subsampled hit bucket indices
-        // (expected windows / 2^s). Merging exact integer hit counts is order-independent and
-        // produces the exact same table and histogram as sequential single-thread processing.
-        const TARGET_BATCH_BYTES: usize = 2 * 1024 * 1024;
-        let chunk_sampler = estimator.chunk_sampler();
-        let (tx, rx) =
-            std::sync::mpsc::sync_channel::<Result<Vec<u8>, ProcessingError>>(threads.max(2));
-        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
-        let shared_error = std::sync::Arc::new(std::sync::Mutex::new(None::<ProcessingError>));
-        let partial_results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tot_windows, tot_sampled, all_hits) = if k > 64 {
+            let big_sampler = crate::largek::BigKNtCardSampler::new(
+                k,
+                params.canonical,
+                params.sample_bits,
+                params.bucket_count(),
+            );
+            parallel_ntcard_sampling(exp.paths, threads, move |buf| big_sampler.sample_chunk(buf))
+                .map_err(anyhow::Error::new)?
+        } else {
+            let chunk_sampler = estimator.chunk_sampler();
+            parallel_ntcard_sampling(exp.paths, threads, move |buf| {
+                chunk_sampler.sample_chunk(buf)
+            })
+            .map_err(anyhow::Error::new)?
+        };
 
-        std::thread::scope(|tscope| {
-            // IO thread constructs and owns SequenceStream locally on its own stack (never moved).
-            tscope.spawn(move || {
-                let mut reader = ApproxBatchReader::new(exp.paths);
-                loop {
-                    match reader.next_batch(TARGET_BATCH_BYTES) {
-                        Some(buf) => {
-                            if tx.send(Ok(buf)).is_err() {
-                                break;
-                            }
-                        }
-                        None => {
-                            if let Some(pe) = reader.take_error() {
-                                let _ = tx.send(Err(pe));
-                            }
-                            break;
-                        }
-                    }
-                }
-            });
-
-            // Parallel consumers run on the global rayon pool. `rayon::scope` joins by helping run
-            // spawned tasks, so this never deadlocks even if invoked from inside a rayon worker.
-            let rx_ref = &rx;
-            let err_ref = &shared_error;
-            let res_ref = &partial_results;
-            rayon::scope(|rscope| {
-                for _ in 0..threads {
-                    rscope.spawn(move |_| {
-                        let mut local: Vec<(u64, u64, Vec<u32>)> = Vec::new();
-                        loop {
-                            let msg = match rx_ref.lock() {
-                                Ok(guard) => guard.recv(),
-                                Err(_) => break,
-                            };
-                            match msg {
-                                Ok(Ok(buf)) => local.push(chunk_sampler.sample_chunk(&buf)),
-                                Ok(Err(pe)) => {
-                                    if let Ok(mut guard) = err_ref.lock() {
-                                        if guard.is_none() {
-                                            *guard = Some(pe);
-                                        }
-                                    }
-                                    return;
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        if let Ok(mut guard) = res_ref.lock() {
-                            guard.push(local);
-                        }
-                    });
-                }
-            });
-        });
-
-        if let Some(pe) = shared_error.lock().ok().and_then(|mut g| g.take()) {
-            return Err(anyhow::Error::new(pe));
-        }
-
-        let mut tot_windows = 0u64;
-        let mut tot_sampled = 0u64;
-        let mut all_hits: Vec<u32> = Vec::new();
-        if let Ok(mut groups) = partial_results.lock() {
-            for group in groups.drain(..) {
-                for (w, s, mut hits) in group {
-                    tot_windows = tot_windows.saturating_add(w);
-                    tot_sampled = tot_sampled.saturating_add(s);
-                    all_hits.append(&mut hits);
-                }
-            }
-        }
         estimator
             .merge_sample_hits(tot_windows, tot_sampled, &all_hits)
             .map_err(anyhow::Error::new)?;
@@ -275,8 +211,42 @@ fn read_database(
         return Ok((
             frequencies,
             HistogramSummary {
-                kmer_size: info.kmer_size,
+                kmer_size: usize::from(info.kmer_size),
                 distinct_entries: pairs.len() as u64,
+                weighted_kmer_total,
+                max_coverage,
+            },
+        ));
+    }
+
+    if kind == crate::database::DatabaseFileKind::LargeK {
+        let r = crate::largek::LargeKReader::open(path).map_err(|e| anyhow!(e))?;
+        let kmer_size = r.k();
+        let distinct_total = r.record_count();
+        let mut frequencies = BTreeMap::<u64, u64>::new();
+        r.for_each(|_key, count| {
+            let f = frequencies.entry(count).or_insert(0);
+            *f = f.checked_add(1).ok_or_else(|| {
+                crate::error::ProcessingError::overflow("histogram frequency overflow")
+            })?;
+            Ok(())
+        })
+        .map_err(|e| anyhow!(e))?;
+        let mut weighted_kmer_total = 0_u128;
+        for (&coverage, &frequency) in &frequencies {
+            let weighted = u128::from(coverage)
+                .checked_mul(u128::from(frequency))
+                .ok_or_else(|| anyhow!("Weighted k-mer total overflow at coverage {coverage}"))?;
+            weighted_kmer_total = weighted_kmer_total
+                .checked_add(weighted)
+                .ok_or_else(|| anyhow!("Weighted k-mer total overflow"))?;
+        }
+        let max_coverage = frequencies.keys().next_back().copied().unwrap_or(0);
+        return Ok((
+            frequencies,
+            HistogramSummary {
+                kmer_size,
+                distinct_entries: distinct_total,
                 weighted_kmer_total,
                 max_coverage,
             },
@@ -286,7 +256,7 @@ fn read_database(
     if kind == crate::database::DatabaseFileKind::BinaryV3 {
         let r = crate::database::format_v3::V3FileReader::open(path).map_err(|e| anyhow!(e))?;
         let h = r.header();
-        let kmer_size = h.kmer_size as u8;
+        let kmer_size = h.kmer_size as usize;
         let distinct_total = h.total_distinct;
         let mut frequencies = BTreeMap::<u64, u64>::new();
         r.for_each_entry(|_key, count| {
@@ -366,12 +336,172 @@ fn read_database(
     Ok((
         frequencies,
         HistogramSummary {
-            kmer_size: header.kmer_size,
+            kmer_size: usize::from(header.kmer_size),
             distinct_entries: header.total_kmers,
             weighted_kmer_total,
             max_coverage,
         },
     ))
+}
+
+fn read_sequences_largek(
+    inputs: &[PathBuf],
+    k: usize,
+    canonical: bool,
+) -> anyhow::Result<(BTreeMap<u64, u64>, HistogramSummary)> {
+    if !(1..=256).contains(&k) {
+        return Err(anyhow!(
+            crate::cli::common_args::k_1_256_range_error_message(k)
+        ));
+    }
+    let mut counts: std::collections::HashMap<crate::largek::BigKmer, u64> =
+        std::collections::HashMap::new();
+    for path in inputs {
+        let mut stream = SequenceStream::open(path)
+            .map_err(|e| anyhow!(e.to_string()))
+            .with_context(|| format!("Failed to open sequence input {}", path.display()))?;
+        let mut rec = SequenceRecord::new_fasta(String::new(), None, Vec::new());
+        let mut scanner = crate::largek::BigKmerScanner::new(k, canonical);
+        while stream
+            .next_into(&mut rec)
+            .map_err(|e| anyhow!(e.to_string()))
+            .with_context(|| format!("Failed to read sequence record in {}", path.display()))?
+        {
+            rec.check()
+                .map_err(|e| anyhow!("Invalid sequence record in {}: {}", path.display(), e))?;
+            scanner.reset();
+            for &b in rec.seq() {
+                if let Some(key) = scanner.push(b) {
+                    let entry = counts.entry(key).or_insert(0);
+                    *entry = entry
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow!("k-mer count exceeded u64::MAX"))?;
+                }
+            }
+        }
+    }
+
+    let mut frequencies = BTreeMap::<u64, u64>::new();
+    for &count in counts.values() {
+        if count == 0 {
+            continue;
+        }
+        let f = frequencies.entry(count).or_insert(0);
+        *f = f
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("Frequency overflow"))?;
+    }
+    let mut weighted_kmer_total = 0_u128;
+    for (&coverage, &frequency) in &frequencies {
+        weighted_kmer_total = weighted_kmer_total
+            .checked_add(u128::from(coverage) * u128::from(frequency))
+            .ok_or_else(|| anyhow!("Weighted k-mer total overflow"))?;
+    }
+    let max_coverage = frequencies.keys().next_back().copied().unwrap_or(0);
+    let distinct_entries = frequencies.values().sum();
+    Ok((
+        frequencies,
+        HistogramSummary {
+            kmer_size: k,
+            distinct_entries,
+            weighted_kmer_total,
+            max_coverage,
+        },
+    ))
+}
+
+/// Parallel fixed-multiplicity ntCard sampling with a pluggable chunk sampler
+/// (supports both u128 `k<=64` and `BigKmer` `k>64` samplers; identical for both
+/// samplers across thread counts and schedules).
+fn parallel_ntcard_sampling<F>(
+    paths: Vec<PathBuf>,
+    threads: usize,
+    sampler: F,
+) -> Result<(u64, u64, Vec<u32>), ProcessingError>
+where
+    F: Fn(&[u8]) -> (u64, u64, Vec<u32>) + Sync,
+{
+    const TARGET_BATCH_BYTES: usize = 2 * 1024 * 1024;
+    let sampler = &sampler;
+    let (tx, rx) =
+        std::sync::mpsc::sync_channel::<Result<Vec<u8>, ProcessingError>>(threads.max(2));
+    let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+    let shared_error = std::sync::Arc::new(std::sync::Mutex::new(None::<ProcessingError>));
+    let partial_results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    std::thread::scope(|tscope| {
+        tscope.spawn(move || {
+            let mut reader = ApproxBatchReader::new(paths);
+            loop {
+                match reader.next_batch(TARGET_BATCH_BYTES) {
+                    Some(buf) => {
+                        if tx.send(Ok(buf)).is_err() {
+                            break;
+                        }
+                    }
+                    None => {
+                        if let Some(pe) = reader.take_error() {
+                            let _ = tx.send(Err(pe));
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+
+        let rx_ref = &rx;
+        let err_ref = &shared_error;
+        let res_ref = &partial_results;
+        rayon::scope(|rscope| {
+            for _ in 0..threads {
+                rscope.spawn(move |_| {
+                    let mut local: Vec<(u64, u64, Vec<u32>)> = Vec::new();
+                    loop {
+                        let msg = match rx_ref.lock() {
+                            Ok(guard) => guard.recv(),
+                            Err(_) => break,
+                        };
+                        match msg {
+                            Ok(Ok(buf)) => {
+                                let (w, s, hits) = sampler(&buf);
+                                local.push((w, s, hits));
+                            }
+                            Ok(Err(pe)) => {
+                                if let Ok(mut guard) = err_ref.lock() {
+                                    if guard.is_none() {
+                                        *guard = Some(pe);
+                                    }
+                                }
+                                return;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if let Ok(mut guard) = res_ref.lock() {
+                        guard.push(local);
+                    }
+                });
+            }
+        });
+    });
+
+    if let Some(pe) = shared_error.lock().ok().and_then(|mut g| g.take()) {
+        return Err(pe);
+    }
+
+    let mut tot_windows = 0u64;
+    let mut tot_sampled = 0u64;
+    let mut all_hits: Vec<u32> = Vec::new();
+    if let Ok(mut groups) = partial_results.lock() {
+        for group in groups.drain(..) {
+            for (w, s, mut hits) in group {
+                tot_windows = tot_windows.saturating_add(w);
+                tot_sampled = tot_sampled.saturating_add(s);
+                all_hits.append(&mut hits);
+            }
+        }
+    }
+    Ok((tot_windows, tot_sampled, all_hits))
 }
 
 #[inline]
@@ -430,6 +560,9 @@ fn read_sequences(
     k: usize,
     canonical: bool,
 ) -> anyhow::Result<(BTreeMap<u64, u64>, HistogramSummary)> {
+    if k > 64 {
+        return read_sequences_largek(inputs, k, canonical);
+    }
     if !crate::cli::common_args::is_valid_k(k) {
         return Err(anyhow!(crate::cli::common_args::k_range_error_message(k)));
     }
@@ -477,7 +610,7 @@ fn read_sequences(
     Ok((
         frequencies,
         HistogramSummary {
-            kmer_size: k as u8,
+            kmer_size: k,
             distinct_entries,
             weighted_kmer_total,
             max_coverage,

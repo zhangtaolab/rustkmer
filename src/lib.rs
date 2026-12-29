@@ -33,6 +33,7 @@ pub mod fuzzy;
 pub mod hash;
 pub mod io;
 pub mod kmer;
+pub mod largek;
 pub mod lineage;
 pub mod memory;
 pub mod output;

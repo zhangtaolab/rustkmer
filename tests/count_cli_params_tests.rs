@@ -140,24 +140,25 @@ fn merge_repeated_i_flags_and_single_input_guard() {
 }
 
 #[test]
-fn k65_error_message_states_real_range_1_to_64() {
+fn k257_error_message_states_real_range_1_to_256() {
     let dir = tempfile::tempdir().unwrap();
     let fa = make_fasta(dir.path(), "a.fa", ">s\nACGTACGTACGTACGTACGTACGT\n");
     let db = dir.path().join("o.rkdb");
     let out = run(&[
         "count",
         "-k",
-        "65",
+        "257",
         "-i",
         fa.to_str().unwrap(),
         "-o",
         db.to_str().unwrap(),
     ]);
     assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("1 and 64"),
-        "expected '1 and 64' in stderr: {stderr}"
+        stderr.contains("1 and 256"),
+        "expected '1 and 256' in stderr: {stderr}"
     );
     assert!(
         !stderr.contains("1 and 127"),

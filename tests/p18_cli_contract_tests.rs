@@ -656,24 +656,24 @@ fn p2_1_p2_2_k_range_single_merge_args_threads_and_query_dash_l() {
     fs::write(&fa, ">a\nACGTACGTACGTACGTACGT\n>b\nACGTACGTAAAACCCCGGGG\n").unwrap();
 
     let help = run_bin(&["count", "--help"]);
-    assert!(String::from_utf8_lossy(&help.stdout).contains("1..=64"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("1..=256"));
     let bad_k = run_bin(&[
         "count",
         "-k",
-        "65",
+        "257",
         "-i",
         s(&fa),
         "-o",
-        s(&tmp.path().join("k65.rkdb")),
+        s(&tmp.path().join("k257.rkdb")),
     ]);
     assert!(!bad_k.status.success());
     let e = stderr_of(&bad_k);
     assert!(
-        e.contains("1..=64"),
-        "count -k 65 stderr must state 1..=64: {e}"
+        e.contains("1..=256"),
+        "count -k 257 stderr must state 1..=256: {e}"
     );
-    assert!(!e.contains("127"), "count -k 65 must not mention 127: {e}");
-    assert!(!tmp.path().join("k65.rkdb").exists());
+    assert!(!e.contains("127"), "count -k 257 must not mention 127: {e}");
+    assert!(!tmp.path().join("k257.rkdb").exists());
 
     // Single MergeArgs definition: clap-parsed struct default batch_size == 100_000.
     let parsed = Args::try_parse_from([

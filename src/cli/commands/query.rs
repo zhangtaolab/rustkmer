@@ -222,7 +222,7 @@ fn handle_per_read_query(
     db_query: &mut UnifiedQueryReader,
     output: Option<&str>,
     paths: &[std::path::PathBuf],
-    db_info: &DatabaseHeader,
+    _db_info: &DatabaseHeader,
     format: QueryFormat,
     min_count: u64,
 ) -> ProcessingResult<()> {
@@ -234,8 +234,8 @@ fn handle_per_read_query(
     let is_json = matches!(format, QueryFormat::Json);
     let is_csv = matches!(format, QueryFormat::Csv);
     let mut writer = open_writer(output)?;
-    let k = db_info.kmer_size as usize;
-    if k == 0 || k > 64 {
+    let k = db_query.kmer_size_usize();
+    if k == 0 || k > 256 {
         return Err(ProcessingError::invalid_input(format!(
             "Unsupported database k={k} for --per-read"
         )));
@@ -356,7 +356,7 @@ fn handle_sequence_query(
     db_query: &mut UnifiedQueryReader,
     writer: &mut dyn Write,
     sequence_file: &str,
-    db_info: &DatabaseHeader,
+    _db_info: &DatabaseHeader,
     format: QueryFormat,
     only_present: bool,
     unique_keys: bool,
@@ -367,7 +367,7 @@ fn handle_sequence_query(
     }
 
     let mut stream = SequenceStream::open(path)?;
-    let k = db_info.kmer_size as usize;
+    let k = db_query.kmer_size_usize();
     let mut record = crate::io::sequence_stream::SequenceRecord::default();
     let mut service = QueryService::new(db_query);
 

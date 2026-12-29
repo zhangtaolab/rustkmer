@@ -36,6 +36,14 @@ pub(crate) fn detect_sequence_kind(path: &Path) -> ProcessingResult<SequenceKind
 
 /// Execute the count command
 pub fn execute_count(args: &Args) -> ProcessingResult<()> {
+    // Large-k (k > 64) runs on a separate clean path writing the native RKDBK1
+    // container, leaving k <= 64 RKDB v2/v3 behavior and bytes unchanged.
+    if let crate::cli::args::Commands::Count { k, .. } = &args.command {
+        if *k > 64 {
+            return crate::largek::execute_largek_count(args);
+        }
+    }
+
     // Keep any spooled-stdin TempDir guards alive until the entire command (and any
     // background provenance hash workers) has returned; dropped last on function exit.
     let mut stdin_guards: Vec<tempfile::TempDir> = Vec::new();

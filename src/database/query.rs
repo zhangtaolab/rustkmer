@@ -322,6 +322,8 @@ pub enum UnifiedQueryReader {
         info: DatabaseHeader,
         pairs: Vec<(u128, u64)>,
     },
+    /// Memory-mapped zero-load reader for native large-k (`k > 64`) databases.
+    LargeK(crate::largek::LargeKReader),
 }
 
 impl UnifiedQueryReader {
@@ -367,6 +369,7 @@ impl UnifiedQueryReader {
                     crate::database::kff_format::kff_database_header(&kh, pairs.len() as u64);
                 Ok(Self::SortedExternal { info, pairs })
             }
+            DatabaseFileKind::LargeK => Ok(Self::LargeK(crate::largek::LargeKReader::open(p)?)),
         }
     }
 
@@ -377,6 +380,15 @@ impl UnifiedQueryReader {
             Self::Text(r) => r.get_info(),
             Self::ExternalIndex(r) => r.header(),
             Self::SortedExternal { info, .. } => info,
+            Self::LargeK(r) => r.info_header(),
+        }
+    }
+
+    /// Exact k-mer length of the database (handles k=256 which exceeds u8 `kmer_size`).
+    pub fn kmer_size_usize(&self) -> usize {
+        match self {
+            Self::LargeK(r) => r.k(),
+            other => other.get_info().kmer_size as usize,
         }
     }
 
@@ -405,6 +417,20 @@ impl UnifiedQueryReader {
                     .ok()
                     .map(|idx| pairs[idx].1))
             }
+            Self::LargeK(r) => {
+                let k = r.k();
+                if kmer.len() != k {
+                    return Ok(None);
+                }
+                let mut key = match crate::largek::BigKmer::from_acgt_bytes(kmer.as_bytes()) {
+                    Ok(key) => key,
+                    Err(_) => return Ok(None),
+                };
+                if r.canonical() {
+                    key = key.canonical_key(k);
+                }
+                Ok(r.query_key(&key))
+            }
         }
     }
 
@@ -432,7 +458,7 @@ impl UnifiedQueryReader {
                 }
                 Ok(out)
             }
-            Self::SortedExternal { .. } => {
+            Self::SortedExternal { .. } | Self::LargeK(_) => {
                 let mut out = Vec::with_capacity(kmers.len());
                 for k in kmers {
                     let cnt = self.query_kmer(k)?.unwrap_or(0);

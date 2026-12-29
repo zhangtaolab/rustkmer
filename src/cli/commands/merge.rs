@@ -175,6 +175,17 @@ pub struct MergeArgs {
 
 /// Execute merge command
 pub fn execute_merge(args: &MergeArgs) -> Result<()> {
+    // Route large-k (RKDBK1) merges to the dedicated BigKmer merger (which also
+    // rejects mixed large-k / u128 inputs with a clean rc=2 usage error).
+    if args.input.iter().any(|p| {
+        p.is_file()
+            && matches!(
+                crate::database::detect_database_file_kind(p),
+                Ok(crate::database::DatabaseFileKind::LargeK)
+            )
+    }) {
+        return crate::largek::merge_largek_databases(args);
+    }
     if args.compress_blocks {
         if args.format_version == Some(2) {
             return Err(crate::error::ProcessingError::usage(
