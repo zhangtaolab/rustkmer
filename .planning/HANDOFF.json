@@ -1,6 +1,9 @@
 {
   "version": "1.0",
-  "timestamp": "2026-11-18T12:33:27.990Z",
+  "timestamp": "2026-12-30T02:47:51.280Z",
+  "session_id": null,
+  "role": null,
+  "role_id": null,
   "phase": null,
   "phase_name": null,
   "phase_dir": null,
@@ -9,34 +12,115 @@
   "total_tasks": 0,
   "status": "paused",
   "completed_tasks": [
-    {"id": "261118-bhr", "name": "verify-work audit fixes (verify_threads zero-thread race, coverage schemas, deferred items, WINDOWS ledger)", "status": "done", "commit": "2bcfc9b"},
-    {"id": "261118-c2r", "name": "Backlog 999.1: pyo3 build.rs emits extension-module link args", "status": "done", "commit": "78b8542"},
-    {"id": "261118-csg", "name": "Backlog 999.3: correct stale Phase 03 loose-chunk sweep record", "status": "done", "commit": "1d9aaee"},
-    {"id": "261118-d69", "name": "Backlog 999.2: document dev-venv shadowing pitfall + structural guard", "status": "done", "commit": "e324f55"},
-    {"id": "261118-epn", "name": "Refresh .continue-here snapshot after 999.2 closure", "status": "done", "commit": "b0b893f"},
-    {"id": "261118-f80", "name": "Resolve Phase-04 deferred review findings IN-06/07/09", "status": "done", "commit": "1b91b5e"},
-    {"id": "261118-fsk", "name": "Resolve the 8 Phase-09 info-only review findings", "status": "done", "commit": "fcbe3d2"},
-    {"id": "261118-jp1", "name": "Close stale carry-forward records for the resolved CLAUDE.md dataset-line drift", "status": "done", "commit": "cc641d8"},
-    {"id": "261118-n53", "name": "Close the macOS test_verify_threads sample-race flake (peak-observation guard in observe())", "status": "done", "commit": "68b3995"},
-    {"id": "261118-nss", "name": "Planning-directory health diagnostic report", "status": "done", "commit": "1180d9c"},
-    {"id": "261118-o67", "name": "Record W019 scanner registry gap as known tooling bug 3", "status": "done", "commit": "3cd0e0f"},
-    {"id": "261118-op9", "name": "Refresh paused-handoff snapshot to the eight-task session state", "status": "done", "commit": "acb8ac8"},
-    {"id": "261118-oy5", "name": "Milestone-prep consistency check (20 findings; three stale texts repaired)", "status": "done", "commit": "71c8c3f"},
-    {"id": "261118-pja", "name": "Close benchmark-harness WARNING-1 (--stage cli requires and records --pre-gate)", "status": "done", "commit": "7dd2a8f"},
-    {"id": "261118-rkz", "name": "Correct the stale remote-CI claim in STATE.md", "status": "done", "commit": "582d618"},
-    {"id": "261118-s0k", "name": "Close remaining oy5 documentation recommendations (frontmatter desc, snapshot conventions)", "status": "done", "commit": "a165d77"}
+    {
+      "id": "p22-1.0.0",
+      "name": "Phase 22a-d (1.0.0 里程碑): PR #51-#54 合入 dev，含 clean-room .jf/KMC 互操作、zstd/magic 输入、迁移文档契约、L1/A4 验证与 11 物种一致性",
+      "status": "done",
+      "commit": "2f905e7"
+    },
+    {
+      "id": "p23-3-pyo3",
+      "name": "P23-3 Python PyO3 原生补全: algebra/filter_expr/algebra_similarity、PyCounter.save_database(format_version=3)、PyDatabase 全链路释放 GIL、merge 支持 v3，修复 pyo3_mutation_gate 锚点后合入",
+      "status": "done",
+      "commit": "4f29382"
+    },
+    {
+      "id": "p23-2-ntcard",
+      "name": "P23-2 低内存流式近似直方图 (ntCard): histogram --approximate，11 个真实物种 F0 相对误差中位 0.18%/最大 1.28%，固定 RSS ~130 MiB",
+      "status": "done",
+      "commit": "91e2382"
+    },
+    {
+      "id": "p23-1-v3-compressed",
+      "name": "P23-1 压缩态可随机点查 .rkdb v3 与默认切 v3: codec=2 (zlib-blocks + CBlockCache 16 槽缓存)，count/merge 默认 format-version=3，--compress-blocks 参数，本地+Mac Studio 全绿",
+      "status": "done",
+      "commit": "21f964e"
+    },
+    {
+      "id": "p24-optimizations",
+      "name": "P24 剩余优化 1/2/3: --compress-blocks 按桶分批并行转码、histogram --approximate -t/--threads 并行抽样、.jf mmap 二分直读与 .kmc mmap 并行排序解码、v3 输入 SHA-256 与计数重叠、help/防覆盖契约统一",
+      "status": "done",
+      "commit": "90d95a7"
+    },
+    {
+      "id": "p25-parity",
+      "name": "P25 竞品功能补齐: binned_v3 前缀分桶计数引擎(默认计数反超 KMC)与 ARM SHA-256 加速、KFF 读写互操作、纯 Rust BAM/SAM 输入、filter-reads 子命令(kmc_tools filter 等价)、k=65..=256 大 k 引擎(RKDBK1)",
+      "status": "done",
+      "commit": "393253c"
+    },
+    {
+      "id": "p26-optimizations",
+      "name": "P26 剩余优先级 1/2/3: 大 k 单调前缀分桶排序引擎(2.19s vs 旧 16.27s, 27B/键, 自适应 1/2/4/8B 计数宽度且旧 8B 兼容)、filter-reads foldhash+短路提速(1.40s vs KMC 2.29s)、KFF 导出提速(4.95s→1.24s, 字节不变)、非破坏性 --preset kmc|jf",
+      "status": "done",
+      "commit": "7703aab"
+    },
+    {
+      "id": "audit-reports",
+      "name": "多轮竞品功能与性能实测复盘报告更新 (04_competitor_recheck_20261229.md, 02_kmer_tools_comparison_report.md 等 + HTML/PDF)，保存于 /home/forrest/rustkmer_audit_reports/（非 git 仓库）",
+      "status": "done",
+      "commit": null
+    },
+    {
+      "id": "map-codebase",
+      "name": "/gsd-map-codebase 全量 Refresh: 4 个并行 gsd-codebase-mapper 生成 .planning/codebase/ 7 份文档，盖章基线 7703aab 并本地提交 19b0ca0（用户选择 keep_local 暂不推送）",
+      "status": "done",
+      "commit": "19b0ca0"
+    }
   ],
-  "remaining_tasks": [],
+  "remaining_tasks": [
+    {
+      "id": "human-decision-push",
+      "name": "本地 dev 领先 origin/dev 若干 docs 提交（19b0ca0 代码库映射及本次 pause handoff 提交）——是否推送到 origin/dev 待用户决定（用户已选 keep_local）",
+      "status": "not_started"
+    },
+    {
+      "id": "external-release",
+      "name": "外部发布（v1.0.0 tag、GitHub Release、Bioconda/anaconda.org、PyPI）——用户明确要求继续暂缓，未经用户显式授权不得执行",
+      "status": "not_started"
+    },
+    {
+      "id": "optional-perf-followups",
+      "name": "可选后续性能优化（来自 04 报告 §6.3）：大 k 引擎进一步压低峰值内存（如 KMC 式磁盘桶流式处理降低 ~4.2 GiB 峰值）等",
+      "status": "not_started"
+    }
+  ],
   "blockers": [],
   "async_jobs": [],
-  "human_actions_pending": [],
+  "human_actions_pending": [
+    {
+      "action": "决定是否将本地 dev 上未推送的 docs 提交（.planning/codebase/* 与 handoff 文件）push 到 origin/dev",
+      "context": "用户此前在 map-codebase 后选择 keep_local 保持本地不推送；代码仓库工作区完全干净",
+      "blocking": false
+    },
+    {
+      "action": "外部发布授权（v1.0.0 tag / Release / Bioconda / PyPI）",
+      "context": "用户多次明确外部发布继续暂缓，严禁 agent 主动打 tag 或发布包",
+      "blocking": false
+    }
+  ],
   "decisions": [
-    {"decision": "observe() records the peak nonzero thread observation instead of the last one", "rationale": "A macOS sample window that straddles the child's exit can only under-count; the highest observation is the honest monotonic measurement (quick 261118-n53)", "phase": null},
-    {"decision": "--stage cli requires and validates --pre-gate before any measured work", "rationale": "Closes WARNING-1 structurally; a future full-scale CLI run can no longer omit the slice gate (quick 261118-pja)", "phase": null},
-    {"decision": "W019 accepted as an upstream registry gap, not repaired locally", "rationale": "continue-here.md is the live pause/resume artifact; the tool's move/delete advice would break resume, and the registry lives in the global GSD install (quick 261118-nss/o67)", "phase": null},
-    {"decision": "STATE frontmatter current_phase reset deferred to the next milestone init", "rationale": "Phase 14 was NOT EXECUTED; the next /gsd-new-milestone rewrites the phase pointer, so a hand edit now would be overwritten anyway (oy5 F03/F20)", "phase": null}
+    {
+      "decision": "所有 Python 绑定功能一律走 PyO3 原生 #[pyfunction]/#[pyclass] 直接调 Rust crate 内部 API（py.detach 释放 GIL），严禁 subprocess 调 CLI",
+      "rationale": "用户明确要求 python 需要用 pyo3；保持调用开销低且释放 GIL 可并发",
+      "phase": null
+    },
+    {
+      "decision": "压缩块 v3 采用独立 codec=2 (CODEC_ZLIB_BLOCKS) 保留块首键明文在 byte offset 8 + RKIX 目录，平面 v3 codec=0 不变；count/merge 默认切 v3，compact 引擎默认回落 v2",
+      "rationale": "不破坏 v3 codec=0 golden 字节测试与 convert --compress(codec=1) 语义，同时让块二分定位免解压、点查走块缓存",
+      "phase": null
+    },
+    {
+      "decision": "P26 三项优化零新增外部 Rust crate（大 k 用单调前缀分桶 + std sort_unstable，过滤用已有 hashbrown/foldhash，不引 Bloom/sux/gxhash），--preset 非破坏性且不映射 KMC -cs255 饱和",
+      "rationale": "单调前缀桶拼接即全局有序免最终归并；KMC -cs255 是饱和而 --max-count 是删除，盲映射会删高频键；不传 preset 时输出逐字节不变",
+      "phase": null
+    },
+    {
+      "decision": "代码库映射只本地提交不推送（keep_local），所有外部发布继续暂缓",
+      "rationale": "用户在 map-codebase 后主动选择 keep_local，且多次指示外部发布暂缓",
+      "phase": null
+    }
   ],
   "uncommitted_files": [],
-  "next_action": "Run /gsd-new-milestone to define the v2.2 milestone; at init, reset STATE.md current_phase/current_phase_name so the NOT-EXECUTED Phase 14 is not presented as current (oy5 F03/F20).",
-  "context_notes": "Milestone v2.1 is complete and archived. This session was a planning-hygiene run: 16 quick tasks closed every live carry-forward (backlog 999.1-999.3, Phase-04 IN-06/07/09, Phase-09 8 Info findings, the macOS test_verify_threads flake, W019 record, benchmark WARNING-1, remote-CI claim, and the oy5 consistency report). No code work is mid-flight; the tracked tree is clean at HEAD 6d437c2. Health is intentionally degraded by the single known non-repairable W019 warning. The only remaining items are the v2.2+ candidates in the ROADMAP Backlog (MBF-02, PEXT-05) and the two oy5 recommendations noted in the snapshot's Remaining Backlog."
+  "next_action": "无需任何中断中的代码工作：当前工作区干净、无 open PR、无后台 watcher。先与用户确认下一步（例如是否 push 本地 dev 上的 docs 提交 19b0ca0 及 handoff 提交到 origin/dev、是否启动新里程碑规划 /gsd-new-milestone 或大 k 内存进一步优化）；未经用户授权不要推送外部发布内容。",
+  "context_notes": "本仓库 STATE.md frontmatter 仍是 2026-11-18 的 v2.1 归档状态（current_phase 14 未执行、Awaiting next milestone），而实际代码开发近两周一直按竞品对标里程碑 P22→P26 走 GitHub PR 合入 dev（最新远端 dev=7703aab，全部 PR #51-#60 已 merged）。/gsd-map-codebase 刚全量刷新了 .planning/codebase/ 7 份文档（其 ARCHITECTURE/STRUCTURE/CONCERNS 反映的是当前真实代码 HEAD 7703aab，比 STATE.md 新得多），resume 时应优先读 .planning/codebase/ 和 /home/forrest/rustkmer_audit_reports/04_competitor_recheck_20261229.md，不要被 STATE.md 的 v2.1 旧 phase 指针误导。"
 }
