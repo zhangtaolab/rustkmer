@@ -1,239 +1,435 @@
 ---
-last_mapped_commit: 51629b5ea7ed323cfb60ef0be9cab2f30f6a2ed6
-last_mapped_at: 2026-10-18
+last_mapped_commit: 7703aabaf15fbd85fdb013af583fd5c8f3743ec5
+last_mapped_at: 2026-12-30
 ---
-<!-- refreshed: 2026-10-18 -->
-
+<!-- refreshed: 2026-12-30 -->
 # Architecture
 
-**Analysis Date:** 2026-10-18
+**Analysis Date:** 2026-12-30
 
 ## System Overview
 
-rustkmer is a high-performance k-mer counting toolkit delivered through three surfaces that share one core library: a Rust CLI binary (`rustkmer`), a Python native extension (`pyrustkmer` via PyO3), and a reusable Rust library crate (`rustkmer`).
+`rustkmer` is a pure-Rust (zero-C-compiled) k-mer counting, querying, set-algebra, and genome-profiling toolkit. It ships three surfaces over one library crate (`src/lib.rs`, crate name `rustkmer`):
+- A CLI binary `rustkmer` (`src/main.rs`) driven by `clap` (`src/cli/args.rs`, `src/cli/commands/`).
+- A CPython extension module `pyrustkmer` (`pyo3/src/lib.rs`, crate `rustkmer-pyo3` in `pyo3/Cargo.toml`, built by maturin per `pyo3/pyproject.toml`; PyPI distribution name `rustkmer`).
+- A Rust library API (`src/lib.rs` re-exporting `hash::KmerCounter`, `count`, `database`, `algebra`, `profile`, `largek`, etc.).
+
+Keys `k = 1..=64` use right-aligned 2-bit `u128` integers (`k <= 32` also fits `u64`) and `.rkdb` v2/v3 containers. Large k-mers `k = 65..=256` run on a separate `BigKmer([u64; 8])` engine and `RKDBK1` container (`src/largek/`).
 
 ```text
-┌──────────────────────────────────────────────────────────────────────────┐
-│                              Interfaces                                   │
-├───────────────────────────┬──────────────────────┬───────────────────────┤
-│  CLI binary               │  Python extension    │  Debug tools           │
-│  src/main.rs              │  pyo3/src/lib.rs     │  tools/*.rs            │
-│  (clap Parser → commands) │  (#[pyfunction]/     │  (standalone bins)     │
-│                           │   #[pyclass] wrappers)│                       │
-└────────────┬──────────────┴──────────┬───────────┴───────────────────────┘
-             │                         │
-             ▼                         ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│                       Core library crate (`rustkmer`)                     │
-│  src/cli/commands/*  src/hash/  src/kmer/  src/io/  src/database/        │
-│  src/fuzzy/  src/output/  src/memory/  src/config/  src/core/            │
-└────────────┬─────────────────────────────────────────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│  Output: binary .rkdb database files (RKDB format, memory-mapped)        │
-│  text/CSV dumps, TSV/JSON stats                                          │
-└──────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Entry Surfaces                                                              │
+│  CLI: `src/main.rs` (`Args::parse` → `apply_preset` → `execute_command`)     │
+│  Python: `pyo3/src/lib.rs` (`pyrustkmer` pymodule, `py.detach` GIL release)  │
+│  Rust lib: `src/lib.rs`                                                     │
+└──────────────────────┬──────────────────────────────┬───────────────────────┘
+                       │                              │
+                       ▼                              ▼
+┌────────────────────────────────────────┐  ┌──────────────────────────────────┐
+│ Command Handlers `src/cli/commands/`   │  │ PyO3 Wrappers `pyo3/src/`        │
+│ count, query, dump, merge, algebra,    │  │ `PyCounter` (`counter.rs`)       │
+│ convert, filter, filter_reads, fuzzy,  │  │ `PyDatabase` (`database.rs`)     │
+│ prefix, histogram, profile, smudgeplot │  │ `algebra_py`, `fuzzy_query`, ... │
+└───────┬───────────────────────┬────────┘  └──────────┬───────────┬───────────┘
+        │                       │                      │           │
+        ▼                       ▼                      ▼           ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Counting Engines `src/count/` (+ `src/largek/`, `src/hash/`)                 │
+│ - `CountEngine` (`engine.rs` + `pipeline.rs` S1/S2 + `partition.rs`)         │
+│ - Prefix-binned v3 sort-count fast path (`binned_v3.rs`, plain FASTQ → v3)   │
+│ - External budget / bucket executor (`external_memory.rs`, `--memory`/`bucket`)│
+│ - Compact backend (`src/cli/commands/count_compact.rs` + `compact_counter.rs`)│
+│ - Large-k P-bucket suffix sort (`src/largek/count.rs`, `BigKmer`)            │
+│ - In-memory concurrent counter `KmerCounter` (`src/hash/table.rs`, PyO3)     │
+└───────┬─────────────────────────────────────────────────────────────────────┘
+        │ sorted (key, count) pairs
+        ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Database / Storage Layer `src/database/`                                    │
+│ - RKDB v3 codec+index+writer/mmap reader `format_v3.rs` (codecs 0, 1, 2)      │
+│ - RKDB v2 format `format.rs` + `DatabaseQuery` (`query.rs`)                  │
+│ - Unified readers: `reader.rs` (`DatabaseReader` mmap/pread/preload) &       │
+│   `query.rs` (`UnifiedQueryReader` cross-format enum)                       │
+│ - External interop: `jf_format.rs`, `kmc_format.rs`, `kff_format.rs`,        │
+│   `external_index.rs` (`.jf` mmap index); text: `text_reader.rs`             │
+│ - Merge/algebra streams: `streaming_merge.rs`, `prefix_cache_merge.rs`,      │
+│   `src/algebra/exec.rs`; Large-k store: `src/largek/store.rs` (`RKDBK1`)     │
+└───────┬─────────────────────────────────────────────────────────────────────┘
+        ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Domain & IO Services                                                        │
+│ - `src/kmer/` 2-bit encode/decode, canonical, `for_each_window`, SIMD        │
+│ - `src/io/` `SequenceStream` (FASTA/FASTQ/BAM/SAM, gzip/bz2/xz/zstd),        │
+│   `bam.rs` BGZF, `zstd.rs`, `input_specs.rs`, `atomic.rs` AtomicFileWriter   │
+│ - `src/profile/` GenomeScope 2.0 fit + `ntcard.rs` approximate spectrum     │
+│ - `src/smudgeplot/` + `src/report/`; `src/fuzzy/`; `src/core/` metadata     │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Component Responsibilities
 
 | Component | Responsibility | File |
 |-----------|----------------|------|
-| CLI entry | Arg parsing (clap derive), logging init, command dispatch | `src/main.rs` |
-| CLI args | `Commands` enum: Count, Query, Dump, FuzzyQuery, FuzzyQueryBatch, Merge, Stats, PrefixQuery | `src/cli/args.rs` |
-| Command implementations | One `execute_*` function per subcommand (`benchmark.rs` removed; no Benchmark command) | `src/cli/commands/*.rs` |
-| Counter engine | `KmerCounter` — concurrent counting via `CounterTable::{Dense(DashMap<u64,u32>), Wide(DashMap<u128,u32>)}` | `src/hash/table.rs` |
-| Counter support | Count filtering, overflow handling, hash matrix | `src/hash/filtering.rs`, `src/hash/overflow.rs`, `src/hash/matrix.rs` |
-| K-mer encoding | 2-bit encoding, canonicalization, validation, operations | `src/kmer/encoding.rs`, `src/kmer/canonical.rs`, `src/kmer/validation.rs`, `src/kmer/operations.rs` |
-| Sequence I/O | FASTA/FASTQ parsing (MultiGzDecoder for concatenated gzip members), memory-mapped reads, file discovery, compression (flate2/bzip2/xz2) | `src/io/fasta.rs`, `src/io/fastq.rs`, `src/io/mmap.rs`, `src/io/discovery.rs` |
-| RKDB format | Binary database header/format read/write (42-byte header); dense KmerKey storage on merge routes | `src/database/format.rs` |
-| Database index & query | `DatabaseIndex`, `DatabaseQuery`, prefix/suffix query paths | `src/database/index.rs`, `src/database/query.rs`, `src/database/prefix_query.rs`, `src/database/prefix_query_optimized.rs`, `src/database/suffix_query.rs` |
-| Merge engine | Streaming merge, external-sort prefix-cache merge, routing/admission, RAII temp lifecycle + orphan sweep | `src/database/streaming_merge.rs`, `src/database/prefix_cache_merge.rs`, `src/database/merge_config.rs`, `src/database/merge_error.rs`, `src/database/temp_lifecycle.rs` |
-| Fuzzy query | Mutation expansion, wildcards, normalization, perf tuning | `src/fuzzy/query.rs`, `src/fuzzy/expansion.rs`, `src/fuzzy/mutation.rs`, `src/fuzzy/wildcard.rs`, `src/fuzzy/normalization.rs`, `src/fuzzy/performance.rs` |
-| Output | Binary and text writers | `src/output/binary.rs`, `src/output/text.rs` |
-| Memory management | Memory-efficiency helpers/budgets | `src/memory/efficiency.rs` |
-| Config | Config manager (TOML/serde) | `src/config/manager.rs` |
-| Core metadata/monitoring | Database metadata, metrics collector, profiling helpers | `src/core/metadata.rs`, `src/core/monitoring.rs`, `src/core/database/persistence.rs` |
-| Errors | `KmerError`/`ProcessingError` (thiserror), `ProcessingResult` | `src/error.rs` |
-| Python bindings | PyO3 classes: PyDatabase (with `merge` kwargs), PyCounter, PyFuzzyQuery, PyPrefixQuery, etc. | `pyo3/src/lib.rs`, `pyo3/src/database.rs`, `pyo3/src/counter.rs`, `pyo3/src/fuzzy_query.rs`, `pyo3/src/prefix_query.rs` |
-| Debug tools | Standalone canonicalization/database analysis binaries | `tools/debug_canonical_trace.rs`, `tools/analyze_database.rs`, `tools/verify_canonical.rs` |
+| CLI entry & exit codes | Parse `Args`, apply presets, dispatch subcommands, map error chains to exit codes / machine error codes / silent 141 on EPIPE | `src/main.rs` |
+| Library root | Declare public modules, forbid `print_stdout`/`print_stderr`/`dbg!` by default, enforce `panic=unwind` at compile time, re-export `KmerCounter` | `src/lib.rs` |
+| CLI schema & presets | `clap` `Commands` enum, `EngineArg` (`countengine`/`compact`/`bucket`), `PresetArg` (`kmc`/`jf`), `apply_preset()` | `src/cli/args.rs` |
+| Count command orchestration | Preflight flag validation, route large-k / compact / external-memory / bucket / binned-v3 / `CountEngine` paths | `src/cli/commands/count.rs` |
+| Shared counting engine | `CountEngine` sequential + persistent-worker partition pipelines, flush barriers, checked stats, `CountResult` | `src/count/engine.rs` |
+| Parallel chunk pipelines | 8 MiB record-aligned plain FASTA/FASTQ chunk splitting (`read_at` probes), S1 parser→owner-worker push and S2 pull/local-preagg pipelines | `src/count/pipeline.rs` |
+| Prefix-binned v3 fast path | Direct prefix-binned sort-count from plain 4-line FASTQ into canonical RKDB v3 blocks, scratch spill, positional `pwrite` wave commits | `src/count/binned_v3.rs` |
+| External budget engine | Strict `--memory` budget counting: in-RAM fused v3 executor (≥3 GiB) with RSS-adaptive slot spilling and slab external executor (`S_max = 32768`) | `src/count/external_memory.rs` |
+| Compact counting backend | Lock-free compact table counting (`CompactKmerCounter`) with `--size` floor fallback to DashMap, v2-only prefix-bucketed output | `src/cli/commands/count_compact.rs`, `src/hash/compact_counter.rs` |
+| Hash tables & local counts | `KmerCounter` (sharded `DashMap` dense `u64` / wide `u128`), per-worker `LocalKmerCounts` (single-writer hashbrown tables) | `src/hash/table.rs`, `src/hash/local.rs` |
+| k-mer primitives | Right-aligned 2-bit encode/decode (`u64` ≤32, `u128` ≤64), reverse complement, canonicalization, single window extractor `for_each_window`, `SimdKmerEncoder` | `src/kmer/encoding.rs`, `src/kmer/canonical.rs`, `src/kmer/extract.rs`, `src/kmer/simd_encode.rs` |
+| Large-k engine & store | `BigKmer([u64;8])` rolling scanners, P-bucket suffix-sort counter (`SufW<W>`), `RKDBK1` writer and mmap `LargeKReader` | `src/largek/kmer.rs`, `src/largek/count.rs`, `src/largek/store.rs` |
+| RKDB v3 format & codecs | 64B `V3Header`, Meta TLV, `RKIX` index, `V3Writer`, `V3FileReader` mmap validator/prober, codecs 0 (`none`), 1 (`gzip`), 2 (`zlib-blocks`) | `src/database/format_v3.rs` |
+| RKDB v2 format & query | 42-byte fixed header `DatabaseHeader`, `KmerEntry`, `RKDatabase`, legacy `DatabaseQuery` (`BufReader` or preloaded `Vec<KmerEntry>`) | `src/database/format.rs`, `src/database/query.rs` |
+| Unified point query enum | `UnifiedQueryReader` dispatch across v2/v3/text/`.jf`/`.kmc`/`.kff`/`RKDBK1` | `src/database/query.rs` |
+| Reader load-mode abstraction | `DatabaseReader` with `ReaderLoadMode::{Preload, MemoryMapped, Lazy, Pread}`, prefix/fuzzy/pattern query and pair export | `src/database/reader.rs` |
+| Cross-format file sniffing | `resolve_db_kind` / `detect_database_file_kind` → `DatabaseFileKind` (`Binary`, `BinaryV3`, `Text`, `Jellyfish`, `Kmc`, `Kff`, `LargeK`) | `src/database/text_reader.rs` |
+| External DB interop | Jellyfish `.jf` read/write + mmap `JfIndexReader`; KMC `.kmc_pre/.kmc_suf` read (`read_kmc_pairs`); KFF v1 `.kff` read/write | `src/database/jf_format.rs`, `src/database/external_index.rs`, `src/database/kmc_format.rs`, `src/database/kff_format.rs` |
+| Pair streaming & merge | Format-agnostic pair loaders `read_db_pairs_u64*`, external streaming merge, prefix-cache merge, `TempFileManager` | `src/database/pairs_io.rs`, `src/database/streaming_merge.rs`, `src/database/prefix_cache_merge.rs` |
+| Set algebra | AST/parser (`expr.rs`), pure per-key operator kernels (`kernel.rs`), streaming k-way merge executor (`exec.rs`) | `src/algebra/expr.rs`, `src/algebra/kernel.rs`, `src/algebra/exec.rs` |
+| Sequence & alignment IO | `SequenceStream` over FASTA/FASTQ/SAM/BAM, compression magic sniffing, pure-Rust zstd multi-frame, BAM BGZF decoder, input lists/stdin spooling | `src/io/sequence_stream.rs`, `src/io/zstd.rs`, `src/io/bam.rs`, `src/io/input_specs.rs` |
+| Atomic file output | `AtomicFileWriter` staging + rename + `OverwritePolicy` (no-clobber), cleanup on Drop/panic unwind | `src/io/atomic.rs`, `src/database/temp_lifecycle.rs` |
+| Filter/trim/mask reads | `filter-reads` command (KMC-like drop, `--trim` `-t`, `--hard-mask` `-hm`) using reference DB keys and `SequenceStream` | `src/cli/commands/filter_reads.rs` |
+| Genome profiling & ntCard | GenomeScope 2.0 integer-partition / negative-binomial fitting (`fit`, `analysis`), exact/approximate histogram (`histogram`, `ntcard`) | `src/profile/fit.rs`, `src/profile/analysis.rs`, `src/profile/histogram.rs`, `src/profile/ntcard.rs` |
+| Smudgeplot | Coverage-pair counting (`pairs`), SMU I/O (`smu`), fishnet aggregation (`aggregate`), lambda/smudge inference (`inference`), SVG heatmaps | `src/smudgeplot/`, `src/report/smudgeplot.rs`, `src/report/smudgeplot/heatmap.rs` |
+| Fuzzy & pattern query | Hamming mutation generation, `N` wildcard expansion, length normalization, parallel fuzzy query; pattern/prefix/suffix queries in `database` | `src/fuzzy/`, `src/database/pattern.rs`, `src/database/prefix_query.rs` |
+| PyO3 bindings | `pyrustkmer` module registration, `PyCounter` (wraps `KmerCounter` + `CountEngine`), `PyDatabase` (wraps `Arc<DatabaseReader>`), GIL-free closures | `pyo3/src/lib.rs`, `pyo3/src/counter.rs`, `pyo3/src/database.rs` |
 
 ## Pattern Overview
 
-**Overall:** Layered library-first architecture with thin interface adapters (CLI + PyO3) over a shared domain core.
+**Overall:** Layered pipeline architecture with content-sniffed storage backends, strategy-dispatched counting engines, and a single canonical block-sorted container (`.rkdb` v3) as the fixed-point interchange format.
 
 **Key Characteristics:**
-- Library crate (`src/lib.rs`, rlib) holds all logic; `src/main.rs` is only a clap dispatch shell.
-- Parallelism via rayon throughout; concurrent counting via `DashMap` sharded by k-mer width — **dense** `DashMap<u64, u32>` for k ≤ 32 (`MAX_KMER_SIZE_IN_U64`), wide `DashMap<u128, u32>` above; width chosen at `KmerCounter::new()` and hidden behind a `u128`-typed public surface (`src/hash/table.rs:38-40`, `uses_dense_storage()` at `:199`).
-- Binary `.rkdb` persistence with memory-mapped (`memmap2`) read paths and header-only merge routing with a 96 B/k-mer admission model (plan 03-09).
-- Errors: `thiserror` in library (`src/error.rs`), `anyhow` at CLI boundary.
-- PyO3 bindings live in a separate crate (`pyo3/`) that depends on the parent by path — no Python code in the Rust core.
+- **One canonical byte output per format:** All counting paths (sequential `CountEngine`, parallel S1/S2, `--threads 1` vs `--threads N`, `--memory` external engine, and eligible `binned_v3`) target byte-identical sorted RKDB v3 output. Sorting happens before serialization; output bytes never depend on thread scheduling.
+- **Content-based format detection, never extension-only:** Both sequence inputs (`SequenceStream` checks decompressed magic and first non-blank byte `>`/`@`; BAM/SAM via BGZF `BC` magic/extension/SAM header sniffing) and databases (`resolve_db_kind` checks `RKDB` version bytes, `RKDBK1\0\0`, `KMCP`, `KFF`, 9-digit `.jf` header, or `# rustkmer-text v1`) are sniffed from content.
+- **Width-specialized key types without public key enums:** `k <= 32` uses `u64` dense paths, `k = 33..=64` uses right-aligned `u128`, and `k = 65..=256` uses `BigKmer([u64; 8])` on a clean isolated path so wide-key alignment cost is never imposed on small-k counting.
+- **Pure-Rust codecs only (zero C/C++ compiled):** `flate2` with `zlib-rs` (`default-features = false`), `bzip2` (`libbz2-rs-sys`), `lzma-rust2` (xz/LZMA2), `ruzstd` (zstd), and `libc` only for pure FFI declarations (no C build scripts). Enforced by `scripts/ci/check_zero_c.py` (CI job in `.github/workflows/ci.yml`).
+- **Streaming k-way merge for set operations:** Algebra (`src/algebra/exec.rs`), merge (`src/database/streaming_merge.rs`), and large-k merge (`src/largek/count.rs`) consume sorted `(key, count)` iterators with `BinaryHeap` k-way merging rather than loading whole databases into hash maps when streaming applies.
 
 ## Layers
 
-**Interface layer:**
-- Purpose: parse input, dispatch to command handlers, format output
-- Location: `src/main.rs`, `src/cli/`, `pyo3/src/`
-- Contains: clap definitions, `execute_*` functions, PyO3 wrappers and formatters
-- Depends on: all library modules
-- Used by: end users (CLI/Python)
+**1. Entry & Interface Layer:**
+- Purpose: Argument parsing, preset expansion, GIL release, error-to-exit-code / Python-exception translation.
+- Location: `src/main.rs`, `src/lib.rs`, `src/cli/args.rs`, `src/cli/common_args.rs`, `pyo3/src/lib.rs`.
+- Contains: `clap` derive structs, `Commands` enum, `#[pymodule]` and `#[pyclass]` bindings, `classify_error`.
+- Depends on: `src/cli/commands/`, `src/error.rs`, `pyo3/src/*` wrappers.
+- Used by: End users invoking `rustkmer ...` or `import pyrustkmer`.
 
-**Domain logic layer:**
-- Purpose: counting, encoding, querying, merging, fuzzy matching
-- Location: `src/hash/`, `src/kmer/`, `src/database/`, `src/fuzzy/`
-- Depends on: `src/io/`, `src/error.rs`
-- Used by: interface layer, tests, PyO3 crate
+**2. Command / Application Layer:**
+- Purpose: Validate cross-flag invariants, expand/discover input files, pick concrete counting/query/merge strategy, manage atomic output and reports.
+- Location: `src/cli/commands/` (`count.rs`, `count_compact.rs`, `query.rs`, `dump.rs`, `merge.rs`, `algebra.rs`, `convert.rs`, `filter.rs`, `filter_reads.rs`, `fuzzy.rs`, `prefix.rs`, `histogram.rs`, `info.rs`, `stats.rs`, `profile.rs`, `smudgeplot.rs`, `fastq_stats.rs`, `lineage_audit.rs`).
+- Contains: `execute_*` functions returning `ProcessingResult<()>` or `anyhow::Result<()>` (wrapped into `anyhow` in `main.rs`).
+- Depends on: `src/count/`, `src/database/`, `src/largek/`, `src/algebra/`, `src/profile/`, `src/smudgeplot/`, `src/io/`, `src/report/`, `src/lineage.rs`.
+- Used by: `src/main.rs` exclusively (plus tests invoking `execute_*` directly).
 
-**I/O and persistence layer:**
-- Purpose: sequence parsing, RKDB serialization, output writing
-- Location: `src/io/`, `src/output/`, `src/core/database/persistence.rs`
-- Depends on: `src/database/format.rs` (header layout)
-- Used by: domain and interface layers
+**3. Counting Engine Layer:**
+- Purpose: Extract k-mer windows and reduce them to exact counts under thread-count and memory-budget contracts.
+- Location: `src/count/` (`engine.rs`, `pipeline.rs`, `binned_v3.rs`, `external_memory.rs`, `partition.rs`, `batch.rs`, `sorted_write.rs`), `src/hash/` (`local.rs`, `table.rs`, `compact_counter.rs`, `filtering.rs`), `src/largek/count.rs`.
+- Depends on: `src/kmer/extract.rs` (`for_each_window`), `src/kmer/simd_encode.rs`, `src/io/sequence_stream.rs`, `src/database/format_v3.rs` (for direct v3 streaming writers), `src/io/atomic.rs`.
+- Used by: CLI `count` and PyO3 `PyCounter` file-loading (`pyo3/src/counter.rs`).
 
-**Cross-cutting layer:**
-- Purpose: errors, config, monitoring, memory budgets
-- Location: `src/error.rs`, `src/config/`, `src/core/monitoring.rs`, `src/memory/`
-- Used by: everything
+**4. Database / Storage Abstraction Layer:**
+- Purpose: Serialize, validate, mmap/pread/preload, and query sorted k-mer databases; abstract over internal RKDB versions and external formats.
+- Location: `src/database/` (`format_v3.rs`, `format.rs`, `reader.rs`, `query.rs`, `external_index.rs`, `jf_format.rs`, `kmc_format.rs`, `kff_format.rs`, `text_reader.rs`, `pairs_io.rs`, `probe.rs`, `index.rs`, `streaming_merge.rs`, `prefix_cache_merge.rs`), `src/largek/store.rs`.
+- Contains: Format codecs, bucket directory structures, reader backends (`ReaderBackend`), external index readers, merge iterators.
+- Depends on: `memmap2`, `byteorder`, `flate2`, `sha2`, `src/kmer/`, `src/fuzzy/`, `src/io/atomic.rs`.
+- Used by: Query/dump/stats/info/merge/algebra/convert/filter commands and PyO3 `PyDatabase`.
+
+**5. Domain Computation Layer:**
+- Purpose: Format-agnostic domain math and algorithms (algebra AST/kernels, GenomeScope fitting, ntCard sampling, smudgeplot statistics, fuzzy mutation generation).
+- Location: `src/algebra/` (`expr.rs`, `kernel.rs`), `src/profile/` (`model.rs`, `distribution.rs`, `partitions.rs`, `fit.rs`, `optimize.rs`, `analysis.rs`, `ntcard.rs`), `src/smudgeplot/`, `src/fuzzy/` (`mutation.rs`, `wildcard.rs`, `normalization.rs`).
+- Depends on: Standard Rust + `serde`/`serde_json` (AST JSON), `rayon` (where parallel).
+- Used by: Command handlers, report renderers (`src/report/`), and storage readers (`reader.rs` fuzzy methods).
+
+**6. IO & Platform Infrastructure Layer:**
+- Purpose: Streaming decompression/record parsing, atomic file replacement, temp dir lifecycle, system resource probing, logging/monitoring.
+- Location: `src/io/` (`sequence_stream.rs`, `bam.rs`, `fasta.rs`, `fastq.rs`, `zstd.rs`, `input_specs.rs`, `atomic.rs`, `discovery.rs`, `mmap.rs`, `system_info.rs`), `src/memory/`, `src/core/monitoring.rs`, `src/config/`.
+- Depends on: `flate2` (`zlib-rs`), `bzip2`, `lzma-rust2`, `ruzstd`, `libc` (e.g. `posix_fadvise` hints on Linux, cfg-gated), `sysinfo`, `tempfile`.
+- Used by: All upper layers.
 
 ## Data Flow
 
-### Primary Request Path (count)
+### Counting Path Dispatch (`rustkmer count -k K -i ... -o OUT`)
 
-1. `rustkmer count ...` → clap parse → `Commands::Count` dispatch (`src/main.rs`)
-2. `execute_count(&args)` (`src/cli/commands/count.rs`) discovers/reads input files via `src/io/discovery.rs`, `src/io/fasta.rs`/`fastq.rs`/`mmap.rs`
-3. Sequences encoded to 2-bit k-mers, canonicalized (`src/kmer/encoding.rs`, `src/kmer/canonical.rs`)
-4. `KmerCounter::increment` narrows to the dense `u64` width when active and inserts into the sharded DashMap in parallel (rayon) (`src/hash/table.rs:250-263`)
-5. Results persisted as binary `.rkdb` via database format writers (`src/database/format.rs`, `src/core/database/persistence.rs`) or dumped as text (`src/output/`)
+`execute_count` (`src/cli/commands/count.rs:43`) routes in a fixed priority order after `apply_preset()` (`src/cli/args.rs:804`):
 
-### Query Path
+1. **Large-k (`k > 64`):** Immediately delegates to `crate::largek::execute_largek_count(args)` before v2/v3 preflight. See Large-k flow below.
+2. **Preflight validation (v2/v3/compact/memory rules):** `--compress-blocks` implies `format_version = 3` and requires a file output (not `-`); rejects `format_version == Some(2)`, `--engine compact`, `--no-sort` on v3/external, text output on v3/external. `--engine compact` defaults `format_version` to 2 and rejects `--memory` / v3.
+3. **Compact engine (`--engine compact`):** Delegates to `crate::cli::commands::count_compact::execute_count_compact` (`src/cli/commands/count_compact.rs`). Uses `CompactKmerCounter` (`src/hash/compact_counter.rs`) when `k <= 32` and `--size` meets `lsize >= 2k - 32` (`minimal_size_for_compact_floor`); otherwise falls back to sharded DashMap with a stderr warning (or fails when `--strict-engine` is passed). Writes RKDB v2 via prefix-bucketed output.
+4. **External budget / bucket (`--memory SPEC` or `--engine bucket`):** Calls `run_external_budget_count` (`src/count/external_memory.rs`, request builder in `src/cli/commands/count.rs:1345`).
+   - Budget grammar parsed by `parse_memory_size_bytes` (`KiB/MiB/GiB`, `K/M/G` = 1024-based, `KB/MB` = 1000-based, bare bytes, or `N%` of system RAM; minimum `MIN_BUDGET_BYTES = 4 MiB`).
+   - **In-RAM fused v3 executor** (`format_version == 3` file output and `budget >= 3 GiB`): Pass 1 extracts into per-slot `Vec` arrays and sorts in parallel; if `RssAnon > 0.8 * budget`, whole sorted slot runs spill to disk with exact per-range slice indexes. Pass 2/3 processes `2^r_bits` lex ranges in parallel waves, gathers RAM slices and `pread` spill extents, dedups, encodes 512-key v3 blocks, and writes waves in global ascending order straight to the atomic output `Write` handle. Zero intermediate stage files when no spill is needed.
+   - **Slab external executor** (other budgets, v2, stdout, or RAM overflow fallback): Recycles fixed `BLOCK_KEYS = 16384` block pools binned by `p_coarse = min(p, 8)` coarse prefix bits. Pass 2 sorts/dedups each coarse bin and stages v3 blocks (or `(key, count)` pairs); Pass 3 assembles the atomic v3 file (or streams v2/v3 stdout). Recursive median split keeps every leaf bucket `<= S_MAX_LEAF_KEYS = 32768` unique keys (`MAX_SPLIT_DEPTH = 24` cap).
+5. **Prefix-binned v3 fast path (`binned_v3`):** For `EngineArg::Countengine`, `format_version == 3` file output, and eligible plain uncompressed 4-line FASTQ inputs, `try_execute_binned_v3_count` (`src/cli/commands/count.rs:690`) calls `try_binned_v3_into_file` (`src/count/binned_v3.rs`).
+   - Pass 1 parses record-aligned 8 MiB chunks in `N` scoped OS threads, routing raw `u64` keys into `2^p_coarse` coarse prefix bins (`p_coarse <= 8`, `p_coarse <= prefix_bits_for_k(k)` so each v3 bucket lies wholly inside one coarse bin). Live raw `u64` buffers are budgeted (`LIVE_KEY_BUDGET_TOTAL = 96 * 1024 * 1024` keys); exceeding budget spills positional `u64` runs to scratch files.
+   - Pass 2 sorts each coarse bin in place (pdqsort-style), run-length counts equal keys with checked `u64`, applies `CountFilter`, and encodes canonical v3 blocks via `encode_v3_block_pairs`.
+   - Bounded waves `pwrite` encoded bin bytes to disjoint file offsets, then worker 0 (main thread) writes `RKIX` index, `V3Header`, and Meta TLV via `write_v3_index_header_meta` and atomically commits.
+   - On ineligibility or pre-commit input surprise, returns `BinnedAttemptError::Fallback` → `try_execute_binned_v3_count` returns `Ok(false)` with **zero committed output bytes**, and `count.rs` falls through to `CountEngine` from scratch. Non-fallback errors return `BinnedAttemptError::Proc` (hard failure).
+6. **Shared `CountEngine` (default fallback for all `k <= 64` in-memory counting):**
+   - Producer reads records via `SequenceStream` (`src/io/sequence_stream.rs`), sniffs format via `detect_sequence_kind` (`src/cli/commands/count.rs:31`).
+   - For uncompressed plain FASTA/FASTQ ≥ 4 MiB (`MIN_PARALLEL_FILE_BYTES`), `src/count/pipeline.rs` attempts record-boundary-aligned byte chunking (`PARALLEL_CHUNK_BYTES = 8 MiB`, `S2_PULL_CHUNK_BYTES = 2 MiB` for S2 pull):
+     - **S1:** Multiple parser threads extract keys with `SimdKmerEncoder` (`k <= 32`) or `u128` `for_each_window` (`k = 33..=64`) and push partition-tagged batches into bounded queues owned by single-writer partition workers (`LocalKmerCounts` hashbrown tables). Backpressure via `InFlightLimiter` (`MAX_IN_FLIGHT_KEYS = 6 * 1024 * 1024`) and `BatchVecPool` recycling.
+     - **S2:** Workers pull atomic chunk indices, pre-aggregate locally in L2-sized `hashbrown` maps (`S2_LOCAL_AGG_CAP = 65536`), and send partition delta batches (`CountBatch::DenseAdd` / `WideAdd`) to owning workers — no CAS contention on shared tables.
+     - If boundary alignment fails (multiline FASTQ or oversized record), `pipeline.rs` returns `Ok(None)` **before sending any batch**, falling back cleanly to sequential `SequenceStream` record streaming on persistent workers.
+   - `threads == 1` (`src/count/engine.rs`): Caller thread increments directly into `LocalKmerCounts` partition tables (`partition_of(key, layout)` in `src/count/partition.rs` guarantees each key maps to exactly one partition and one worker). No channels, no workers, no locks.
+   - `threads > 1`: Exactly `N` named OS threads `rustkmer-count-{i}` (never rayon tasks for blocking `recv`) own disjoint partition ranges and bounded `sync_channel` queues (`DEFAULT_QUEUE_BATCHES = 8` batches of `DEFAULT_KEYS_PER_BATCH = 4096` keys). At file boundaries, producer flushes non-empty buffers and sends `CountBatch::Flush { token }`; FIFO ordering guarantees the matching `WorkerStat::Flush` ack reflects all prior batches for exact `FileStats`.
+   - Output reduction: `CountResult::into_dense_tables` / `into_dense_pairs_u64` sorts keys and writes via `src/count/sorted_write.rs` (`write_sorted_dense_v3` / `write_sorted_dense_v2`) or streams v3 blocks directly, atomically committed through `AtomicFileWriter`.
 
-1. `rustkmer query` args validated first (`validate_query_args`, `src/cli/commands/query.rs`, invoked early in `src/main.rs`)
-2. `execute_query` memory-maps the `.rkdb`, builds `DatabaseIndex` (`src/database/index.rs`)
-3. Lookup via `DatabaseQuery` (`src/database/query.rs`); prefix queries route through `src/database/prefix_query.rs` / `prefix_query_optimized.rs`; suffix through `src/database/suffix_query.rs`
-4. Results formatted by `src/output/text.rs`
+### Large-k (`k = 65..=256`) P-Bucket Suffix-Sort Flow
 
-### Merge Path
+1. `src/largek/count.rs::execute_largek_count` rejects unsupported combinations with `ProcessingError::usage` (exit 2): `-o -` stdout, `--engine compact`, `--engine bucket` / `--memory`, `--format-version 2`, `--compress-blocks`.
+2. `count_largek_paths` → `count_binned_dispatch`:
+   - Chooses `p_bits` via `choose_prefix_bits` (default target `DEFAULT_PREFIX_BITS = 14`, scaled by input byte volume so bucket suffix arrays fit cache/RAM budgets).
+   - Scans records via `RollingBigKmerScanner` (`src/largek/kmer.rs`) into `2^p_bits` prefix buckets, storing only the compact suffix `SufW<W>` (`[u64; W]` where `W = ceil((2*k - p_bits)/64)` dispatched const-generically for `W = 2..=8`, minimum `W = 2`) — avoids storing full 64-byte `BigKmer` keys per occurrence.
+   - Partitions buckets across `threads` workers; each bucket sorts its `SufW<W>` suffix array and run-length counts equal suffixes, reconstructing full `BigKmer` via `key_from_suffix`.
+   - Emits concatenated sorted unique `(BigKmer, u64)` records after `CountFilter`.
+3. Serialization (`src/largek/store.rs`): Writes `RKDBK1` (`LARGEK_MAGIC = *b"RKDBK1\0\0"`, `LARGEK_HEADER_LEN = 24`) atomically via `write_largek_db` / `write_largek_db_bodies`.
+   - Header byte 12 stores `count_width` chosen adaptively by `count_width_for_max(max_count)` (`1`, `2`, `4`, or `8` bytes LE; header byte `0` is interpreted as legacy `8`).
+   - Each fixed-stride record is `kb = ceil(2k/8)` big-endian key bytes followed by `count_width` little-endian count bytes, sorted strictly ascending by key.
+4. Merge of large-k DBs goes through `merge_largek_databases` (invoked from `src/cli/commands/merge.rs:187`), doing multi-way `BinaryHeap` merge over `LargeKReader::for_each` streams.
 
-1. `rustkmer merge` → `execute_merge` (`src/cli/commands/merge.rs`)
-2. Route chosen from the 42-byte header only (no full load) with a 96 B/k-mer admission model (`src/database/merge_config.rs`); `MergeMode` options `auto`/`memory`/`streaming` mirror the CLI `--merge-mode` flag
-3. Either streaming merge (`src/database/streaming_merge.rs`) or external-sort prefix-cache merge (`src/database/prefix_cache_merge.rs`), running inside a process-unique RAII temp subdir (`src/database/temp_lifecycle.rs`)
-4. Temp cleanup is two-layered (D-06): RAII `TempDir` for normal exits/unwinding tests, plus `sweep_stale_merge_dirs()` on the next merge for abort/SIGKILL/power-loss orphans (release profile is `panic = "abort"`, so `Drop` does not run) — the `rustkmer-merge-` prefix (`MERGE_TEMP_PREFIX`) is the sweep's load-bearing selector
+### Query Paths (`mmap` / `pread` / `preload`)
 
-### Python API Flow (merge)
+There are **two** high-level reader types in `src/database/` — pick deliberately (see Anti-Patterns):
 
-1. `pyrustkmer.PyDatabase.merge(databases, output, *, max_memory=None, merge_mode="auto")` (`pyo3/src/database.rs:1370-1375`)
-2. `merge_mode` validated at the Python boundary against `VALID_MERGE_MODES` (`auto`, `memory`, `streaming`); `max_memory` parsed via `rustkmer::cli::commands::merge::parse_memory_size` (`pyo3/src/database.rs:1395-1414`)
-3. Delegates to the same bounded core the CLI uses (`RKDatabase::merge_databases_to_path`) — output written directly, never fully materialized in memory
+**A. `UnifiedQueryReader` (`src/database/query.rs:314`) — cross-format point-query facade (CLI query/filter):**
 
-**State Management:**
-- Counting state is the `KmerCounter` DashMap (interior mutability, rayon-safe). Databases are immutable files once written; queries operate on memory maps. No global mutable singletons.
+1. Calls `resolve_db_kind(p, db_format)` (`src/database/text_reader.rs`) to classify content into `DatabaseFileKind`.
+2. Variant selection in `UnifiedQueryReader::open_with_format`:
+   - `Binary` (RKDB v2): `UnifiedQueryReader::Binary(DatabaseQuery::open(p, preload)?)` (`src/database/query.rs:18`). `preload == true` reads all `KmerEntry` into `cached_entries: Vec<KmerEntry>` for in-memory binary search; `preload == false` seeks/reads through `BufReader<File>` per query (binary search via seek offsets). Neither v2 `DatabaseQuery` path uses mmap — mmap for v2 lives in `DatabaseReader`.
+   - `BinaryV3` (RKDB v3): `UnifiedQueryReader::BinaryV3(Box<V3FileReader::open(p)?)`. `V3FileReader` memory-maps the whole file read-only, validates header/TLV/bucket directory/block offsets at open (`parse_v3_structure` / `validate_v3_slice`), and answers point queries via bucket `RKIX`/prefix lookup + `probe_str` binary search inside decoded blocks. Only uncompressed `codec = 0` (`CODEC_NONE`) is mmap-queryable; `codec = 1` (`CODEC_GZIP`) is rejected with exit code 4 and message telling the user to run `rustkmer convert --decompress` (`src/database/format_v3.rs:904`). `codec = 2` (`CODEC_ZLIB_BLOCKS`) is accepted by `V3FileReader` and decompresses the selected 512-key block on demand (never decompressing the whole file).
+   - `Text`: `TextDbReader::from_file` (`src/database/text_reader.rs`) → `UnifiedQueryReader::Text`.
+   - `LargeK`: `LargeKReader::open` (`src/largek/store.rs`) → `UnifiedQueryReader::LargeK` — mmap'd `RKDBK1` with a 12-bit prefix lookup table (`PREFIX_LUT_BITS = 12`, 4096 entries) bounding binary search to the key's prefix slice (`query_key`).
+   - `Jellyfish` (`.jf`): **mmap index first, full decode fallback**:
+     1. Tries `JfIndexReader::open(p)` (`src/database/external_index.rs`). On success returns `UnifiedQueryReader::ExternalIndex(ExternalIndexReader::Jf(r))` — **zero full-file load**. It memory-maps the `.jf` file and binary-searches `pos = matrix1.times(key) & (size - 1)` over `(pos, key)` sorted records, scanning only the short equal-`pos` run. `open` validates `(pos, key)` monotonicity on a uniform sample and returns `Err` if `matrix1`/`size` are missing or order is non-monotonic.
+     2. On `JfIndexReader::open` failure, falls back to `jf_format::read_jf_pairs(p)` (full sequential decode into `Vec<(u128, u64)>`) wrapped as `UnifiedQueryReader::SortedExternal { info, pairs }` and binary-searched per query.
+   - `Kmc` (`.kmc_pre` / `.kmc_suf`): **parallel mmap decode to sorted Vec, then binary search** (not the LUT mmap index — note `external_index.rs` module doc mentions KMC LUT indexing, but `ExternalIndexReader` at `src/database/external_index.rs:254` currently only has the `Jf` variant):
+     1. `UnifiedQueryReader` calls `kmc_format::read_kmc_pairs(p)` directly.
+     2. `read_kmc_pairs` (`src/database/kmc_format.rs:301`) reads the prefix LUT from `.kmc_pre` via positional read (`read_exact_at` at byte offset `12`), then **memory-maps `.kmc_suf`** (`MmapOptions::new().map(&suf_file)`) and walks fixed-size `rec_size = suf_size + counter_size` records as contiguous byte slices with zero per-record `read()` syscalls (replacing per-record 10–20 byte reads).
+     3. It combines `lut_prefix_len` prefix bits from the LUT cursor with suffix bytes (`suf_bits`) into right-aligned `u128` internal keys, filters by header `min_count`/`max_count` and `cnt != 0`, then runs rayon `pairs.par_sort_unstable_by_key(|p| p.0)` plus in-place adjacent compaction summing duplicate counts with `checked_add` (KMC LUT buckets are non-overlapping and sorted within buckets, but this pass canonicalizes KMC1/unsorted layouts to strictly ascending unique keys).
+     4. Wraps `(pairs, info)` as `UnifiedQueryReader::SortedExternal` and answers `query_kmer` via `binary_search_by_key` (canonicalizing query key first if `info.canonical`).
+   - `Kff` (`.kff`): `kff_format::read_kff_pairs(p)` decodes KFF `'r'` blocks (using rayon `par_sort_unstable_by_key` for parallel-sorted KFF sections) into `SortedExternal { info, pairs }` binary search.
+   - Batch queries (`query_multiple`): `BinaryV3` (`probe_str` loop, missing → `0`), `ExternalIndex`, `Text` use dedicated per-reader loops; others loop `query_kmer` mapping `None` to `0` in the `Vec<(String, u64)>` return (contrast `DatabaseReader`/`query_kmer` which distinguishes `None`).
+
+**B. `DatabaseReader` (`src/database/reader.rs:92`) — explicit-load-mode reader for RKDB v2/v3 (and pair-loaded `.jf`/`.kmc`/`.kff`) with rich prefix/fuzzy/pattern queries (PyO3):**
+
+- Supported inputs for `DatabaseReader::open_with_mode` (`src/database/reader.rs:234`): `BinaryV3` (`open_v3`), `Binary` (`open_v2`), and external `Jellyfish`/`Kmc`/`Kff` — the latter three decode all pairs via `read_jf_pairs`/`read_kmc_pairs`/`read_kff_pairs` into `ReaderBackend::SortedPairs(Vec<(u128, u64)>)` (sorted in-memory binary search, no mmap on the external container). `DatabaseFileKind::Text` is rejected with a hint to use `TextDbReader`; `DatabaseFileKind::LargeK` is rejected with `usage` pointing to `UnifiedQueryReader`.
+- `ReaderLoadMode` variants (`src/database/reader.rs:51`):
+  - `Preload`: Copies the v3 data section (`data_offset..index_offset`) into `preloaded_bytes: Vec<u8>` (or all v2 records into memory for v2); queries read byte slices from RAM with no page faults or mmap lookups at query time.
+  - `MemoryMapped` / `Lazy`: Serves queries from the read-only `Mmap` pages of `V3FileReader` / v2 mmap (`ReaderBackend::V3Mmap` or v2 `ReaderBackend` with `mmap: Some(Mmap)`). `Lazy` and `MemoryMapped` share the mmap byte-supply path (lowest upfront copy; OS demand-paging governs residency).
+  - `Pread`: For uncompressed `codec=0` v3, **drops the `Mmap` handle entirely** (`drop(mmap)` in `open_v3`, `src/database/reader.rs:299`) and uses `ReaderBackend::V3Pread { file, meta: V3PreadMeta }` with positional `read_at` (`std::os::unix::fs::FileExt`) / `seek_read` (Windows `FileExt`) to read only the target block header/key/count byte spans — zero mmap VMA reservation, safe for huge DBs or concurrent multi-process random probes without mapping pressure. For `codec=2` (`CODEC_ZLIB_BLOCKS`) or v2, `Pread` falls through to the mmap path (guard at `src/database/reader.rs:283`).
+- Provides richer query surface than `UnifiedQueryReader`: `query_encoded(u128)`, `query_kmer`, `query_prefix` / `query_prefix_stream`, `query_pattern` (`src/database/pattern.rs`), `fuzzy_query` (`src/fuzzy/`), `for_each_entry`, `for_each_entry_range`, `for_each_page`, `dump_pairs`, plus atomic `IndexStatsAtomic` probe statistics.
+- PyO3 `PyDatabase` (`pyo3/src/database.rs:524`) holds `Arc<DatabaseReader>` (opened inside `py.detach`), maps Python `LoadMode` onto `ReaderLoadMode`, and releases the GIL (`py.detach`) on point, batch, prefix, fuzzy, merge, and export operations.
+
+### RKDB v3 Codecs and Block Layout (`src/database/format_v3.rs`)
+
+- Physical layout: fixed 64-byte `V3Header` (magic `RKDB`, version `3` LE at bytes `4..6`, `codec` byte at offset `10`) → Meta TLV block (`V3Metadata`: creation parameters, input SHA-256 digests via `V3InputDigest`, tool version/provenance, input file hashes) → 512-key default blocks (`DEFAULT_BLOCK_KEYS = 512`) organized into prefix buckets (`V3BucketEntry`, bucket prefix bits via `prefix_bits_for_k(k)` and `bucket_id_of`) → `RKIX` bucket/block index (`index_offset`) at tail. Keys inside blocks are lexicographically sorted and prefix/delta encoded; counts use adaptive `count_width` (1/2/4/8 bytes) or varint encoding depending on codec.
+- Codec `0` (`CODEC_NONE`): Uncompressed blocks. Canonical fixed-point format: any thread count, budget executor, or `convert --decompress` produces byte-identical `codec=0` files. Directly mmap-queryable.
+- Codec `1` (`CODEC_GZIP`): Whole-file gzip archive of a complete `codec=0` v3 byte stream (`write_gzip_archive_from_file`), outer header records uncompressed size and SHA-256 so `decompress_gzip_archive_to_file` / `decompress_gzip_archive_to_memory` verify integrity and restore byte-identical `codec=0` files. Treated as an archival transport format only — point query/dump/stats/mmap open reject it with exit code 4 until decompressed via `rustkmer convert --decompress`.
+- Codec `2` (`CODEC_ZLIB_BLOCKS`): Per-block compression (`V3CompressedBlockWriter`, `--compress-blocks` or `convert --compress-blocks`). Each 512-key block body is independently prefix-delta + count varint/LE encoded and zlib-deflated (`flate2` `zlib-rs`, level 3), with `block_rel_offsets` indexing physical block spans. Directly point-queryable (`probe_str` decompresses only the probed block) without full-file decompression. Note: `DatabaseReader` with `ReaderLoadMode::Pread` uses the mmap backend for codec 2.
+
+### Database Conversion & Merge (`convert`, `merge`)
+
+- `convert` (`src/cli/commands/convert.rs`):
+  - Reads source pairs/info via `src/database/pairs_io.rs` (`read_db_pairs_u64_with_format`, `read_db_summary_info_with_format`) supporting RKDB v2/v3, text, `.jf`, `.kmc`, and `.kff` (via `resolve_db_kind` / `DbFormatArg`).
+  - Converts between RKDB v2 (`--format-version 2`), canonical RKDB v3 (default / `--format-version 3`, via `write_v3_sorted_to_file*`), gzip v3 archive (`--compress`), decompressed v3 (`--decompress` via `decompress_gzip_archive_to_file`), per-block compressed v3 (`--compress-blocks`), Jellyfish `.jf` (`write_jf_file`), and KFF `.kff` (`write_kff_file`). KMC output is intentionally **not** written by rustkmer 1.0.0 (`src/database/kmc_format.rs:9` doc: users export `.rkdb`/text/KFF and convert with official `kmc_tools`).
+- `merge` (`src/cli/commands/merge.rs`):
+  - Routes `k > 64` databases to `merge_largek_databases` (`src/largek/count.rs`).
+  - For `k <= 64`, supports external streaming merge (`src/database/streaming_merge.rs` `ExternalMerger` / `StreamingMergeIterator` / `DatabaseStreamIterator`, `BinaryHeap` k-way merge of sorted runs) and external sort/prefix-cache merge (`src/database/prefix_cache_merge.rs` `ExternalSortMerger`) configured by `MergeStrategy` / `MergeConfig` (`src/database/merge_config.rs`).
+  - Temp directories use process-unique `tempfile::TempDir` under `rustkmer-merge-*` managed by `src/database/temp_lifecycle.rs` for RAII cleanup even on error/panic unwind.
+
+### Set Algebra Flow (`src/algebra/`)
+
+1. `src/cli/commands/algebra.rs` parses expression strings (`parse_expr`, `parse_filter_expr` in `src/algebra/expr.rs`) or JSON (`Expr::from_json_str`) into an `Expr` tree (`NaryOp`: union/intersection/difference/etc., `UnaryOp` with count threshold/scale/clamp params, `LabelOp` for multi-label sets, `SimilarityMetric` for Jaccard/etc.). Static validation enforces `MAX_AST_DEPTH`, `MAX_NARY_INPUTS`, `MAX_LABEL_SAMPLES`, non-negative/non-zero parameter rules (`Expr::validate_static`).
+2. `src/algebra/exec.rs` (`execute_to_path`, `evaluate_to_sorted_vec`, `evaluate_with_loader`, `compute_similarity`) evaluates AST nodes by **streaming sorted merge joins** over leaf database streams (opened through `pairs_io` / `DatabaseStreamIterator`, reusing `UnifiedQueryReader`/`DatabaseReader` where label sampling requires random probes), combining sorted runs with `BinaryHeap` k-way cursors. Pure single-key math is isolated in `src/algebra/kernel.rs` (`eval_unary`, `eval_nary`, `eval_label_nary_bits`, `SimilarityStats`), so adding an operator means adding AST variant + parser name + pure kernel + k-way stream branch, with golden tests in `tests/algebra_*_tests.rs` and spec `docs/algebra-semantics-spec.md`.
+3. Output streams to an atomic RKDB v2/v3 or text file via `OutputConfig`; label evaluation produces `LabelEvalResult`. Semantics frozen by `rustkmer-algebra-semantics-v1` (`docs/algebra-semantics-spec.md`).
+
+### Filter-Reads, Fuzzy, and Smudgeplot Flows
+
+- **`filter-reads` (`src/cli/commands/filter_reads.rs`)**: No `src/filter_reads.rs` exists — implementation lives entirely in the command module (unit tests in `tests/bam_sam_and_filter_reads_tests.rs`).
+  - Loads reference keys from `.rkdb` (v2/v3), `.jf`, `.kmc`, or `.kff` into `RefKeys` (`src/cli/commands/filter_reads.rs:160`) using foldhash sets (`foldhash::fast::RandomState`) filtered by `--db-min-count`/`--db-max-count`. Inherits default `k` and `canonical` from reference DB header unless overridden by `-k` / `-C` / `--no-canonical`.
+  - Streams input reads via `SequenceStream` (supporting FASTA/FASTQ, `.gz`/`.bz2`/`.xz`/`.zst` compressed, `.bam`, `.sam`). Only `ACGT` windows count as valid.
+  - Three mutually exclusive modes: default drop (`--min-kmers` / `--max-kmers` as fraction `<1.0` of `floor(n_windows * cutoff)` or absolute count `>=1`), `--trim` (KMC `-t`: truncate to `first_invalid + k - 1`, drop zero-valid-stub reads), and `--hard-mask` (KMC `-hm`: set bases covered by invalid windows to `N`, preserve quality, keep all reads).
+  - Writes atomically via `AtomicFileWriter` (with `GzEncoder` wrapper when output ends in `.gz`), honoring `--no-clobber` (exit 3).
+- **Fuzzy query:** `src/fuzzy/` builds mutation/wildcard expansions (`mutation.rs` Hamming-distance substitutions bounded by `max_mutations`, `wildcard.rs` `N` expansion bounded by `max_variants`, `normalization.rs` query length normalization). Execution runs either against a file via `FuzzyQueryEngine` (`src/fuzzy/query.rs`, `src/fuzzy/expansion.rs`, `src/fuzzy/performance.rs` batching/parallelism) or directly against an open `DatabaseReader` via `DatabaseReader::fuzzy_query` (`src/database/reader.rs:1281`). Surfaces: CLI `fuzzy` and `fuzzy-query-batch` (`src/cli/commands/fuzzy.rs`, note `main.rs` converts inline `Commands::FuzzyQuery`/`FuzzyQueryBatch` enum fields into `FuzzyQueryArgs`/`FuzzyQueryBatchArgs`), PyO3 `PyFuzzyQuery` (`pyo3/src/fuzzy_query.rs`).
+- **Smudgeplot:** `src/smudgeplot/pairs.rs` extracts coverage pairs from RKDB or sequence inputs; `src/smudgeplot/smu.rs` reads/writes 3-column `.smu` tables; `src/smudgeplot/aggregate.rs` builds the fishnet grid and local aggregation/reannotation; `src/smudgeplot/inference.rs` estimates lambda and calls smudges. CLI `src/cli/commands/smudgeplot.rs` renders SVG heatmaps/reports through `src/report/smudgeplot.rs`, `src/report/smudgeplot/heatmap.rs`, and `src/report/svg.rs`.
+
+### BAM / SAM Input Flow (`src/io/`)
+
+- `SequenceStream::open` (`src/io/sequence_stream.rs:240+`) checks extension (`.bam`, `.sam`) and magic bytes (`has_bgzf_bc_magic` — gzip FEXTRA with `BC` subfield — for BAM; SAM `@` header / alignment column pattern for SAM) before choosing a backend:
+  - **BAM:** `BamReader` (`src/io/bam.rs`) wraps `flate2::read::MultiGzDecoder` (pure-Rust `zlib-rs` backend) to stream BGZF members without loading decompressed BAM into memory. Validates `BAM\x01` magic, reads reference dictionary, and iterates `block_size`-prefixed records. Skips unmapped/secondary/supplementary flags (`(flag & 0x0900) != 0` plus unmapped check — see `src/io/bam.rs:282`), decodes packed 4-bit SEQ nibbles (`=ACMGRSVTWYHKDBN`), reverse-complements bases for reverse-strand alignments (`flag & 0x10`, `src/io/bam.rs:318`) to emit forward reference-strand sequences consistent with KMC `-fbam`. Currently extracts full `SEQ` (CIGAR bounds validated at `src/io/bam.rs:272` rather than CIGAR-clipping bases; aligned-section counting therefore follows KMC `-fbam` record inclusion semantics verified against KMC 3.2.4).
+  - **SAM:** Handled in `src/io/sequence_stream.rs` — skips `@` header lines, parses tab-separated alignment fields, applies equivalent flag filtering and reverse-strand reverse-complementing, reuses `bam_scratch` buffers to avoid per-record allocation.
+- Compression detection for FASTA/FASTQ uses magic bytes via `CompressionType` (`src/io/fastq.rs`) and pure-Rust decoders: gzip (`flate2`), bzip2 (`bzip2`), xz/LZMA (`lzma-rust2`), zstd (`src/io/zstd.rs` over `ruzstd` supporting multi-frame, skippable frames, and trailing garbage checks). Filenames/extensions may lie (tested by `tests/fixtures/input_formats/` disguised-extension fixtures).
+- Input expansion (`src/io/input_specs.rs::expand_inputs`) resolves `-i` tokens, `--file-list` files (whitespace/newline separated, `#` comment lines ignored), and `-` stdin (at most one `-` across all inputs; stdin spooled into a `tempfile::TempDir` whose `stdin_guard` must stay alive until counting finishes).
+
+### PyO3 Call Flow (`pyo3/src/`)
+
+1. `pyrustkmer` module init (`pyo3/src/lib.rs`) registers classes and functions `algebra`, `algebra_similarity`, `filter_expr` (in `pyo3/src/algebra_py.rs`), plus `__version__` (deliberately added via `m.add` so maturin shim star-import exports it; `pyo3/tests/test_version.py` uses it to detect stale `.so` builds).
+2. `PyCounter` (`pyo3/src/counter.rs`) wraps `rustkmer::KmerCounter` (`src/hash/table.rs`).
+   - File ingestion (`add_from_fasta` / `add_from_fastq`) converts Python args to owned `String`/`usize` before calling `py.detach(move || count_file_into_counter(...))` which drives the **shared `CountEngine`** (`src/count/engine.rs`) and merges results into the counter. GIL is never held while rayon or worker threads run (rayon workers have no GIL access).
+   - Single-kmer `increment` and short-string `add_sequence` deliberately keep the GIL (sub-millisecond; `py.detach` overhead would dominate — documented in `pyo3/src/counter.rs:246,300`).
+   - `save_database` sorts and writes v2/v3 inside `py.detach`; `pyo3/tests/test_save_database_byte_identity.py` pins Python-saved DB byte identity with CLI output.
+3. `PyDatabase` (`pyo3/src/database.rs`) wraps `Arc<DatabaseReader>` (no divergent private `BTreeMap` copy), so Python queries share the exact `DatabaseReader` semantics and concurrency. All read-heavy or write-heavy methods release the GIL with `py.detach`. `pyo3/tests/test_v3_algebra_gil.py` and `test_counter_concurrency.py` enforce multi-threaded GIL behavior.
+4. Both `src/lib.rs` and `pyo3/src/lib.rs` emit `compile_error!` when built with `panic = "abort"`, and `[profile.release]` in `Cargo.toml` sets `overflow-checks = true` and leaves panic strategy as `unwind` so Rust panics become catchable `pyo3_runtime.PanicException` and atomic writers clean up staging files on unwind.
 
 ## Key Abstractions
 
-**KmerCounter:**
-- Purpose: thread-safe k-mer counter, the central domain object
-- Examples: `src/hash/table.rs` (re-exported from `src/lib.rs` as `pub use hash::KmerCounter`)
-- Pattern: `CounterTable` enum — `Dense(DashMap<u64, u32>)` for k ≤ 32, wide `DashMap<u128, u32>` otherwise; width internal, API typed `u128`; `narrow_to_dense` asserts the narrowing invariant (threat T-03-09 tamper checks in `tests/dense_proptest_tests.rs`)
+**`CountEngine` / `EngineConfig` / `CountResult`:**
+- Purpose: Uniform counting pipeline contract over record streams independent of thread count.
+- Examples: `src/count/engine.rs`, `src/count/batch.rs` (`CountBatch`), `src/count/partition.rs` (`PartitionLayout`, `partition_of`, `mix64`).
+- Pattern: Single producer + single-owner hash-partition tables (partitioned actor model). `PartitionLayout` maps hash partitions to `0..N` workers via `worker_range`.
 
-**RKDB database format:**
-- Purpose: on-disk k-mer storage shared by CLI and Python API
-- Examples: `src/database/format.rs` (`DatabaseHeader`, `DatabaseFormat`), `src/database/index.rs` (`DatabaseIndex`)
-- Pattern: fixed 42-byte header + indexed payload, read via mmap; merge routes use dense `KmerKey` storage
+**`SequenceStream` / `SequenceRecord`:**
+- Purpose: Unified streaming record iterator across FASTA, FASTQ, BAM, SAM and all supported compressions without materializing files.
+- Examples: `src/io/sequence_stream.rs` (`SequenceFormat::{Fasta, Fastq}`, `SequenceRecord`), `src/io/bam.rs` (`BamReader`).
+- Pattern: Pull-based iterator (`next_record` style) with scratch buffer reuse and checked window-skipping stats.
 
-**Merge strategies:**
-- Purpose: combine databases under memory budgets
-- Examples: `src/database/streaming_merge.rs`, `src/database/prefix_cache_merge.rs` (`ExternalSortMerger`)
-- Pattern: strategy selection via `MergeConfig`/`MergeStrategy`/`MergeStats` (`src/database/merge_config.rs`) with header-only routing
+**`for_each_window` (single window extractor):**
+- Purpose: One canonical sliding-window implementation that skips ambiguous (non-ACGT) bases and canonicalizes (`min(fwd, rc)`) identically across engines.
+- Examples: `src/kmer/extract.rs` (`for_each_window`, `WindowSummary`, `WindowError`), `src/kmer/simd_encode.rs` (`SimdKmerEncoder` for dense ASCII code mapping at `k <= 32`).
+- Pattern: Callback/closure emission (`F: FnMut(...) -> ...`) avoiding intermediate `Vec` allocation of windows; summary counts skipped windows/ambiguous bases for `FileStats`.
 
-**Temp lifecycle (MERGE-03 / D-06):**
-- Purpose: guarantee temp-shard cleanup for failed/interrupted merges
-- Examples: `src/database/temp_lifecycle.rs` (`create_merge_temp_subdir`, `sweep_stale_merge_dirs`, `MERGE_TEMP_PREFIX`)
-- Pattern: RAII + TTL-based startup sweep; verified by `tests/merge_cleanup_tests.rs`
+**`V3FileReader` / `V3Writer` / `V3CompressedBlockWriter`:**
+- Purpose: Validated read-only mmap handle (`V3FileReader`) and canonical serializers (`V3Writer`, `V3CompressedBlockWriter`) for RKDB v3.
+- Examples: `src/database/format_v3.rs`.
+- Pattern: Fail-fast structural validation at open (all offsets, lengths, magic, codec byte validated once); point queries then run unchecked-by-allocation but slice-bounds-checked over immutable mmap.
 
-**Fuzzy query engine:**
-- Purpose: mutation/wildcard-tolerant k-mer lookup
-- Examples: `src/fuzzy/query.rs` plus expansion/mutation/wildcard modules
-- Pattern: query normalization → variant expansion → batched lookup
+**`DatabaseReader` (`ReaderLoadMode`) vs `UnifiedQueryReader`:**
+- Purpose: `DatabaseReader` abstracts *byte supply strategy* (`ReaderBackend::{V2, V3Mmap, V3Pread, SortedPairs}` backed by preload / mmap / pread) with rich prefix/fuzzy/pattern query methods; `UnifiedQueryReader` abstracts *file format/container family* (RKDB, text, JF mmap index or sorted pairs, KMC/KFF sorted pairs, RKDBK1).
+- Examples: `src/database/reader.rs`, `src/database/query.rs`.
+- Pattern: Strategy enum inside backend struct (`ReaderBackend`) for `DatabaseReader`; sum-type enum dispatch for `UnifiedQueryReader`.
 
-**PyO3 wrapper classes:**
-- Purpose: expose library to Python
-- Examples: `pyo3/src/lib.rs` (`#[pymodule]` registering `PyDatabase`, `PyCounter`, `PyFuzzyQuery`, `PyPrefixQuery`, `PyFormatter`, `RustKmerError`, etc.)
-- Pattern: thin `#[pyclass]` wrappers delegating to `rustkmer` crate; keyword-arg signatures via `#[pyo3(signature = ...)]`
+**`BigKmer` and `SufW<W>`:**
+- Purpose: `BigKmer([u64; 8])` represents `k <= 256` keys with 2-bit limbs; `SufW<W>` stores only non-prefix suffix limbs inside a P-bucket during sort-count to reduce working set.
+- Examples: `src/largek/kmer.rs` (`BigKmer`, `RollingBigKmerScanner`), `src/largek/count.rs` (`top_prefix`, `extract_suffix`, `SufW`).
+- Pattern: Const-generic limb-width specialization (`count_binned_buckets::<W>` macro dispatch for `W = 2..=8`) eliminating per-comparison branch overhead on limb count.
+
+**`Expr` AST + pure `kernel` + streaming `exec`:**
+- Purpose: Separates operator semantics (pure functions over one key's counts) from data movement (k-way sorted streaming merge).
+- Examples: `src/algebra/expr.rs` (`Expr`), `src/algebra/kernel.rs`, `src/algebra/exec.rs`.
+- Pattern: Interpreter over a self-validating AST (string and JSON parsers both funnel into `Expr::validate_static`).
+
+**`AtomicFileWriter` and `tempfile::TempDir`:**
+- Purpose: Guarantee no partial/corrupt database file is ever visible at the target path, even on panic unwind or I/O error, and support `--no-clobber` (exit code 3).
+- Examples: `src/io/atomic.rs` (`AtomicFileWriter`, `OverwritePolicy`), `src/database/temp_lifecycle.rs`, `src/database/streaming_merge.rs` (`TempFileManager`).
+- Pattern: Write-to-unique-sibling-staging-file → flush/sync → atomic `rename` on explicit commit; Drop cleans up staging files if not committed.
 
 ## Entry Points
 
-**CLI binary `rustkmer`:**
-- Location: `src/main.rs` (bin defined in `Cargo.toml` `[[bin]]`)
-- Triggers: shell invocation; subcommands Count, Query, Dump, FuzzyQuery, FuzzyQueryBatch, Merge, Stats, PrefixQuery
-- Responsibilities: parse, init env_logger, validate query args, dispatch
+**CLI Binary:**
+- Location: `src/main.rs` (`fn main()`, `fn execute_command(args: Args)`).
+- Triggers: `cargo build --release --bin rustkmer` (defined in `Cargo.toml` `[[bin]]`), direct CLI invocation, conda/bioconda packages (`packaging/bioconda/`, `scripts/ci/`).
+- Responsibilities: `Args::parse()` (`clap`), `args.command.apply_preset()` (`PresetArg::Kmc` sets `canonical = true` and `min_count = 2` with exact u64 semantics; `PresetArg::Jf` aligns with Jellyfish `canonical = false` unless `-C` and `min_count = 1` — non-destructive so explicit user flags win), pre-validation of query args via `validate_query_args` (`src/cli/commands/query.rs`), dispatching `Commands::*` to `execute_*`, error classification (`classify_error`), `env_logger` init (`RUST_LOG`, default `info`).
 
-**Python module `pyrustkmer`:**
-- Location: `pyo3/src/lib.rs` (cdylib, built via `pyo3/build.rs` + `pyproject.toml`)
-- Triggers: `import pyrustkmer`
-- Responsibilities: expose classes/functions listed above
+**Rust Library Crate:**
+- Location: `src/lib.rs`.
+- Triggers: Dependent Rust crates or integration tests (`tests/*.rs` import `rustkmer::...`).
+- Responsibilities: Public module tree, `KmerCounter` convenience re-export, error type re-exports (`KmerError`, `ProcessingError`, `ProcessingResult`), compile-time `panic=unwind` guard.
 
-**Debug binaries:**
-- Location: `tools/debug_canonical_trace.rs`, `tools/analyze_database.rs`, `tools/verify_canonical.rs` (separate crate `rustkmer-debug-tools`, zero deps)
-- Triggers: manual debugging sessions
-
-**Library crate:**
-- Location: `src/lib.rs` (rlib `rustkmer`)
-- Triggers: `use rustkmer::...` from pyo3 crate, benches, integration tests
+**PyO3 Extension Module:**
+- Location: `pyo3/src/lib.rs` (`#[pymodule] fn pyrustkmer(m: &Bound<'_, PyModule>) -> PyResult<()>`).
+- Triggers: `maturin develop` / `maturin build` inside `pyo3/` (`pyo3/pyproject.toml` sets `module-name = "pyrustkmer"` and `features = ["pyo3/extension-module"]`), Python `import pyrustkmer` (or alias shim `pyrustkmer` from `rustkmer` package per `scripts/ci/build_pyrustkmer_alias.py`).
+- Responsibilities: Register `#[pyclass]` wrappers and `#[pyfunction]` algebra entry points; map Rust errors to `RustKmerError` (`pyo3/src/errors.rs`); set `__version__` from `env!("CARGO_PKG_VERSION")`.
 
 ## Architectural Constraints
 
-- **Threading:** rayon data parallelism; counting relies on DashMap interior mutability — new write paths must be rayon-safe. Release profile uses `panic = "abort"`, so never rely on `Drop`/`catch_unwind` for correctness in release; temp cleanup compensates via the startup sweep (`src/database/temp_lifecycle.rs`).
-- **Global state:** none detected; monitoring/metrics are passed explicitly (`src/core/monitoring.rs` `MetricsCollector`).
-- **Crate boundaries:** pyo3 crate depends on parent by path (`rustkmer = { path = ".." }`) — changes to public library API ripple into `pyo3/src/`.
-- **Lint gate:** `#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]` at `src/lib.rs:1` — use `log::` macros, never println!/eprintln! in library code. Clippy `-D warnings` runs in CI on ubuntu/macos/**windows** (`.github/workflows/ci.yml`).
-- **Feature flags:** `default = []`, optional `profiling` feature gates instrumentation.
-- **File format coupling:** 42-byte RKDB header is read on merge routes; format changes must update `src/database/format.rs` and the routing model (`src/database/merge_config.rs`) together.
-- **CI regression gate:** `.github/workflows/benchmark.yml` (BENCH-01) gates peak RSS (hard, locked 15%) against committed per-platform baselines via `scripts/bench/compare.py` exit codes; wall-time axis is advisory. The workflow must never soften/skip/launder exit codes.
-- **Dense-width invariant:** `narrow_to_dense` (`src/hash/table.rs:223`) asserts u128→u64 narrowing — do not bypass it on new write paths.
+- **Threading:**
+  - `CountEngine` persistent workers are **dedicated OS threads** (`thread::Builder::new().name(format!("rustkmer-count-{i}"))`), never rayon tasks. Blocking `recv` inside rayon would starve the rayon pool (`src/count/engine.rs:18`).
+  - `binned_v3` uses scoped OS threads (`std::thread::scope`) for Pass 1 / Pass 2 waves and keeps main thread as the sole sequential index/header writer (live thread budget documented as `main + N rayon + N workers` — do not add extra unbounded thread pools inside per-bin work).
+  - `rayon` global pool is used for CPU-bound batch sorting/encoding (`par_sort_unstable`, `par_iter` over bins/sections in `format_v3.rs`, `external_memory.rs`, `kff_format.rs`, `kmc_format.rs`). Never perform blocking channel `recv` or file `read` loops inside global rayon tasks without bounding them.
+  - GIL rule for PyO3: convert all Python borrows (`&str`, `Py<...>`) to owned `Send` Rust values **before** entering `py.detach(...)`; never capture Python references inside the detach closure (`Ungil` bound).
+- **Global / shared mutable state:**
+  - Minimal module-level mutable state. Uses `std::sync::LazyLock` / `OnceLock` for immutable lookups (e.g. `src/count/engine.rs` imports `LazyLock`, `src/count/binned_v3.rs` uses `OnceLock` for shared read-only config and `AtomicU64`/`AtomicUsize` for work counters and spill sequence IDs).
+  - `external_memory.rs` uses `static STATIC_NEXT_TMP: AtomicU64` for unique temp file naming (monotonic counter, not cryptographic).
+  - `CountEngine` intentionally avoids global/shared hash tables during counting: workers own disjoint `Vec<LocalKmerCounts>` exclusively.
+- **Endianness & bit layout contract:**
+  - Internal `u64`/`u128` keys are **right-aligned** (low `2*k` bits, `A=0b00, C=0b01, G=0b10, T=0b11`) matching Jellyfish `kv` and KMC reconstructed keys.
+  - `.rkdb` v2/v3 fixed integers are little-endian (via `byteorder`); `BigKmer` limbs are `u64` native with big-endian compact byte serialization (`to_be_bytes_compact`) in `RKDBK1` records; KFF v1 multi-byte integers are big-endian; Jellyfish key/count bytes are little-endian.
+- **Panic & overflow discipline:**
+  - `Cargo.toml` `[profile.release]` sets `overflow-checks = true` — unchecked `+`/`*` overflow panics in release. Use `checked_add`/`checked_mul` explicitly for counts and byte offsets and return `ProcessingError::overflow` / `invalid_input` with context rather than panicking.
+  - Never build with `panic = "abort"` (`compile_error!` in `src/lib.rs` and `pyo3/src/lib.rs`).
+- **Zero-C dependency constraint:** Do not add crates that compile C/C++ (e.g. `zstd`/`lzma-sys`/`bzip2-sys` C backends, `htslib` bindings). Compression must use pure-Rust backends (`zlib-rs`, `libbz2-rs-sys`, `lzma-rust2`, `ruzstd`). `scripts/ci/check_zero_c.py` enforces this in CI.
+- **Cross-platform filesystem/syscall guards:** Linux-only hints such as `libc::posix_fadvise` and `/proc` RSS (`RssAnon` in `external_memory.rs`) and `/proc` thread counting must be `#[cfg(target_os = "linux")]` (or `unix`) gated. macOS has no `posix_fadvise`; Windows has neither `/proc` nor `posix_fadvise`, and uses `seek_read`/`seek_write` (`std::os::windows::fs::FileExt`) instead of `read_at`/`write_at`. Pre-push cross-target clippy requirements are documented in `AGENTS.md`.
+- **Circular dependencies:** Module graph is layered (`io`/`kmer` → `hash`/`database`/`count` → `cli`/`pyo3`), with a few intentional cross-links: `database` uses `fuzzy` types (`DatabaseReader::fuzzy_query` takes `src/fuzzy/` `FuzzyQuery`), `count` calls `database::format_v3` encoders directly to stream v3 blocks, and `largek` reuses `cli::args`/`cli::commands::merge::MergeArgs` types (so `largek` is not purely independent of `cli` — be aware when refactoring `MergeArgs` fields).
 
 ## Anti-Patterns
 
-### Printing from library code
+### Adding a second window-extraction or canonicalization implementation
 
-**What happens:** Using `println!`/`eprintln!`/`dbg!` anywhere under `src/`.
-**Why it's wrong:** Denied by the crate-level lint in `src/lib.rs:1`; breaks the logging convention.
-**Do this instead:** Use `log::info!`/`log::warn!`/`log::error!` (env_logger initialized in `src/main.rs`).
+**What happens:** Writing a custom `for seq in ...` bit-shift loop inside a new engine or command instead of calling `for_each_window` / `RollingKmerEncoder`.
+**Why it's wrong:** Window skipping on ambiguous bases (`N`), overlapping window reset rules, canonical tie-breaking (`min(fwd, rc)`), and `skipped_windows` accounting diverge subtly across engines, breaking exact differential tests (`tests/window_extract_differential_tests.rs`, `tests/count_engine_tests.rs`) and byte-identical DB guarantees.
+**Do this instead:** Call `crate::kmer::extract::for_each_window` (`src/kmer/extract.rs`) for `u128`/`k<=64` extraction (the same entry point `CountEngine` and `binned_v3` use), `RollingBigKmerScanner` (`src/largek/kmer.rs`) for `k > 64`, and `canonical_kmer_u128` (`src/kmer/canonical.rs`) for point-query canonicalization.
 
-### Loading whole databases to make routing decisions
+### Blocking `recv` on rayon worker threads
 
-**What happens:** Reading entire databases before choosing a merge strategy.
-**Why it's wrong:** Defeats the memory-budget admission model (plan 03-09).
-**Do this instead:** Read the 42-byte header only (`src/database/format.rs` `DatabaseHeader`) and route via `src/database/merge_config.rs`.
+**What happens:** Implementing a new producer/consumer pipeline with `rayon::spawn` or `par_iter` workers blocking on `std::sync::mpsc::Receiver::recv()`.
+**Why it's wrong:** All rayon workers can block simultaneously waiting for producer batches that a parser task queued on the same pool cannot run → pool starvation deadlock (explicitly documented in `src/count/engine.rs:18-21`).
+**Do this instead:** Spawn named dedicated OS threads via `std::thread::Builder` (like `CountEngine`'s `rustkmer-count-{i}` workers) or scoped threads (`std::thread::scope` like `binned_v3.rs`), keep rayon exclusively for non-blocking CPU-parallel sort/encode phases, and use bounded `sync_channel` queues with `InFlightLimiter` backpressure (`src/count/pipeline.rs`).
 
-### Widening the public key type
+### Committing partial output before a fast path's eligibility check completes
 
-**What happens:** A public `KmerKey` enum with a `u128` variant forced 16-byte alignment and bloated memory for k ≤ 32.
-**Why it's wrong:** Made counting memory larger than the plain u128 counter (removed in plan 03-06).
-**Do this instead:** Keep width internal to `CounterTable`; expose only the `u128`-typed surface of `KmerCounter` (`src/hash/table.rs`).
+**What happens:** Opening/truncating the final output file early in a fast-path attempt and then returning an error or fallback signal when input turns out to be multiline or unsuitable.
+**Why it's wrong:** Fallback paths (`binned_v3` `Fallback` → `CountEngine`, `pipeline` chunk alignment `None` → sequential producer) restart from scratch. A partially written final output corrupts results or clobbers existing user files.
+**Do this instead:** Write into staging buffers/temporary files or hold encoded waves uncommitted until the commit phase; signal fallback via `BinnedAttemptError::Fallback` / `Ok(None)` *before* writing header commit bytes (`src/count/binned_v3.rs` commits `RKIX`/header/Meta only at the end; `pipeline.rs` verifies boundary alignment before sending any batch); publish via `AtomicFileWriter` (`src/io/atomic.rs`) or `write_v3_index_header_meta` on an uncommitted staging handle.
 
-### Relying on Drop for temp cleanup in release builds
+### Extending `external_index.rs` assumptions from its module doc comment
 
-**What happens:** Assuming `TempDir::drop` cleans merge shards after a crash.
-**Why it's wrong:** Release profile is `panic = "abort"` — no unwinding, no `Drop`; SIGKILL/power loss behave the same (`src/database/temp_lifecycle.rs` header comment).
-**Do this instead:** Use `create_merge_temp_subdir` (RAII) for the common case and let `sweep_stale_merge_dirs` handle abort/killed runs; keep `MERGE_TEMP_PREFIX` unchanged.
+**What happens:** Assuming `.kmc` point queries use an mmap LUT index because `external_index.rs` doc comment mentions KMC `.kmc_pre` LUTs.
+**Why it's wrong:** At HEAD `7703aab`, `ExternalIndexReader` (`src/database/external_index.rs:254`) has only `Jf(JfIndexReader)`. `UnifiedQueryReader` routes `.kmc` through `read_kmc_pairs` (full mmap scan + parallel sort → `SortedExternal`). Editing `.jf` mmap logic assuming a matching KMC mmap reader exists, or "optimizing" `UnifiedQueryReader` KMC without measuring `.kmc` decode cost, leads to wrong design assumptions.
+**Do this instead:** Read the actual `open_with_format` match arms in `src/database/query.rs:334-374` and enum variants in `src/database/external_index.rs`. If adding a KMC mmap index variant, add it explicitly to `ExternalIndexReader` and wire `UnifiedQueryReader::open_with_format` with a fallback to `read_kmc_pairs`.
+
+### Using `UnifiedQueryReader` when `DatabaseReader` features or preload/mmap/pread modes are needed (or vice versa)
+
+**What happens:** Adding prefix, pattern, or fuzzy queries to `UnifiedQueryReader`, or assuming `DatabaseReader` gives zero-load mmap/pread access to `.jf`/`.kmc`/`.kff` or supports text/`RKDBK1` files.
+**Why it's wrong:** `DatabaseReader` (`src/database/reader.rs:234`) handles RKDB v2/v3 via mmap/preload/pread, but for `.jf`/`.kmc`/`.kff` it loads all pairs into `ReaderBackend::SortedPairs(Vec<(u128, u64)>)` (full decode + binary search, ignoring `ReaderLoadMode::Pread` benefits on the container). It rejects `Text` and `LargeK` outright. Conversely `UnifiedQueryReader` lacks `ReaderLoadMode` selection and streaming prefix/pattern/fuzzy methods, and for v2 delegates to `DatabaseQuery` (`BufReader` seek/preload, not mmap).
+**Do this instead:** Use `DatabaseReader::open_with_mode(path, mode)` (`src/database/reader.rs:234`) for RKDB mmap/pread/preload and prefix/fuzzy/pattern queries (and PyO3 `PyDatabase`). Use `UnifiedQueryReader::open_with_format` (`src/database/query.rs:334`) for zero-load `.jf` mmap point queries (`JfIndexReader`), text (`TextDbReader`), and `LargeK` (`LargeKReader`). For bulk pair export or algebra leaves, use `src/database/pairs_io.rs` or `for_each_entry` streaming instead of repeated point probes.
+
+### Reading `.env`/secrets or adding non-atomic direct file writers
+
+*(Storage/IO safety anti-pattern specific to this repo)* **What happens:** Writing output directly to the user-requested `Path` with `File::create` in a new command or format writer.
+**Why it's wrong:** An interrupted write or validation failure overwrites an existing good database with a truncated half-file and leaves partial files behind on `--no-clobber` races.
+**Do this instead:** Wrap all database, text dump, BAM/filter output, and report file creation in `AtomicFileWriter` (`src/io/atomic.rs`) with explicit `OverwritePolicy` (`--no-clobber` → `ProcessingError::output_exists` → exit 3), or `write_v3_sorted_to_file_with_policy` / `write_jf_file` / `write_kff_file` helpers which already use it internally.
 
 ## Error Handling
 
-**Strategy:** thiserror-typed errors in the library; anyhow at the CLI/Python boundary.
+**Strategy:** Typed error enums with `thiserror` inside library code, aggregated into `anyhow::Error` at the CLI boundary, with structured exit-code classification in `src/main.rs` and exception conversion in PyO3.
 
 **Patterns:**
-- `KmerError` / `ProcessingError` with `ProcessingResult<T>` alias (`src/error.rs`, re-exported from `src/lib.rs`)
-- CLI `main` returns `anyhow::Result<()>`; per-command `execute_*` functions propagate with context
-- Merge-specific error taxonomy in `src/database/merge_error.rs` (exact error texts are test-asserted — see `tests/merge_route_parity_tests.rs`)
-- PyO3 errors surfaced as `RustKmerError` (`pyo3/src/errors.rs`); `PyDatabase.merge` validates kwargs at the boundary and raises `PyValueError`/`PyRuntimeError` (`pyo3/src/database.rs:1395-1414`)
+- **Core error types (`src/error.rs`):**
+  - `KmerError`: domain-level errors (`FileNotFound`, `FileFormatError { file, reason }`, `InvalidKmerSize`, `InvalidArgument`, `InvalidParameters`, `ProcessingError`, `Io`, etc.).
+  - `ProcessingError` (`ProcessingResult<T> = Result<T, ProcessingError>`): the standard return type of `execute_*`, `CountEngine`, `format_v3`, `DatabaseReader`, and `largek`. Construct via helpers `ProcessingError::usage(...)`, `invalid_input(...)`, `output_exists(...)`, `overflow(...)`, `with_context(...)`. Carries `exit_code()` and `error_code()` (`USAGE_ERROR` = 2, `OUTPUT_EXISTS` = 3, `INPUT_INVALID` = 4, `OVERFLOW` = 5).
+- **CLI error classification (`src/main.rs::classify_error`):**
+  - Walks `err.chain()` downcasts rather than matching top-level `anyhow` string text.
+  - Broken pipe (`ErrorKind::BrokenPipe` or canonical `"broken pipe"` / `"os error 32"` message from legacy string-wrapped errors): exits **silently with code 141** (`128 + SIGPIPE`), never printing `Error: Broken pipe` on `rustkmer dump ... | head`.
+  - `ProcessingError` with a mapped code: exits with `code` and prints `error_code: <CODE>` on stderr after `Error: {:?}`.
+  - `KmerError` fallback mapping: `FileNotFound`/`FileFormatError` → `(4, "INPUT_INVALID")`; `InvalidKmerSize`/`InvalidArgument`/`InvalidParameters` → `(2, "USAGE_ERROR")`; unclassified → `(1, None, false)` with exit 1.
+  - `clap` itself exits 0 on `--help`/`--version` and 2 on CLI syntax/usage errors before `execute_command` runs.
+- **Library fail-loud vs fallback contract:**
+  - Hard corruption/truncation/unsupported codec or overflow → return `Err(ProcessingError...)` immediately with descriptive context (never clamp, wrap, or silently guess offsets — e.g. `data_offset != 42` on v2 is a hard error in `src/database/query.rs`).
+  - Soft engine fast-path ineligibility (e.g. `binned_v3` input is not plain single-line 4-line FASTQ, `pipeline` chunk alignment fails) → typed non-error signal (`BinnedAttemptError::Fallback` / `Ok(None)`) that restarts cleanly on the general path.
+  - Per-record ambiguous bases / skipped windows → counted in `WindowSummary`/`FileStats`, optionally summarized via `log` warnings (bounded by `DEFAULT_RECORDS_PER_WARNING_BATCH = 4096`), never panicking.
+- **PyO3 error mapping:** Library errors map to Python exceptions via `pyo3/src/errors.rs` (`RustKmerError` registered in the module). Rust panics unwind and surface as `pyo3_runtime.PanicException` (verified by `pyo3/src/lib.rs` `panic_unwind_tests`).
 
 ## Cross-Cutting Concerns
 
-**Logging:** `log` + `env_logger` (default filter `info`, set in `src/main.rs`); profiling via `src/core/monitoring.rs` (`if_profiling`, `time_operation`, `MetricsCollector`)
-**Validation:** k-mer validation in `src/kmer/validation.rs`; CLI query arg validation (`validate_query_args`) runs before dispatch; merge-mode/memory validation at both CLI (`src/cli/commands/merge.rs`) and Python (`pyo3/src/database.rs`) boundaries
-**Authentication:** Not applicable (local CLI/library tool)
+**Logging:**
+- `log` facade macros (`info!`, `warn!`, `debug!`, `trace!`) with `env_logger` initialized in `src/main.rs` (`default_filter_or("info")`, controlled by `RUST_LOG`). PyO3 module uses `log` crate (`pyo3/Cargo.toml` includes `log = "0.4"`) — Python host configures logging.
+- Clippy `print_stdout`/`print_stderr`/`dbg_macro` are denied crate-wide (`src/lib.rs:1`, `pyo3/src/lib.rs:1`). CLI presentation modules opt back in locally: `src/cli/mod.rs:1` and `src/main.rs` (`#![allow(...)]`) and `src/largek/count.rs:3` (`#[allow(clippy::print_stderr)]` for progress/diagnostic notes). Keep diagnostic/progress output on **stderr** (`eprintln!`) so stdout remains clean for piped data (`-o -` binary/text output or `dump` TSV); stdout writes go through `src/output/text.rs` / `src/output/binary.rs` buffered writers.
+
+**Validation:**
+- `clap` value parsers in `src/cli/common_args.rs` (`parse_k_1_256`, `parse_k_1_64`, `is_valid_k`) reject out-of-range `k` at parse time (exit 2).
+- Container readers perform structural self-validation at open: header length/magic/version/codec checks, file length vs `total_kmers * record_size` checks (`src/database/query.rs:52`), `V3Header::validate` (`src/database/format_v3.rs`), bucket/block offset monotonicity and block header `count_width` checks (`src/database/reader.rs`), large-k `count_width_from_header` byte validation (`src/largek/store.rs`).
+- External interoperability verified against golden and truth fixtures in `tests/fixtures/` and integration tests (`tests/interop_jf_kmc_tests.rs`, `tests/kff_interop_tests.rs`, `tests/external_mmap_index_tests.rs`, `tests/bam_sam_and_filter_reads_tests.rs`).
+
+**Authentication:**
+- Not applicable. `rustkmer` is a local CLI/library/native Python extension with no network server, user accounts, or credentials. Provenance integrity is provided by SHA-256 input digests in v3 Meta TLV (`V3InputDigest`, `sha2`) and optional database sidecar metadata in `src/core/metadata.rs` (JSON metadata with SHA-256 checksums via `src/core/database/persistence.rs`). Do not confuse `src/core/database/persistence.rs` (legacy gzip-compressed `HashMap<String, u32>` persistence with JSON sidecars used by older APIs) with the canonical RKDB v2/v3 containers in `src/database/format*.rs` — new CLI/PyO3 database I/O uses `src/database/`, never `src/core/database/persistence.rs`.
+
+**Atomicity & Temp Lifecycle:**
+- `src/io/atomic.rs::AtomicFileWriter` and `src/database/temp_lifecycle.rs` ensure staging files live on the same filesystem as the destination (for atomic `rename`) and temp dirs use `tempfile::TempDir` RAII so normal drops and panic unwinds remove scratch files.
 
 ---
 
-*Architecture analysis: 2026-10-18*
+*Architecture analysis: 2026-12-30*
