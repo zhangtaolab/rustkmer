@@ -22,7 +22,9 @@ use crate::database::format_v3::{
     V3Metadata, V3SliceView, V3Writer,
 };
 use crate::database::pairs_io::read_db_pairs_u64;
-use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind};
+use crate::database::text_reader::{
+    detect_database_file_kind, resolve_db_kind, DatabaseFileKind, DbFormatArg,
+};
 use crate::error::{ProcessingError, ProcessingResult};
 use crate::io::atomic::{AtomicFileWriter, OverwritePolicy};
 
@@ -880,6 +882,50 @@ impl PairStream for MergeStream {
         }
         Ok(None)
     }
+}
+
+/// Open a single database as a sorted ascending `(key, count)` stream along with its `k`.
+///
+/// Used by `pan-matrix` to stream each input database once without cross-leaf algebra
+/// constraints. All open/read errors are tagged with exit code 4 (`INPUT_INVALID`).
+pub(crate) fn open_leaf_pair_stream(
+    path: &Path,
+    db_format: DbFormatArg,
+) -> ProcessingResult<(Box<dyn PairStream>, u16)> {
+    let tag_input = |e: ProcessingError| e.with_exit_code(4, "INPUT_INVALID");
+    let kind = resolve_db_kind(path, db_format).map_err(tag_input)?;
+    if kind == DatabaseFileKind::LargeK {
+        return Err(invalid(format!(
+            "large-k (k>64) databases are not supported by pan-matrix: {}",
+            path.display()
+        ))
+        .with_exit_code(4, "INPUT_INVALID"));
+    }
+    let facts = read_header_facts(path).map_err(tag_input)?;
+    if facts.k == 0 || facts.k > 64 {
+        return Err(invalid(format!(
+            "database {} has unsupported k={}",
+            path.display(),
+            facts.k
+        ))
+        .with_exit_code(4, "INPUT_INVALID"));
+    }
+    if facts.is_v3 || facts.is_mmap_v2 {
+        if let Ok(src) = open_leaf_source(path, &facts) {
+            return Ok((src.stream(), facts.k));
+        }
+    }
+    let pairs = crate::database::pairs_io::read_db_pairs_u64_with_format(path, db_format)
+        .map_err(tag_input)?;
+    let end = pairs.len();
+    Ok((
+        Box::new(SliceStream {
+            pairs: Arc::new(pairs),
+            idx: 0,
+            end,
+        }),
+        facts.k,
+    ))
 }
 
 fn build_stream(expr: &Expr, plan: &PreparedPlan) -> ProcessingResult<Box<dyn PairStream>> {

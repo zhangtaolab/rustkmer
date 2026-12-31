@@ -1,9 +1,21 @@
 //! `pan-matrix` subcommand: pairwise shared k-mer / similarity matrix and
 //! optional pure-Rust hierarchical clustering across multiple k-mer databases.
 
+use std::collections::HashSet;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
 use clap::Args;
 
+use crate::algebra::exec::open_leaf_pair_stream;
 use crate::database::DbFormatArg;
+use crate::error::ProcessingError;
+use crate::io::atomic::{AtomicFileWriter, OverwritePolicy};
+use crate::kmer::encoding::reverse_complement_u128;
+use crate::pan_matrix::{
+    cluster_hierarchical, compute_matrix, matrix_to_json, write_matrix_tsv, LinkageMethod,
+    MatrixMetric,
+};
 
 #[derive(Args, Debug, Clone)]
 pub struct PanMatrixArgs {
@@ -64,7 +76,267 @@ pub struct PanMatrixArgs {
     pub db_format: DbFormatArg,
 }
 
+fn usage_err(msg: impl Into<String>) -> anyhow::Error {
+    ProcessingError::usage(msg).into()
+}
+
+fn default_label_for(path_str: &str) -> String {
+    let p = Path::new(path_str);
+    let file_name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path_str.to_string());
+    for suffix in [".kmc_pre", ".kmc_suf"] {
+        if let Some(stem) = file_name.strip_suffix(suffix) {
+            if !stem.is_empty() {
+                return stem.to_string();
+            }
+        }
+    }
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(file_name)
+}
+
+fn resolve_inputs(args: &PanMatrixArgs) -> Result<Vec<String>, anyhow::Error> {
+    let mut inputs: Vec<String> = args.input.clone();
+    for list_path in &args.file_list {
+        let content = std::fs::read_to_string(list_path).map_err(|e| {
+            ProcessingError::invalid_input(format!("cannot read --file-list {list_path}: {e}"))
+        })?;
+        let lp = Path::new(list_path);
+        let list_dir = lp
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let p = Path::new(line);
+            let resolved: PathBuf = if p.is_relative() {
+                list_dir.join(p)
+            } else {
+                p.to_path_buf()
+            };
+            inputs.push(resolved.to_string_lossy().into_owned());
+        }
+    }
+    if inputs.len() < 2 {
+        return Err(usage_err("pan-matrix requires at least 2 input databases"));
+    }
+    Ok(inputs)
+}
+
+fn resolve_labels(args: &PanMatrixArgs, inputs: &[String]) -> Result<Vec<String>, anyhow::Error> {
+    if let Some(raw) = &args.labels {
+        let labels: Vec<String> = raw.split(',').map(|s| s.trim().to_string()).collect();
+        if labels.len() != inputs.len() {
+            return Err(usage_err(format!(
+                "--labels count ({}) does not match number of input databases ({})",
+                labels.len(),
+                inputs.len()
+            )));
+        }
+        if labels.iter().any(|l| l.is_empty()) {
+            return Err(usage_err("--labels entries must all be non-empty"));
+        }
+        let mut seen = HashSet::with_capacity(labels.len());
+        for l in &labels {
+            if !seen.insert(l.as_str()) {
+                return Err(usage_err(format!("duplicate --labels entry: {l}")));
+            }
+        }
+        return Ok(labels);
+    }
+
+    let mut used: HashSet<String> = HashSet::with_capacity(inputs.len());
+    let mut out = Vec::with_capacity(inputs.len());
+    for p in inputs {
+        let base = default_label_for(p);
+        let mut candidate = base.clone();
+        let mut idx = 2usize;
+        while !used.insert(candidate.clone()) {
+            candidate = format!("{base}_{idx}");
+            idx += 1;
+        }
+        out.push(candidate);
+    }
+    Ok(out)
+}
+
+fn precheck_output_path(path_str: &str, overwrite: bool) -> Result<(), anyhow::Error> {
+    let p = Path::new(path_str);
+    if !overwrite && p.exists() {
+        return Err(ProcessingError::output_exists(format!(
+            "Output file already exists: {path_str}"
+        ))
+        .into());
+    }
+    let parent = p
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.is_dir() {
+        return Err(ProcessingError::invalid_input(format!(
+            "Output directory does not exist: {}",
+            parent.display()
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn atomic_write_bytes(
+    path_str: &str,
+    overwrite: bool,
+    bytes: &[u8],
+) -> Result<(), ProcessingError> {
+    let policy = if overwrite {
+        OverwritePolicy::AllowOverwrite
+    } else {
+        OverwritePolicy::NoClobber
+    };
+    let mut writer = AtomicFileWriter::new(Path::new(path_str), policy)?;
+    writer
+        .write_all(bytes)
+        .map_err(|e| ProcessingError::with_context("Failed to write output", e))?;
+    writer.commit()
+}
+
 pub fn execute_pan_matrix(args: &PanMatrixArgs) -> anyhow::Result<()> {
-    let _ = args;
-    anyhow::bail!("pan-matrix implementation pending");
+    if args.min_count == 0 {
+        return Err(usage_err("--min-count must be >= 1"));
+    }
+    if args.no_header && args.format == "json" {
+        return Err(usage_err("--no-header is only valid with --format tsv"));
+    }
+
+    let metric = MatrixMetric::parse(&args.metric)
+        .ok_or_else(|| usage_err(format!("unsupported --metric: {}", args.metric)))?;
+    let linkage = LinkageMethod::parse(&args.linkage)
+        .ok_or_else(|| usage_err(format!("unsupported --linkage: {}", args.linkage)))?;
+
+    let inputs = resolve_inputs(args)?;
+    let labels = resolve_labels(args, &inputs)?;
+
+    if let (Some(out), Some(tree)) = (&args.output, &args.tree_output) {
+        if Path::new(out) == Path::new(tree) {
+            return Err(usage_err(
+                "--output and --tree-output must be different files",
+            ));
+        }
+    }
+    if let Some(out) = &args.output {
+        precheck_output_path(out, args.overwrite)?;
+    }
+    if let Some(tree) = &args.tree_output {
+        precheck_output_path(tree, args.overwrite)?;
+    }
+
+    // Stream each input database once and collect compact sorted keys; free each stream immediately.
+    let weighted = metric.is_weighted();
+    let mut collections = Vec::with_capacity(inputs.len());
+    let mut expected_k: Option<u16> = None;
+    for p in &inputs {
+        let (mut stream, k) = open_leaf_pair_stream(Path::new(p), args.db_format)?;
+        match expected_k {
+            None => expected_k = Some(k),
+            Some(prev_k) if prev_k != k => {
+                return Err(ProcessingError::invalid_input(format!(
+                    "incompatible k-mer sizes across input databases: expected k={prev_k}, got k={k} for {p}"
+                ))
+                .into());
+            }
+            Some(_) => {}
+        }
+
+        let mut items: Vec<(u128, u64)> = Vec::new();
+        while let Some((key, count)) = stream
+            .next_pair()
+            .map_err(|e| e.with_exit_code(4, "INPUT_INVALID"))?
+        {
+            if count >= args.min_count {
+                items.push((key, count));
+            }
+        }
+        drop(stream);
+
+        collections.push(crate::pan_matrix::KeyCollection::from_pairs(
+            items,
+            k,
+            args.min_count,
+            args.canonical,
+            weighted,
+            |key| reverse_complement_u128(key, usize::from(k)),
+        ));
+    }
+
+    let computed = compute_matrix(&collections, metric);
+    let do_cluster = args.cluster || args.tree_output.is_some();
+    let clustering = if do_cluster {
+        Some(cluster_hierarchical(
+            &labels,
+            &computed.distances,
+            linkage,
+            computed.distance_label,
+        ))
+    } else {
+        None
+    };
+
+    let matrix_bytes: Vec<u8> = if args.format == "json" {
+        let val = matrix_to_json(
+            metric,
+            args.min_count,
+            args.canonical,
+            &labels,
+            &computed.values,
+            clustering.as_ref(),
+        );
+        let mut s = serde_json::to_string_pretty(&val)?;
+        s.push('\n');
+        s.into_bytes()
+    } else {
+        let mut buf: Vec<u8> = Vec::new();
+        write_matrix_tsv(&mut buf, &labels, &computed.values, args.no_header)?;
+        buf
+    };
+
+    if let Some(out) = &args.output {
+        atomic_write_bytes(out, args.overwrite, &matrix_bytes)?;
+    } else {
+        let stdout = io::stdout();
+        let mut writer = BufWriter::new(stdout.lock());
+        writer.write_all(&matrix_bytes)?;
+        writer.flush()?;
+    }
+
+    if let (Some(tree_path), Some(c)) = (&args.tree_output, &clustering) {
+        let newick_text = format!("{}\n", c.newick);
+        atomic_write_bytes(tree_path, args.overwrite, newick_text.as_bytes())?;
+    }
+
+    if args.format == "tsv" {
+        if let Some(c) = &clustering {
+            if let Some(tree_path) = &args.tree_output {
+                eprintln!(
+                    "info: clustered {} samples with linkage={}, tree written to {}",
+                    labels.len(),
+                    c.linkage.as_str(),
+                    tree_path
+                );
+            } else {
+                eprintln!(
+                    "info: clustered {} samples with linkage={}",
+                    labels.len(),
+                    c.linkage.as_str()
+                );
+            }
+        }
+    }
+
+    Ok(())
 }
