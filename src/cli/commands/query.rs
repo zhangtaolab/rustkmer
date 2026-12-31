@@ -32,7 +32,7 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
             output,
             interactive,
             load,
-            no_load,
+            no_load: _,
             only_present,
             format,
             invalid_key_policy,
@@ -59,8 +59,10 @@ pub fn execute_query(args: &Args) -> ProcessingResult<()> {
             let policy = InvalidKeyPolicy::parse(invalid_key_policy)?;
             let query_format = QueryFormat::parse(format)?;
 
-            let preload =
-                *load || (!*no_load && (*interactive || sequence.is_some() || batch.is_some()));
+            // Contract: all query modes default to non-preloaded lookup (mmap/disk/index)
+            // so memory stays O(block/page) rather than O(database size). Only explicit
+            // -l/--load preloads; -L/--no-load are retained as explicit no-op compatibility flags.
+            let preload = *load;
             let mut db_query = UnifiedQueryReader::open_with_format(database, preload, *db_format)?;
             let db_info = db_query.get_info().clone();
 
