@@ -17,6 +17,8 @@ RustKmer 是用 Rust 编写的高性能 k-mer 计数、查询与分析工具包�
 - 内置精确频谱直方图（`histogram`）与低内存 ntCard 近似直方图（`histogram --approximate`），以及 GenomeScope 2.0 模型拟合（`profile`）、Smudgeplot 分析（`smudgeplot` / `smudgeplot-cutoff`）和多样本共享 k-mer 矩阵与层次聚类（`pan-matrix`）
 - 集合代数（交并差、阈值、相似度，`algebra`）、PyO3 原生 Python API（支持释放 GIL 并发调用）
 
+> **只想快速查“某个功能有没有、该敲哪条命令”？** 直接翻到下方 **[功能速查总表（已实现与未内置功能对照）](#功能速查总表已实现与未内置功能对照)**：每条已支持功能都附了可直接复制的命令示例，未内置或有限制的功能也单独列明了边界与替代做法。
+
 ## 系统要求
 
 - Rust 1.82 或更高版本（`Cargo.toml` 的 `rust-version = "1.82"`；仓库 CI 固定使用 `1.101.0` 做门禁检查）
@@ -83,6 +85,53 @@ rustkmer --version
 rustkmer count --help
 rustkmer --help   # 查看全部子命令列表
 ```
+
+## 功能速查总表（已实现与未内置功能对照）
+
+> 不知道“这个功能 RustKmer 有没有、怎么敲命令”时直接查本节。详细参数、互斥规则与退出码见 [`docs/cli-contract.md`](docs/cli-contract.md)；从 Jellyfish/KMC 迁移见 [`docs/migration-from-jellyfish.md`](docs/migration-from-jellyfish.md)。
+
+### ✅ 已实现的 k-mer 与基因组特征功能（命令可直接复制使用）
+
+通用输入能力：所有读序列命令（`count`、`histogram`、`fastq-stats` 等）均支持 FASTA/FASTQ、`.gz` / `.bz2` / `.xz` / `.zst` 压缩（按文件魔数识别）、多文件 `-i a.fq.gz b.fq.gz`（双端 R1/R2 直接一起传，各文件独立计数不跨文件拼接）、`--file-list` 列表、以及 `.bam`/`.sam` 直读。
+
+| 功能（对标工具） | 命令示例 | 关键说明与默认值 |
+|---|---|---|
+| **K-mer 计数**（对标 Jellyfish `count` / KMC） | `rustkmer count -k 31 -i pair1.fq.gz pair2.fq.gz -o db.rkdb -t 16` | **默认非 canonical**（加 `-C` 双链折叠）；默认写 **RKDB v3**（精确 u64 计数）；`-o` **必填**；默认允许覆盖，加 `--no-clobber` 可拒绝覆盖（rc=3） |
+| **对齐 Jellyfish / KMC 默认语义计数** | `rustkmer count --preset jf -i reads.fq.gz -o jf_sem.rkdb` 或 `rustkmer count --preset kmc -i reads.fq.gz -o kmc_sem.rkdb` | `--preset jf` = 非 canonical + min-count=1；`--preset kmc` = canonical + min-count=2（不套用 `-cs255` 饱和截断）；用户显式传的参数优先 |
+| **压缩块存储 + 直接在线随机点查** | `rustkmer count -k 31 -i reads.fq.gz -o small.rkdb --compress-blocks` | 输出 codec=2（zlib 块压缩），实测约 3–7 B/键（比 v2 小 60–85%）；无需解压即可被 `query`/`histogram`/`merge`/`dump`/`smudgeplot` 等直读 |
+| **单条 / 多键精确点查** | `rustkmer query db.rkdb GGCCATGGACTTAAAAGTAGATGCCTTGGTT` | 返回出现次数；**默认免全量预加载**（大库内存仅数 MiB，mmap/索引直查）；想强制预加载进内存加 `-l` / `--load` |
+| **批量点查** | `rustkmer query db.rkdb -b keys.txt` | 每行一个 k-mer；同样默认免预加载；`-f tsv`/`plain`/`json` 选输出格式；`--unique-keys` 统计唯一命中等 |
+| **k-mer 汇总统计**（对标 `jellyfish stats`） | `rustkmer stats db.rkdb` | 输出 distinct、total、min/max/mean/median 等；支持直接读 `.rkdb`、`.jf`、`.kmc` |
+| **精确频谱直方图**（对标 `jellyfish histo`） | `rustkmer histogram --database db.rkdb -o k31.histo` 或直接 `rustkmer histogram -i r1.fq.gz r2.fq.gz -k 31 -C -o k31.histo` | 标准两列 `coverage<TAB>frequency`，可直接喂 GenomeScope；默认拒绝覆盖已有输出（rc=3）；`-C` 指定 canonical |
+| **低内存近似频谱直方图**（对标 KMC `-e` 的 ntCard） | `rustkmer histogram -i reads.fq.gz -k 31 --approximate -t 20 -o approx.histo` | 纯 Rust 流式 ntCard，峰值内存约 130 MiB（远小于精确哈希表和 KMC `-e`），支持 `-t` 多线程且输出逐字节确定 |
+| **基因组大小 / 杂合率 / 重复率 / 倍性拟合**（对标 GenomeScope 1 & 2） | `rustkmer profile -i k31.histo -k 31 -p 2 -o gs_out`（三倍体用 `-p 3`） | **内置 GenomeScope 2.0 核心数学的纯 Rust 实现**，无需 R；`-p` 支持 `1..=6`；输出 `haploid_length`、`total_heterozygosity`、`repetitiveness` 等；输出目录 `gs_out` 不能已存在 |
+| **Smudgeplot 杂合 k-mer 对提取 + 倍性信号占比**（对标 `smudgeplot hetmers` + `all`） | `rustkmer smudgeplot --database db.rkdb -L 10 -o sm_out` | 直接从 `.rkdb`（v2/v3）提取 Hamming-1 k-mer 对；输出 `AB`、`AAB` 等结构占比（`report.json`/`smudges`）与 SVG 图；`--database` 时必须给 `-L` 或用 `--auto-lower-count` |
+| **自动估计阈值 L / U**（对标 `smudgeplot cutoff`） | `rustkmer smudgeplot-cutoff k31.histo L`（或 `U`）；全流程自动 L：`rustkmer smudgeplot --database db.rkdb --auto-lower-count -o sm_out` | 精确复刻官方 `cutoff` 启发式（第一局部极小 × 1.25、下限 10、银行家舍入）；`smudgeplot-cutoff` 默认 stdout 输出整数，`--format json` 附详情 |
+| **多库共享 k-mer / 相似度矩阵 + 聚类**（对标 PanKmer 的共享矩阵与分组部分） | `rustkmer pan-matrix -i s1.rkdb s2.rkdb s3.rkdb --metric jaccard --cluster --tree-output tree.nwk -o mat.tsv` | `--metric` 支持 `shared`（默认）/`jaccard`/`weighted-jaccard`/`containment`；`--min-count` 过滤 singleton；输出带标签 TSV 或 `--no-header` 纯方阵或 `--format json`；支持 `average/complete/single` 层次聚类与 Newick 树 |
+| **两两 Jaccard 相似度**（无 `-o` 直接打印数值） | `rustkmer algebra "similarity(jaccard, a.rkdb, b.rkdb)"` | 另有 `weighted-jaccard` 等指标；返回 `num`（共享 k-mer 数）、`den`、`value` |
+| **集合运算**（交/并/差/最大最小值/sum 等） | `rustkmer merge a.rkdb b.rkdb -o sum.rkdb` 或 `rustkmer algebra "subtract(a.rkdb, b.rkdb)" -o diff.rkdb` | 默认 `merge` 是 sum；`algebra` 支持 23+ 种二元/一元算子自由嵌套（如 `"subtract(sum(a.rkdb, b.rkdb), bg.rkdb)"` 或 `"intersect(a.rkdb, b.rkdb)"`）；`filter` 子命令按计数阈值过滤 k-mer |
+| **按参考库过滤测序 reads**（对标 `kmc_tools filter`） | `rustkmer filter-reads -r ref.rkdb -i reads.fq.gz -o kept.fq --min-kmers 2` | 支持整数或 `[0,1)` 比例阈值；`--trim`（对应 KMC `-t`）、`--hard-mask`（对应 KMC `-hm` 打 N）；参考库支持 `.rkdb`/`.jf`/`.kmc`/`.kff` |
+| **模糊 / 容错检索**（N 通配 + 碱基替换错配） | `rustkmer fuzzy-query db.rkdb "GGCCATGGACTTAAAAGTANATGCCTTGGTT"`（加错配用 `-m 2`） | 查询串中 `N` 视为通配（匹配 A/C/G/T 任意碱基、不计错配数）；`-m/--mutations` 默认 `0`（即仅匹配 N 通配）；支持批量模式 |
+| **大 k 计数与查询（`k = 65..=256`）** | `rustkmer count -k 100 -i reads.fq.gz -o k100.rkdb` | 自动写入 RKDBK1 大 k 格式（自适应计数宽度约 27 B/键）；支持 `query`/`dump`/`info`/`histogram`/`merge`（同 k 同格式）；`count --compress-blocks` 暂不支持 k>64 |
+| **外部格式互操作（`.jf` / KMC / KFF）** | 直读查询：`rustkmer query db.jf <kmer>`；转 KFF：`rustkmer convert -i db.rkdb -o out.kff --output-format kff` | `.rkdb`（v2/v3/压缩块）、`.jf`（mmap 索引直查）、`.kmc`、`.kff` 可在 `query`/`stats`/`histogram`/`dump`/`convert` 中直接读取；`--db-format` 可显式指定 |
+| **直接读取测序仪 BAM 计数** | `rustkmer count -i hifi.bam -k 31 -o bam.rkdb` | 内置纯 Rust BGZF/BAM 解码，**不依赖 htslib / samtools**，跳过 secondary/supplementary 记录，无需先 `samtools fastq` 转换 |
+| **Python 原生 API（PyO3，非子进程）** | `from pyrustkmer import PyCounter, PyDatabase, algebra, algebra_similarity, filter_expr` | `PyDatabase` 支持查询/前缀/模糊/导出且释放 GIL；`PyCounter.save_database(f, format_version=3)` 可写 v3；`algebra` 直接跑集合表达式 |
+
+### ❌ 未内置 / 🟡 有条件边界的功能（避免按这些预期找不到命令）
+
+| 需求或流程中的工具 | 状态 | 说明与当前可行做法 |
+|---|---|---|
+| **直接读取 FastK 二进制库（`.ktab`）** | ❌ 不支持 | FastK 是专有二进制格式。请先用 `rustkmer count -k 31 -C -i reads.fq.gz -o db.rkdb` 生成 `.rkdb` 再跑 `smudgeplot --database db.rkdb ...`；官方 smudgeplot `hetmers` 已生成的 `.smu` 文本表可以用 `rustkmer smudgeplot --smu kmerpairs.smu --input-format official -o out` 读取分析 |
+| **Smudgeplot 直接下“该样本确定是几倍体”的进化结论** | 🟡 给占比，不给绝对定论 | RK 报告给出结构占比、`ploidy_model_summary`（2n/3n/4n 模型支持权重）与描述性主导拷贝数，但源码明确标为描述性统计而非进化倍性定论；请结合 `profile -p 2` / `-p 3` 拟合与实验证据综合判断 |
+| **`k > 256` 或 `compact` 引擎处理 `k > 32`** | ❌ 不支持 | `count -k` 与 `histogram -k` 支持 `1..=256`；`compact` 引擎只支持 `k ≤ 32`；`profile -k` 和 `fastq-stats -k` 支持 `1..=64`；超出范围报 `rc=2` |
+| **序列比对、PAF/BAM 比对过滤与覆盖度统计**（minimap2、bwa-mem2、samtools depth/coverage、bedtools） | ❌ 不内置 | 属于比对工具职责（如文献中用 minimap2 PAF 和 samtools depth 判断 M/T 亚基因组覆盖倍数）。RK 不做序列比对；比对产出的 BAM/SAM 可直接交给 RK `count` 或 `filter-reads` 做 k-mer 分析 |
+| **从头组装、Hi-C 挂载、scaffolding 与去冗余**（Flye、hifiasm、3D-DNA、Juicer/JBAT、pairtools、RagTag、ntLink、purge_dups） | ❌ 不内置 | 属于组装与挂载软件范畴（`ntLink` 虽利用 k-mer 做长读长 scaffolding，但属于组装器功能而非 k-mer 库工具）；`purge_dups` 基于覆盖度的 purge 策略也未内置 |
+| **组装纠错与组装质量基因评估**（PEPPER-Margin-DeepVariant、NextPolish、Hapo-G、BUSCO/AUGUSTUS/miniprot） | ❌ 不内置 | 需要专用变异纠错流程与基因预测数据库 |
+| **重复序列与基因注释、污染筛查**（TRF、RepeatMasker、EDTA、GenomeScan、MegaBLAST/NT/NR 比对） | ❌ 不内置 | 需专业注释流程与序列数据库比对 |
+| **完整测序数据质控 HTML 报告**（FastQC、NanoPlot、MultiQC） | 🟡 仅基础序列统计 | RK 内置 `fastq-stats` 可快速输出 reads 数、总碱基数、长度 N50/均值/GC 等基础统计（`rustkmer fastq-stats -i reads.fq.gz`），但不是 FastQC/NanoPlot 的 HTML 报告 |
+| **序列编辑小工具**（`seqkit sliding` 环状序列旋转、`seqkit grep` 按 ID 提取、`seqkit rmdup` 去重复序列、`seqkit replace`） | ❌ 不内置 | 属于序列流编辑工具职责；k-mer 层面的过滤请用 `filter-reads`（按参考 k-mer 库筛 reads）或 `filter`/`algebra`（按计数筛 k-mer） |
+| **PanKmer 完整泛基因组分析套件**（图泛基因组构建、核心/附属基因组注释、复杂群体模型） | 🟡 支持共享矩阵与聚类部分 | `pan-matrix` 已实现两两共享 k-mer 矩阵、Jaccard/包含度矩阵和层次聚类分组的矩阵基础（可用 Newick/矩阵交 R/Python 画图）；完整的图泛基因组构建与注释不在 RK 内 |
+| **一键 PyPI / Bioconda / 预编译二进制安装** | 🟡 暂缓外部发布 | 目前请用 `cargo install --path .` 源码安装 CLI（或 maturin 本地构建 Python 包）；团队决定开放发布前不上传 PyPI、Bioconda 或打 `v1.0.0` tag |
 
 ## 快速开始
 
