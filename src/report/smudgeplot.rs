@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::report::svg::{self, Scale};
 use crate::report::{finite, SCHEMA_VERSION};
+use crate::smudgeplot::ploidy_summary::{ploidy_model_summary, ploidy_summary_section};
 use crate::smudgeplot::{
     LambdaGridConfig, LocalAggregation, LocalAggregationConfig, PairSearchConfig, SmuTable,
     SmudgeContainer, SmudgeplotAnalysis,
@@ -227,6 +228,17 @@ fn summary(
         text.push_str(&format!("- {warning}\n"));
     }
     text.push_str("- Dominant copy number is descriptive, not evolutionary ploidy.\n- AB may indicate duplication/paralogs or erroneous pairs rather than heterozygosity.\n- Repeats can inflate copy-number estimates and homolog divergence can deflate them.\n");
+    let unassigned = analysis
+        .fishnet
+        .unassigned
+        .iter()
+        .map(|row| row.row.freq)
+        .sum::<u64>();
+    let ploidy = ploidy_model_summary(
+        &analysis.fishnet.containers,
+        fraction(unassigned, aggregation.stats.genomic),
+    );
+    text.push_str(&ploidy_summary_section(&ploidy));
     text
 }
 
@@ -256,6 +268,10 @@ fn report_json(
             "legacy_exclude_minor_500": config.legacy_exclude_minor_500,
         })
     });
+    let ploidy_summary = ploidy_model_summary(
+        &analysis.fishnet.containers,
+        fraction(unassigned, aggregation.stats.genomic),
+    );
     let inference = analysis.inference.as_ref().map(|inference| {
         json!({
             "stages": inference.stages.iter().map(|stage| json!({
@@ -331,6 +347,7 @@ fn report_json(
         "dominant_copy_number": analysis.descriptive_summary.dominant_copy_number,
         "dominant_fraction": finite(analysis.descriptive_summary.dominant_fraction),
         "dominant_copy_number_interpretation": "descriptive, not evolutionary ploidy",
+        "ploidy_model_summary": ploidy_summary,
         "peaks_sma_structure_source": "fishnet",
         "local_peaks_structure_source": "local rounded mode centers",
         "warnings": analysis.warnings,
