@@ -295,7 +295,11 @@ pub struct SmudgeplotArgs {
     pub lower_count: Option<u64>,
 
     /// Automatically estimate the lower-count threshold L from the database's k-mer frequency spectrum (official cutoff heuristic: first local minimum * 1.25, min 10); requires --database and conflicts with -L
-    #[arg(long = "auto-lower-count", requires = "database", conflicts_with = "lower_count")]
+    #[arg(
+        long = "auto-lower-count",
+        requires = "database",
+        conflicts_with = "lower_count"
+    )]
     pub auto_lower_count: bool,
 
     /// Maximum allowed sum of the two k-mer counts during pair extraction

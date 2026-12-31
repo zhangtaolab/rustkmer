@@ -470,7 +470,7 @@ rustkmer pan-matrix -i clone1.rkdb clone2.rkdb clone3.rkdb --no-header -o bare_m
 - `--min-count <N>`：只统计各库中计数 ≥ N 的 k-mer（默认 `1`，例如设 `2` 可滤除测序错误 singleton）；`-C` 先统一转 canonical 后合并去重
 - `--labels <L1,L2,...>`：自定义样本标签（默认取数据库文件名主体 stem，重复时自动加后缀区分）；显式标签数量必须等于库数量且互不重复，否则报 `rc=2`
 - 输出：`-o <FILE>` 不传则写 stdout；写文件时**默认拒绝覆盖已存在文件（`rc=3`）**，需覆盖请显式加 `--overwrite`。`--format <tsv|json>` 选 TSV（带 `sample` 表头与行列标签）或 JSON（含 `labels` 与方阵 `matrix`）；`--no-header` 输出纯数值方阵（不能与 `--format json` 同用，同用 `rc=2`）
-- 聚类（`--cluster` 或指定 `--tree-output` 时启用）：距离定义为 `1 - Jaccard`（`--metric shared` 时）或 `1 - 相似度`，`--linkage <average|complete|single>` 选连接法；`--tree-output <FILE>` 输出 Newick 树文件；`--format json` 时聚类详情（含兼容 scipy linkage 编号习惯的 `merges` 合并表）嵌入 `clustering` 字段
+- 聚类（`--cluster` 或指定 `--tree-output` 时启用）：距离定义为 `1 - Jaccard`（`--metric shared` 或 `jaccard` 时）、`1 - weighted-jaccard`（`--metric weighted-jaccard` 时），或对称距离 `1 - mean(containment_ij, containment_ji)`（`--metric containment` 时），`--linkage <average|complete|single>` 选连接法（平均连接按簇大小加权，合并顺序确定可复现）；`--tree-output <FILE>` 输出 Newick 树文件；`--format json` 时聚类详情（含兼容 scipy linkage 编号习惯的 `merges` 合并表）嵌入 `clustering` 字段
 
 ## RKDB 数据库格式
 
