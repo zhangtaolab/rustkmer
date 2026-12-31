@@ -102,6 +102,12 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
         rustkmer::cli::args::Commands::Smudgeplot(args) => {
             rustkmer::cli::commands::smudgeplot::execute_smudgeplot(args)?;
         }
+        rustkmer::cli::args::Commands::SmudgeplotCutoff(sc_args) => {
+            rustkmer::cli::commands::smudgeplot_cutoff::execute_smudgeplot_cutoff(&sc_args)?;
+        }
+        rustkmer::cli::args::Commands::PanMatrix(pm_args) => {
+            rustkmer::cli::commands::pan_matrix::execute_pan_matrix(&pm_args)?;
+        }
         rustkmer::cli::args::Commands::Count { .. } => {
             rustkmer::cli::commands::count::execute_count(&args)?;
         }

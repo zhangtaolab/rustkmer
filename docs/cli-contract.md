@@ -27,9 +27,9 @@ This document specifies the stable command-line interface contract for rustkmer
 |---|---|---|
 | `0` | — | Success |
 | `1` | — | Unclassified runtime failure |
-| `2` | `USAGE_ERROR` | CLI usage/argument error (unknown flag, missing required argument, `-k` outside `1..=64`, conflicting flags, `count -s 10G`, `count --memory < 4MiB` or with `--engine compact`/`--no-sort`, multiple stdin `-`, `query --per-read -f plain`, `--output-format kmc`) |
-| `3` | `OUTPUT_EXISTS` | Anti-overwrite protection: `histogram -o` target file already exists; `fastq-stats`/`lineage-audit` output exists without `--overwrite`; `profile`/`smudgeplot` `-o` directory non-empty without `--overwrite`; `convert --no-clobber` output already exists |
-| `4` | `INPUT_INVALID` | Invalid input file (missing/unreadable sequence file or `@list`, corrupt/truncated `.rkdb`/`.jf`/KMC/compressed input), `--strict-engine` unmet compact capacity floor, `query --file-list` without `--per-read`, incompatible settings, `profile` suspected histogram column-order reversal (`--hist-format meryl` hint), and `lineage-audit` metadata/content mismatch interception |
+| `2` | `USAGE_ERROR` | CLI usage/argument error (unknown flag, missing required argument, `-k` outside `1..=256` for `count`/`histogram -i` or `1..=64` for `u128`-only subcommands, conflicting flags, `count -s 10G`, `count --memory < 4MiB` or with `--engine compact`/`--no-sort`, multiple stdin `-`, `query --per-read -f plain`, `--output-format kmc`, `pan-matrix` with <2 inputs / duplicate or mismatched `--labels` / `--no-header` with `--format json`) |
+| `3` | `OUTPUT_EXISTS` | Anti-overwrite protection: `histogram -o` target file already exists; `fastq-stats`/`lineage-audit` output exists without `--overwrite`; `profile`/`smudgeplot` `-o` directory non-empty without `--overwrite`; `convert --no-clobber` output already exists; `pan-matrix -o` or `--tree-output` target file exists without `--overwrite` |
+| `4` | `INPUT_INVALID` | Invalid input file (missing/unreadable sequence file or `@list`, corrupt/truncated `.rkdb`/`.jf`/KMC/compressed input), `--strict-engine` unmet compact capacity floor, `query --file-list` without `--per-read`, incompatible settings, `profile` suspected histogram column-order reversal (`--hist-format meryl` hint), `smudgeplot-cutoff` missing/unreadable histogram or spectrum with no valid data rows / coverage span too large, `pan-matrix` missing/unreadable input database, and `lineage-audit` metadata/content mismatch interception |
 | `5` | `OVERFLOW` | Numeric overflow (fail-closed; e.g. `u32` count overflow in `merge`/counting paths) |
 | `6` | `LOW_CONFIDENCE` | `profile`/`smudgeplot` model failed reliability/convergence criteria (`grade` in `{low, degenerate}` or no usable lambda); full diagnostic output is **still written** |
 | `7` | `PARTIAL_FAILURE` | Partial failure with complete diagnostic output written (e.g. `fuzzy-query` batch partial failures without `--allow-partial`) |
@@ -40,7 +40,9 @@ This document specifies the stable command-line interface contract for rustkmer
 
 - `profile` has `--write-low-confidence` only (no low-confidence allow alias), and requires explicit `-k` (`--kmer-length`) and `-p` (`--ploidy`).
 - `merge` keeps `--num-threads` as a deprecated alias of `-t/--threads` (`batch_size` default `100000` across all merge paths).
-- `query -L` is a deprecated short alias of `--no-load` (disable pre-loading into memory) and prints a deprecation warning on stderr; its meaning is **never** changed to minimum count (`count -L` IS `--min-count`). `-l/--load` and `-L/--no-load` conflict (clap `rc=2`). `--no-load` produces no warning.
+- **`query` preload default**: all query modes (positional k-mers, `-b`, `-s`, interactive, `--per-read`) default to **non-preloaded** lookup (`preload=false`, mmap/index/disk point lookup) so memory is decoupled from database size. Only explicit `-l/--load` forces pre-loading into memory.
+- `query -L` is a deprecated short alias of `--no-load` (disable pre-loading into memory, now already the default) and prints a deprecation warning on stderr; its meaning is **never** changed to minimum count (`count -L` IS `--min-count`). `-l/--load` and `-L/--no-load` conflict (clap `rc=2`). `--no-load` produces no warning.
+- `smudgeplot-cutoff` takes optional positional boundary `L` (default) or `U`, and `-f/--format {text,json}`.
 
 ## 3. File and directory overwrite policy (exact per command)
 
@@ -53,6 +55,8 @@ Passing `--overwrite` or `--no-clobber` to a command that does not define it fai
 | `query -o <file>` | **Overwrites** (`rc=0`) | No (`rc=2` if passed) | No |
 | `convert -o <file>` | **Overwrites** (`rc=0`) | No (`rc=2` if passed) | **Yes** — existing target returns **`rc=3`** |
 | `histogram -o <file>` (`--database` or `-i`/`--file-list`) | **Rejects with `rc=3`** (`OUTPUT_EXISTS`), original file untouched | **No** (`rc=2` if passed) — delete or choose a fresh path | No |
+| `pan-matrix -o <file>` and `pan-matrix --tree-output <file>` | **Reject with `rc=3`** (`OUTPUT_EXISTS`), checked before computation | **Yes** (`rc=0`) | No (`rc=2`) |
+| `smudgeplot-cutoff` | Writes only to **stdout** (`text` or `json`); no output file flag | No (`rc=2`) | No (`rc=2`) |
 | `fastq-stats -o`, `lineage-audit -o` (single report files) | **Reject with `rc=3`** | **Yes** (atomic replace, `rc=0`) | No |
 | Report directory (`profile`, `smudgeplot` `-o`) | Missing created; **existing empty dir reusable**; **non-empty dir `rc=3`** with pre-existing files preserved | **Yes** (atomically replaced via sibling temp dir + rename on both success and `rc=6`/`rc=8` report paths) | No |
 
@@ -60,8 +64,9 @@ All report writers render complete output into a temporary sibling location and 
 
 ## 4. K-mer size and engine constants
 
-- `MIN_K = 1`, `MAX_K = 64`, `COMPACT_MAX_K = 32` are defined once in `src/cli/common_args.rs` and shared by value parsers, help strings and runtime error text (`1..=64`).
-- `count -k 65` or `-k 0` exits `rc=2` (`USAGE_ERROR`) with `1..=64` in stderr.
+- Constants defined in `src/cli/common_args.rs`: `MIN_K = 1`, `MAX_K = 64` (maximum for `u128`-encoded subsystems), `COMPACT_MAX_K = 32` (compact lock-free table core), `LARGE_MAX_K = 256` (large-k `BigKmer` path), `LARGE_K_RANGE_DISPLAY = "1..=256"`.
+- `count -k` and `histogram -i -k` use `parse_k_1_256` and accept `1..=256` (`LARGE_K_RANGE_DISPLAY`): `k <= 64` uses the `u128` engine and `.rkdb` containers; `k = 65..=256` automatically dispatches to the large-k engine and writes/reads the `RKDBK1` container. `-k 0` or `-k > 256` exits `rc=2` (`USAGE_ERROR`) with `1..=256` in stderr.
+- `u128`-only subcommands (`profile -k` via its own parser, `fuzzy-query` database k, etc.) retain their `1..=64` (`K_RANGE_DISPLAY`) limits; `profile -k` explicitly accepts `1..=64`.
 - Compact backend (`--engine compact`): native only for `k <= 32` and mapped slots `lsize >= 2k - 32` derived from `--size`. Below the floor it falls back to the sharded engine with a stderr warning; `--strict-engine` converts this into an error exit (`rc=4` preflight).
 - Memory budget (`count --memory <SIZE>`): automatically routes counting to the external budget executor (same path as `--engine bucket`). Minimum budget is `4 MiB` (`4194304` bytes). Incompatible with `--engine compact` and `--no-sort` (`rc=2`), and writes binary sorted RKDB.
 
@@ -84,8 +89,8 @@ All report writers render complete output into a temporary sibling location and 
 
 | Flag | Where accepted | Values & semantics |
 |---|---|---|
-| `--db-format` (input database container) | `convert`, `query`, `histogram`, `stats`, `dump`, `info` | `auto` (default: sniff `.rkdb` v2/v3, `.jf` `binary/sorted`, or KMC `.kmc_pre/.kmc_suf` by header/magic), `rkdb`, `jf`, `kmc` (require specific format). `count` does **not** have `--db-format`. |
-| `--output-format` (`convert` output container) | `convert` only | `auto` (default: `.jf` extension → `.jf`, otherwise `.rkdb`), `rkdb`, `jf` (Jellyfish `binary/sorted` file compatible with `jellyfish dump/histo/query`). **`kmc` is not a valid value** (`rc=2`); KMC writing is not in 1.0 (convert to `.rkdb`/text and use `kmc_tools`). |
+| `--db-format` (input database container) | `convert`, `query`, `histogram`, `stats`, `dump`, `info`, `pan-matrix` | `auto` (default: sniff `.rkdb` v2/v3, `.jf` `binary/sorted`, KMC `.kmc_pre/.kmc_suf` by header/magic, `.kff` by `KFF` signature), `rkdb`, `jf`, `kmc`, `kff` (require specific format). `count` and `smudgeplot` do **not** have `--db-format` (`smudgeplot --database` accepts `.rkdb` v2/v3 only). |
+| `--output-format` (`convert` output container) | `convert` only | `auto` (default: `.jf` extension → `.jf`, `.kff` extension → `.kff`, otherwise `.rkdb`), `rkdb`, `jf` (Jellyfish `binary/sorted` file compatible with `jellyfish dump/histo/query`), `kff` (KFF v1 container readable by `kmc_tools`). **`kmc` is not a valid value** (`rc=2`); KMC writing is not in 1.0 (convert to `.rkdb`/`.kff`/text and use `kmc_tools`). |
 
 Positional vs option conventions:
 - `dump`, `query`, `info`, `stats` take the database as **positional `<DATABASE>`**.
@@ -95,6 +100,8 @@ Positional vs option conventions:
     - Fixed table memory is `8 * 2^r` bytes (`--resolution-bits`, default `24` → 128 MiB); sampling rate is `2^-s` (`--sample-bits`, default `10` → 1/1024).
     - `--approximate` rejects `--database` (`rc=2`); `--sample-bits`/`--resolution-bits`/`--max-coverage` without `--approximate` are usage errors (`rc=2`). Output overwrite behavior is unchanged (`rc=3` if `-o` exists, no `--overwrite` flag).
     - stderr explicitly labels values as approximate estimates and reports sampling rate, table size, occupancy and estimated totals.
+- `pan-matrix` (alias `shared-matrix`) takes multiple databases via `-i/--input <DB>...` or `--file-list <FILE>` (at least 2 databases; `<DATABASE>` positional is not used).
+- `smudgeplot-cutoff` takes the histogram file as **positional `<HISTOGRAM>`** and optional boundary `[BOUNDARY]` (`L` default or `U`); it writes its result only to stdout.
 - `convert` uses **`-i/--input` and `-o/--output`** (no positional database argument).
 - **Output `.rkdb` format defaults (`count` and `merge`)**: both default to **RKDB v3** (`--format-version 3` explicit equals default byte-for-byte; `count --engine compact` defaults to v2 when `--format-version` is omitted). Legacy v2 remains selectable via `--format-version 2`.
 - **`count --preset <kmc|jf>`（非破坏性兼容预设，P26-3）**：仅 `count` 子命令支持的长参数；不传 `--preset` 时不写任何参数、不打印任何额外 stderr，行为与输出字节与旧版 100% 一致。预设只在 CLI 解析后、参数校验与后端分派（含 `--engine compact` / `--compress-blocks` / `k > 64` 大 k 分支）前填补**未显式指定**的默认值，显式标志永远优先：
@@ -114,7 +121,8 @@ Positional vs option conventions:
 - **`k` 范围扩展为 `1..=256`（`count -k` 与 `histogram -i -k`）**：`k <= 64` 行为与 `.rkdb` v2/v3 字节完全不变；`k > 64`（65..=256，对齐 KMC 上限）自动走大 k 引擎并输出自描述定长记录容器 `RKDBK1`（8 字节魔数 `RKDBK1\0\0`，按键升序紧凑存储，支持 mmap O(log N) 二分点查）。`RKDBK1` 容器支持：`count`（自动分派）、`query`（位置/`-b`/`-s`/`--per-read`）、`dump`、`info`、`histogram --database`、`histogram -i -k 65..256`（含 `--approximate`）、同格式默认求和 `merge`（`--op sum`/`union-sum`）。`k > 64` 下 `count` 与 stdout `-o -`、`--engine compact/bucket`、`--format-version 2`、`--compress-blocks`、`--no-sort`、`--format text` 互斥报 `rc=2`；大 k 库与 `u128` 库混合 `merge` 报 `rc=2`；大 k 库用于 `algebra`/`fuzzy-query`/`convert`/`filter-reads` 参考库等 `u128` 子系统时干净返回非零错误码而不 panic。`-k 0` 或 `-k > 256` 报 `rc=2`（错误文案范围 `1..=256`）。
 - **默认 `count` 精确 v3 前缀分桶快速路径**：对满足条件（默认 `--engine countengine`、二进制 v3 落盘、`k <= 32`、plain 4 行 FASTQ 输入）的 `count` 默认走有界内存前缀分桶精确计数与流式 v3 直接写出路径，结果与标准 `CountEngine` **逐字节完全相同**，并自动重叠计算输入文件 SHA-256 血缘摘要；`.bam`/`.sam`/压缩文件/FASTA 或不满足快速路径条件时自动回退标准路径。设置环境变量 `RUSTKMER_DISABLE_BINNED_V3=1` 可强制关闭该快速路径（用于差分测试与对照）。
 
-- `query` uses positional `<DATABASE>` and takes k-mers positionally, sequence input via `-s/--sequence`, or interactive mode via `-i/--interactive`.
+- `query` uses positional `<DATABASE>` and takes k-mers positionally, sequence input via `-s/--sequence`, batch k-mer list via `-b/--batch`, or interactive mode via `-i/--interactive`.
+- **Default non-preloaded `query` contract**: all query modes run with `preload=false` unless `-l/--load` is explicitly given, keeping memory usage decoupled from database size. `--no-load` explicitly selects the same non-preloaded path with no warning; `-L` is retained as a deprecated short spelling that prints a stderr deprecation warning but returns identical results to `--no-load`.
 
 ## 7. Short-option quick-reference table (per subcommand)
 
@@ -123,12 +131,14 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 | Subcommand | Short options (`-s` → `--long`) |
 |---|---|
 | `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select` (boolean interactive select — **not** size), `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--size`, `--memory`, `--file-list`, `--engine`, `--strict-engine`, `--preset`, `--db-format` is not on `count`) |
-| `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load`, `-L/--no-load` (deprecated short, stderr warning), `-f/--format`, `-h/--help` (`--per-read`, `--per-read-min-count`, `--file-list`, `--db-format` are long-only) |
+| `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load` (explicit pre-load; default off), `-L/--no-load` (deprecated short, stderr warning), `-f/--format`, `-h/--help` (`--per-read`, `--per-read-min-count`, `--file-list`, `--db-format` are long-only) |
 | `histogram` | `-i/--input`, `-k/--kmer-length`, `-t/--threads` (parallel for `--approximate`), `-C/--canonical`, `-o/--output`, `-h/--help` (`--database`, `--db-format`, `--file-list`, `--approximate`, `--sample-bits`, `--resolution-bits`, `--max-coverage` are long-only; `--database` and `-i` and `--file-list` are mutually exclusive) |
 | `fastq-stats` | `-i/--input`, `-k/--kmer-length`, `-o/--output`, `-h/--help` (`--file-list` and `--overwrite` are long-only) |
 | `lineage-audit` | `-o/--output`, `-h/--help` (`--fastq-stats`, `--database`, `--histogram`, `--expected-reads`, `--expected-bases`, `--overwrite` are long-only; reads `.rkdb`) |
 | `profile` | `-i/--input`, `-o/--output-dir`, `-k/--kmer-length` (required), `-p/--ploidy` (required), `-t/--topology`, `-h/--help` (`--threads`, `--lambda`, `--write-low-confidence`, `--strict-bio`, `--hist-format`, `--overwrite` are long-only) |
-| `smudgeplot` | `-o/--output-dir`, `-L/--lower-count` (min canonical count, requires `--database`), `-h/--help` |
+| `smudgeplot` | `-o/--output-dir`, `-L/--lower-count` (min canonical count, requires `--database`), `-h/--help` (`--auto-lower-count`, `--smu`, `--input-format`, `--max-pair-coverage`, `--lambda`, `--refine-lambda`, `--canonical-pairs`, `--overwrite` etc. are long-only) |
+| `smudgeplot-cutoff` | `-f/--format` (`text` default, or `json`), `-h/--help` (`<HISTOGRAM>` positional required, `[BOUNDARY]` positional optional `L` default or `U`) |
+| `pan-matrix` | `-i/--input`, `-o/--output`, `-C/--canonical`, `-f/--format` (`tsv` default or `json`), `-h/--help` (`--file-list`, `--overwrite`, `--metric`, `--min-count`, `--labels`, `--no-header`, `--cluster`, `--linkage`, `--tree-output`, `--db-format` are long-only; alias `shared-matrix`) |
 | `dump` | `-o/--output`, `-f/--format` (`text` default, or `fasta`), `-h/--help` (`--db-format` is long-only) |
 | `convert` | `-i/--input`, `-o/--output`, `-h/--help` (`--format-version`, `--compress`, `--compress-blocks`, `--decompress`, `--no-clobber`, `--db-format`, `--output-format` are long-only) |
 | `stats` | `-f/--format`, `-o/--output`, `-p/--progress`, `-h/--help` (`--db-format` is long-only) |
@@ -144,12 +154,12 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 | Short flag | Meaning varies by command |
 |---|---|
 | `-L` | `count`/`prefix-query`: `--min-count`; `query`: `--no-load` (deprecated short, stderr warning); `smudgeplot`: `--lower-count` |
-| `-t` | `count`/`merge`: `--threads`; `profile`: `--topology` |
+| `-t` | `count`/`merge`/`histogram` (approximate): `--threads`; `profile`: `--topology` |
 | `-p` | `profile`: `--ploidy`; `stats`: `--progress`; `prefix-query`: `--pattern` |
-| `-i` | `count`/`merge`/`histogram`/`fastq-stats`/`profile`/`convert`: `--input`; `query`: `--interactive` |
-| `-s` | `count`: `--select` (boolean); `query`: `--sequence` |
+| `-i` | `count`/`merge`/`histogram`/`fastq-stats`/`profile`/`convert`/`pan-matrix`: `--input`; `query`: `--interactive` |
+| `-s` | `count`: `--select` (boolean); `query`/`fuzzy-query-batch`: `--sequence` |
 | `-b` | `query`: `--batch` (file); `fuzzy-query`/`fuzzy-query-batch`: `--batch-size` |
-| `-f` | `query`/`prefix-query`/`stats`/`dump`/`fuzzy-*`: `--format` (allowed values differ per command — `query --per-read` allows only `tsv/json/csv`, `dump` allows only `text/fasta`) |
+| `-f` | `query`/`prefix-query`/`stats`/`dump`/`fuzzy-*`/`pan-matrix`/`smudgeplot-cutoff`: `--format` (allowed values differ per command — `query --per-read` allows only `tsv/json/csv`, `dump` allows only `text/fasta`, `pan-matrix` allows `tsv/json`, `smudgeplot-cutoff` allows `text/json`) |
 
 ## 8. `query --per-read` and `profile` script notes
 
@@ -159,3 +169,31 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
   - Only ACGT-only length-`k` windows are valid (`N` windows skipped); `matched` threshold is `--per-read-min-count` (default `1`); when `total_valid_windows == 0` both `matched_fraction` and `mean_count` are `0.0`.
 - Standard `query` supports `-f/--format {tsv,plain,json,csv}` and `--invalid-key-policy {zero,error,skip}` plus `--unique-keys`. JSON output is serialized with `serde_json`. `-s` sequence mode writes `valid_windows=` and `skipped_windows=` diagnostics to stderr and skips `N`-containing windows.
 - `profile` exit codes: `0` for `grade` in `{high, medium}`; `6` for `low`/`degenerate`/fit failure (complete report written); `8` when `--write-low-confidence` is given; `3` when `-o` non-empty without `--overwrite` (checked before fitting). Read `report.json["grade"]` and `report.json["schema_version"]` rather than parsing human prose.
+
+## 9. `smudgeplot-cutoff`, `smudgeplot --auto-lower-count` and `pan-matrix` contract
+
+### `smudgeplot-cutoff <HISTOGRAM> [BOUNDARY]`
+
+- Purpose: pure-Rust port of official `smudgeplot cutoff` (KamilSJaron/smudgeplot `cutoff()`/`local_min()`/`round_up_nice()` heuristics) so `L` can be derived from a frequency histogram without FastK. Histogram parsing reads two-column `coverage<TAB>frequency` (tolerating `#` comments, blank lines, header rows) and densifies onto coverage coordinates (`0..=max_coverage`, missing bins = 0) so local-minimum index `i` is the true coverage value. Empty/missing histograms or `max_coverage > 50_000_000` fail with `rc=4` (`INPUT_INVALID`).
+- `L` (default when `BOUNDARY` omitted, case-insensitive): `m` = first local minimum index (official predicate `(i==0 || ys[i-1] >= ys[i]) && (i==len-1 || ys[i] < ys[i+1])`), `L = max(10, round_half_even(1.25 * m))` computed with exact integer round-half-to-even matching Python `round` (no float rounding drift). Stdout in `text` format is exactly `<L>\n`.
+- `U` (case-insensitive, legacy): 99.8% quantile of coverage>=1 observations rounded up via official `round_up_nice`, with stderr warning that the updated recommended algorithm does not use `U`.
+- `--format text` (default) prints the integer only; `--format json` prints one JSON object (`boundary`, `threshold`, method metadata, `input_sha256`) to stdout. Never writes files; invalid `BOUNDARY` is rejected by clap with `rc=2`.
+
+### `smudgeplot --auto-lower-count` and `ploidy_model_summary`
+
+- `smudgeplot --database <RKDB>` keeps the explicit `-L/--lower-count` requirement **unless** `--auto-lower-count` is passed (omitting both fails before reading the database or creating `-o`, preserving `database_requires_explicit_lower_count_before_reading`). `--auto-lower-count` requires `--database` and conflicts with `-L` (clap `rc=2`).
+- With `--auto-lower-count`, the database's exact coverage spectrum is computed and the same `L` heuristic is applied; stderr prints `info: auto-estimated lower_count L=<L> ...` and the estimated value is recorded at `report.json["options"]["pair_search"]["lower_count"]`.
+- `report.json` additionally includes a top-level `ploidy_model_summary` object (additive key; existing keys and file bundle unchanged) summarizing descriptive model-weight support for `2n` (`AA`, `AB`), `3n` (`AAA`, `AAB`, `ABB`, `BBB`) and `4n` (`AAAA`, `AAAB`, `AABB`, `ABBB`, `BBBB`) structure sets, plus `models` (sorted by `covered_fraction` descending), `top_model_label`, and an `interpretation` string explicitly stating these weights are descriptive, not an evolutionary ploidy proof. A matching summary block is appended to `summary.txt`.
+
+### `pan-matrix` (alias `shared-matrix`)
+
+- Inputs: `-i <DB>...` or `--file-list <FILE>` (mutually exclusive; at least 2 databases required, otherwise `rc=2`). Containers follow `--db-format` (`auto` default). All pairwise merges use sorted `(key, count)` streams; parallel work uses the global rayon pool.
+- `--metric <shared|jaccard|weighted-jaccard|containment>` (default `shared`):
+  - `shared`: integer `|A_i ∩ A_j|` (off-diagonal and diagonal `n_i` where `n_i` is retained distinct key count after `--min-count` and optional `-C` normalization/merging);
+  - `jaccard`: `|A_i ∩ A_j| / |A_i ∪ A_j|` (diagonal `1.0`);
+  - `weighted-jaccard`: `Σ min(c_A, c_B) / Σ max(c_A, c_B)`;
+  - `containment`: `|A_row ∩ A_col| / n_row` (`containment-a-in-b` convention).
+- `--min-count N` (default `1`) filters to k-mers with `count >= N` in each database; `-C` canonicalizes keys (`min(k, revcomp(k))`) and merges duplicates (summing counts for weighted metrics).
+- Labels: `--labels L1,L2,...` must have exact input count and unique non-empty labels (else `rc=2`); default labels are file stems (`.kmc_pre`/`.kmc_suf` stripped) disambiguated deterministically with numeric suffixes on collision.
+- Output (`-o FILE` or stdout): `tsv` default has header row `sample\t<label_1>...` and `<label_i>\t<val>...` rows (`shared` printed as integers, float metrics fixed 6 decimals); `--no-header` prints a bare `N×N` numeric TSV (valid only with `tsv`, combining with `json` returns `rc=2`). `--format json` outputs `{metric, min_count, canonical, labels, matrix, ...}`. Existing `-o` or `--tree-output` files fail with `rc=3` (`OUTPUT_EXISTS`) before computation unless `--overwrite` is given.
+- Clustering: enabled by `--cluster` or `--tree-output FILE`; `--linkage <average|complete|single>` (default `average`, size-weighted Lance-Williams for average). Distance is `1 - Jaccard` when `--metric` is `shared` or `jaccard`, `1 - weighted-jaccard` for `weighted-jaccard`, and symmetric `1 - mean(containment_ij, containment_ji)` for `containment` (exact formula string recorded in output `distance` field); deterministic tie-breaking by ascending active node-id pair. `--tree-output` writes Newick + `\n` (respects `overwrite`); `merges` uses scipy-compatible node numbering (leaves `0..n-1`, k-th merge creates node `n+k`, entries `{step, left, right, height, size}`). With `--format tsv`, matrix file stays pure matrix and clustering metadata is not appended to it.

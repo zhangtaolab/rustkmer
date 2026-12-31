@@ -294,6 +294,14 @@ pub struct SmudgeplotArgs {
     #[arg(short = 'L', long = "lower-count", requires = "database")]
     pub lower_count: Option<u64>,
 
+    /// Automatically estimate the lower-count threshold L from the database's k-mer frequency spectrum (official cutoff heuristic: first local minimum * 1.25, min 10); requires --database and conflicts with -L
+    #[arg(
+        long = "auto-lower-count",
+        requires = "database",
+        conflicts_with = "lower_count"
+    )]
+    pub auto_lower_count: bool,
+
     /// Maximum allowed sum of the two k-mer counts during pair extraction
     #[arg(long, default_value_t = 1000)]
     pub max_pair_coverage: u64,
@@ -380,13 +388,21 @@ pub enum Commands {
     /// Analyze k-mer coverage pairs from RKDB or a three-column SMU table
     Smudgeplot(SmudgeplotArgs),
 
+    /// Estimate lower (L) or legacy upper (U) k-mer count cutoff from a two-column frequency histogram (official smudgeplot cutoff heuristic)
+    #[command(name = "smudgeplot-cutoff")]
+    SmudgeplotCutoff(crate::cli::commands::smudgeplot_cutoff::SmudgeplotCutoffArgs),
+
+    /// Compute pairwise shared k-mer count or similarity matrix across multiple databases, with optional hierarchical clustering
+    #[command(name = "pan-matrix", visible_alias = "shared-matrix")]
+    PanMatrix(crate::cli::commands::pan_matrix::PanMatrixArgs),
+
     /// Count k-mers in sequence files
     Count {
         /// K-mer size (supported range: 1..=256, i.e. 1-256 inclusive; k>64 writes native large-k RKDBK1 container)
         #[arg(short, long, value_parser = crate::cli::common_args::parse_k_1_256)]
         k: usize,
 
-        /// Input sequence files
+        /// Input sequence files (multiple files like paired-end R1/R2 .fq.gz accepted at once; FASTA/FASTQ plain or .gz/.bz2/.xz/.zst compressed and BAM/SAM auto-detected by magic bytes; each file's reads counted independently per window, never cross-file paired)
         #[arg(short = 'i', long, num_args = 1.., conflicts_with = "directory")]
         input: Vec<String>,
 
@@ -530,11 +546,11 @@ pub enum Commands {
         #[arg(short, long)]
         interactive: bool,
 
-        /// Force pre-loading of database file into memory
+        /// Force pre-loading of database file into memory (default: off; all modes use non-preloaded mmap/disk/index lookup unless -l/--load is given)
         #[arg(short, long)]
         load: bool,
 
-        /// Disable pre-loading of database file into memory
+        /// Disable pre-loading of database file into memory (now the default for all modes; -L short flag prints a deprecation warning, use --no-load)
         #[arg(short = 'L', long, conflicts_with = "load")]
         no_load: bool,
 
