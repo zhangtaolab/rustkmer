@@ -398,7 +398,7 @@ pub enum Commands {
         #[arg(short, long, value_parser = crate::cli::common_args::parse_k_1_256)]
         k: usize,
 
-        /// Input sequence files
+        /// Input sequence files (multiple files like paired-end R1/R2 .fq.gz accepted at once; FASTA/FASTQ plain or .gz/.bz2/.xz/.zst compressed and BAM/SAM auto-detected by magic bytes; each file's reads counted independently per window, never cross-file paired)
         #[arg(short = 'i', long, num_args = 1.., conflicts_with = "directory")]
         input: Vec<String>,
 
