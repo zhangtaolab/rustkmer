@@ -9,6 +9,7 @@ use crate::database::format_v3::V3FileReader;
 use crate::database::text_reader::{detect_database_file_kind, DatabaseFileKind};
 use crate::error::ProcessingError;
 use crate::report::{self, smudgeplot as smudgeplot_report};
+use crate::smudgeplot::cutoff::{dense_histogram, estimate_lower_cutoff_L};
 use crate::smudgeplot::{
     analyze_smudges_with_refine, hetmer_histogram_from_rkdb, hetmer_histogram_from_u64_entries,
     local_aggregation, LambdaGridConfig, LocalAggregationConfig, PairSearchConfig, SmuRow,
@@ -29,8 +30,8 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
         mask_errors: !args.no_mask_errors,
     };
     let (table, metadata) = if let Some(database_path) = &args.database {
-        let pair_search = PairSearchConfig {
-            min_count: args.lower_count.expect("validated for database"),
+        let mut pair_search = PairSearchConfig {
+            min_count: args.lower_count.unwrap_or(1),
             sum_max: args.max_pair_coverage,
             oriented_pair_counting: !args.canonical_pairs,
             legacy_exclude_minor_500: args.legacy_exclude_minor_500,
@@ -45,6 +46,11 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
             let k = vr.header().kmer_size;
             let total_distinct = vr.header().total_distinct;
             let pairs = vr.collect_sorted_pairs()?;
+            if args.auto_lower_count {
+                let min_count = auto_lower_count(pairs.iter().map(|(_, count)| *count))?;
+                pair_search.min_count = min_count;
+                eprintln!("info: auto-estimated lower_count L={min_count} (cutoff heuristic)");
+            }
             let table = hetmer_histogram_from_u64_entries(usize::from(k), pairs, &pair_search)
                 .context("RKDB v3 pair extraction failed")?;
             let rows_usize = usize::try_from(total_distinct).unwrap_or(usize::MAX);
@@ -61,6 +67,12 @@ pub fn execute_smudgeplot(args: SmudgeplotArgs) -> Result<()> {
             let database = RKDatabase::from_file_path(database_path)
                 .map_err(|error| anyhow::anyhow!(error.to_string()))
                 .with_context(|| format!("cannot read RKDB {}", database_path.display()))?;
+            if args.auto_lower_count {
+                let min_count =
+                    auto_lower_count(database.entries.iter().map(|entry| u64::from(entry.count)))?;
+                pair_search.min_count = min_count;
+                eprintln!("info: auto-estimated lower_count L={min_count} (cutoff heuristic)");
+            }
             let table = hetmer_histogram_from_rkdb(&database, &pair_search)
                 .context("RKDB pair extraction failed")?;
             let metadata = smudgeplot_report::RunMetadata {
@@ -374,6 +386,15 @@ fn parse_smu_table(content: &str, format: SmuInputFormat) -> Result<SmuTable> {
     }
 }
 
+fn auto_lower_count(counts: impl Iterator<Item = u64>) -> Result<u64> {
+    let mut bins = BTreeMap::<u64, u64>::new();
+    for count in counts {
+        *bins.entry(count).or_insert(0) += 1;
+    }
+    let ys = dense_histogram(&bins)?;
+    Ok(estimate_lower_cutoff_L(&ys)?)
+}
+
 fn validate(args: &SmudgeplotArgs) -> Result<()> {
     let input = match (&args.database, &args.smu) {
         (Some(database), None) => database,
@@ -384,18 +405,24 @@ fn validate(args: &SmudgeplotArgs) -> Result<()> {
         bail!("input is not a readable file: {}", input.display());
     }
     report::validate_output_directory(&args.output_dir, args.overwrite)?;
+    if args.auto_lower_count && args.database.is_none() {
+        bail!("--auto-lower-count requires --database");
+    }
     if args.smu.is_some()
-        && (args.lower_count.is_some() || args.canonical_pairs || args.legacy_exclude_minor_500)
+        && (args.lower_count.is_some()
+            || args.auto_lower_count
+            || args.canonical_pairs
+            || args.legacy_exclude_minor_500)
     {
         bail!(
-            "--lower-count, --canonical-pairs, and --legacy-exclude-minor-500 require --database"
+            "--lower-count, --auto-lower-count, --canonical-pairs, and --legacy-exclude-minor-500 require --database"
         );
     }
     if args.database.is_some() {
-        let lower = args
-            .lower_count
-            .ok_or_else(|| anyhow::anyhow!("--lower-count/-L is required with --database"))?;
-        if lower == 0 {
+        if args.lower_count.is_none() && !args.auto_lower_count {
+            bail!("pass --lower-count/-L or --auto-lower-count with --database");
+        }
+        if args.lower_count == Some(0) {
             bail!("--lower-count must be positive");
         }
     }

@@ -9,8 +9,10 @@
 mod error;
 
 pub mod aggregate;
+pub mod cutoff;
 pub mod inference;
 pub mod pairs;
+pub mod ploidy_summary;
 pub mod smu;
 
 pub use aggregate::{
