@@ -147,6 +147,8 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 | `fuzzy-query-batch` | `-s/--sequence`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` |
 | `filter-reads` | `-d/--database`（别名 `-r`）, `-i/--input`, `-o/--output`, `-k/--kmer-length`, `-C/--canonical`, `-q/--quiet`, `-h/--help`（`--no-canonical`, `--trim`, `--hard-mask`, `--db-min-count`, `--db-max-count`, `--min-kmers`, `--max-kmers`, `--output-format`, `--no-clobber`, `--db-format` 为 long-only） |
 | `merge` | `-i/--input`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-t/--threads` (alias `--num-threads`), `-h/--help` |
+| `algebra` | `-o/--output`, `-k/--k`, `-C/--canonical`, `-t/--threads`, `-q/--quiet`, `-h/--help` (`<EXPR>` positional required; `--format-version`, `--no-canonical`, `--json`, `--no-clobber`, `--labels`, `--labels-out` are long-only; `-o` optional for a `similarity(...)` root) |
+| `filter` | `-i/--input`, `-o/--output`, `-q/--quiet`, `-h/--help` (`<EXPR>` positional required; `--format-version`, `--no-clobber` are long-only) |
 | `prefix-query` | `-p/--pattern`, `-x/--prefix`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-L/--min-count`, `-U/--max-count`, `-h/--help` |
 
 ### High-collision short options

@@ -31,7 +31,7 @@ No `bincode`, no C/C++.
 | `6..8` | 2 | `kmer_size` | `u16 LE` (`1..=64` in Phase 20–23 pre-1.1; field u16 allows k≤128 in P23) |
 | `8` | 1 | `flags` | bit0 `sorted` (=1 required), bit1 `canonical`, bits 2..7 reserved = 0 |
 | `9` | 1 | `key_bytes` | `u8` = `ceil(2*kmer_size/8)` (k=31→8, k=32→8, k=33→9, k=64→16; must match exactly) |
-| `10` | 1 | `codec` | `0` = `none` (uncompressed v3, mmap/point-queryable); `1` = `gzip` (archive wrapper) |
+| `10` | 1 | `codec` | `0` = `none` (uncompressed v3, mmap/point-queryable); `1` = `gzip` (archive wrapper, not point-queryable); `2` = `zlib-blocks` (per-block compressed, point-queryable — §11.3.1) |
 | `11` | 1 | `prefix_bits` | `min(2*kmer_size, 14, max(kmer_size, 2))` — fixed format constant derived solely from `kmer_size` (not a user CLI knob); `k=1`→2, `k=2`→2, `k=8`→8, `k>=14`→14 |
 | `12..16` | 4 | `default_block_keys` | `u32 LE` = `512` canonical default (decode allows `1..=512`) |
 | `16..24` | 8 | `data_offset` | `u64 LE` (`16..24`): start of data section |
@@ -198,9 +198,11 @@ text; `runtime_context: {"arch", "os"}` object in JSON) kept separate from file-
   decompressed byte count == `TAG_ARCHIVE_UNCOMPRESSED_SIZE` and SHA-256 == `TAG_ARCHIVE_UNCOMPRESSED_SHA256`,
   then writes those exact bytes atomically. Hence restored `codec=none` file is **byte-for-byte identical**
   to the original uncompressed v3 file.
-- **Point-query/mmap rejection**: opening a `codec != 0` archive with `V3FileReader` (or `query`/`dump`/`stats`
+- **Point-query/mmap rejection**: opening a `codec = 1` archive with `V3FileReader` (or `query`/`dump`/`stats`
   direct binary readers) returns a controlled `INPUT_INVALID` (exit code `4`) error containing verbatim
   hint `run 'rustkmer convert --decompress'` — never silently treats compressed bytes as block data.
+  `codec = 2` (`zlib-blocks`) is point-queryable without full-file decompression (§11.3.1); any other
+  codec byte is rejected at header validation.
   `info` and `convert` read `codec=1` archives directly (header/meta, and gunzip for `convert`).
 - Pure-Rust `gzip` (`flate2` with `zlib-rs`) is used instead of introducing new compression dependencies;
   `lz4`/`zstd-sys` are not needed and `zstd-sys` remains banned.

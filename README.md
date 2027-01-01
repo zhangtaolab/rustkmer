@@ -4,8 +4,8 @@
 [![CI](https://github.com/zhangtaolab/rustkmer/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangtaolab/rustkmer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](Cargo.toml)
-[![Rust](https://img.shields.io/badge/rust-1.82%2B-orange.svg)](https://www.rust-lang.org)
-[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyo3/pyproject.toml)
+[![Rust](https://img.shields.io/badge/rust-1.87%2B-orange.svg)](https://www.rust-lang.org)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyo3/pyproject.toml)
 
 RustKmer 是用 Rust 编写的高性能 k-mer 计数、查询与分析工具包（纯 Rust 实现，不链接 C/C++ 库）。它提供两个共享同一核心库的入口：命令行工具 `rustkmer`（基于 clap）和 Python 扩展模块 `pyrustkmer`（基于 PyO3）。面向需要在基因组规模上计数、查询、合并、过滤和分析 k-mer 的生物信息学用户。
 
@@ -21,8 +21,8 @@ RustKmer 是用 Rust 编写的高性能 k-mer 计数、查询与分析工具包�
 
 ## 系统要求
 
-- Rust 1.82 或更高版本（`Cargo.toml` 的 `rust-version = "1.82"`；仓库 CI 固定使用 `1.101.0` 做门禁检查）
-- Python 3.11 或更高版本（仅构建/使用 `pyrustkmer` 时需要；`pyo3/pyproject.toml` 声明 `requires-python = ">=3.11"`）
+- Rust 1.87 或更高版本（`Cargo.toml` 的 `rust-version = "1.87"`；仓库 CI 使用 `dtolnay/rust-toolchain@stable` 做门禁检查）
+- Python 3.10 或更高版本（仅构建/使用 `pyrustkmer` 时需要；`pyo3/pyproject.toml` 声明 `requires-python = ">=3.10"`）
 - Linux、macOS 或 Windows；CI 在三个平台上运行根 crate 测试与 PyO3 wheel 构建
 - 构建 Python 扩展还需要 `maturin >= 1.0, < 2.0` 和系统链接器（linker，如 `cc`/gcc/clang 或 Xcode Command Line Tools；Rust 核心本身为纯 Rust，不依赖外部 C/C++ 算法库）
 
@@ -42,7 +42,7 @@ rustc --version
 cargo --version
 ```
 
-如果系统已安装 Rust，确认 `rustc --version >= 1.82.0` 即可。更多环境、镜像源与离线构建配置见 [INSTALL.md](INSTALL.md)。
+如果系统已安装 Rust，确认 `rustc --version >= 1.87.0` 即可。更多环境、镜像源与离线构建配置见 [INSTALL.md](INSTALL.md)。
 
 ## 安装
 
@@ -118,7 +118,7 @@ rustkmer --help   # 查看全部子命令列表
 
 | 功能 | 命令示例 | 关键说明与默认值 |
 |---|---|---|
-| **K-mer 计数** | `rustkmer count -k 31 -i pair1.fq.gz pair2.fq.gz -o db.rkdb -t 16` | **默认非 canonical**（要合并正反链加 `-C`）；默认写自有 **RKDB v3**（精确 u64 计数）；`-o` **必填**；默认允许覆盖，`--no-clobber` 拒绝覆盖（rc=3） |
+| **K-mer 计数** | `rustkmer count -k 31 -i pair1.fq.gz pair2.fq.gz -o db.rkdb -t 16` | **默认非 canonical**（要合并正反链加 `-C`）；默认写自有 **RKDB v3**（精确 u64 计数）；`-o` **必填**；默认允许覆盖（`count` 没有 `--overwrite`/`--no-clobber` 标志，传入报 rc=2） |
 | **按预设语义计数** | `rustkmer count --preset jf -i reads.fq.gz -o out.rkdb` 或 `rustkmer count --preset kmc ...` | `--preset jf` = 非 canonical + min-count=1；`--preset kmc` = canonical + min-count=2（精确计数不截断）；显式传的参数优先 |
 | **小体积压缩库 + 直接在线点查** | `rustkmer count -k 31 -i reads.fq.gz -o small.rkdb --compress-blocks` | 压缩块库实测约 3–7 B/键；不解压就能直接被 `query`、`histogram`、`smudgeplot`、`merge`、`dump` 等读取 |
 | **单条 / 多键精确点查** | `rustkmer query db.rkdb GGCCATGGACTTAAAAGTAGATGCCTTGGTT` | 返回出现次数；**默认免整库预加载**（大库只占数 MiB 内存、mmap 直查）；要强制加载进内存加 `-l` |
@@ -262,7 +262,7 @@ db = PyDatabase("genome_k21.rkdb", LoadMode.Preload)
 prefix = db.query_prefix("ATG")
 print(prefix.total_matches, prefix.matches)
 
-# 独立的查询引擎返回 dict[str, str]
+# 独立的查询引擎返回 dict[str, int]
 engine = PyPrefixQuery("genome_k21.rkdb")
 matches = engine.query_prefix("ATG")
 print(len(matches))
@@ -393,7 +393,7 @@ rustkmer merge -i <DB1> <DB2> [...] -o <OUTPUT> [OPTIONS]
 - `--keep-intermediate`：保留中间文件用于调试
 - `-v, --verbose` / `-q, --quiet`
 
-合并要求所有输入具有相同的 k-mer 大小；canonical 设置默认也必须一致，但启用 `--use-prefix-cache` 时会跳过 canonical 检查，混合 canonical 的输入统一转换为 canonical 模式合并。
+合并要求所有输入具有相同的 k-mer 大小与 canonical 设置（混合 canonical 会通不过兼容性检查而被拒绝）。唯一例外：显式 `--use-prefix-cache` 且**所有输入均为 v2、输出为 v2**（`--format-version 2`）时走兼容分支，跳过 canonical 检查并把混合 canonical 输入统一转为 canonical 合并；含 v3 输入或 v3 输出时 `--use-prefix-cache` 仍走统一流式求和路径，canonical 必须一致。
 
 ### `fuzzy-query`
 
@@ -590,15 +590,16 @@ rustkmer pan-matrix -i clone1.rkdb clone2.rkdb clone3.rkdb --no-header -o bare_m
 
 仓库内的基准测试工具位于 `scripts/bench/`，只依赖 Python 3 标准库。它通过操作系统 rusage（macOS 的 `/usr/bin/time -l` 或 Linux 的 `/usr/bin/time -v`）采集 release 二进制的 wall-clock 时间与峰值 RSS，并要求每次运行的 `distinct_kmers > 0`。
 
-已提交的完整对比报告见 [docs/benchmark-report.md](docs/benchmark-report.md)，由已提交的结果 JSON 机械渲染。报告中的代表性数据（arm `count-A`）：
+已提交的完整对比报告见 [docs/benchmark-report.md](docs/benchmark-report.md)，由 `scripts/bench/render_report.py` 从已提交的结果 JSON 机械渲染（CI 强制文档与 JSON 同步）。报告覆盖 pinned 容器多工具公平基准（count_pass 准入）、Phase 19 Benchmark B 门禁、集合代数 G10 性能与标签门禁、跨架构并列报告与 Phase-12 合并验证 verdict。代表性数据（pinned 容器臂：k=31 canonical、20 线程、2M 条 100 bp 合成 reads，wall/峰值 RSS 中位数）：
 
-| 场景 | RustKmer | Jellyfish2 | 对比 |
-|------|----------|------------|------|
-| k=31 全量计数 | 494.19 s / 55.22 GiB | 843.02 s / 84.00 GiB | wall −41.4%，峰值 RSS −34.3% |
-| k=21 全量计数 | 505.77 s / 49.27 GiB | 97.26 s / 46.84 GiB | wall +420.0%，RSS +5.2%（superseded：v2.0 在 CRR1936095 上实测 144.69 s，见 `.planning/milestones/v2.0-phases/10-benchmark-verdict/`） |
-| k=31 切片计数 | 16.17 s / 5.59 GiB | 22.90 s / 84.84 GiB | wall −29.4%，峰值 RSS −93.4% |
+| 工具 | wall 中位 | 峰值 RSS 中位 |
+|------|----------|------------|
+| RustKmer | 1.459 s | 1.101 GiB |
+| Jellyfish2（最优 `-s` 臂 80M） | 2.2126 s | 0.8237 GiB |
+| KMC | 1.687 s | 1.7634 GiB |
+| meryl | 3.0868 s | 1.4786 GiB |
 
-报告结论明确指出（v1.0 / CRR2044018 替代数据集，该报告已标注 superseded）：RustKmer 在 k=31 全量计数上快于 Jellyfish2，在 k=21 全量计数上慢于 Jellyfish2；不同 k 值和规模下的结果并不一致。v2.0 在 CRR1936095 真实数据集上的复测（k=21 CLI 144.69 s、k=31 CLI 147.08 s，两个 k 均快于 jellyfish）见 `.planning/milestones/v2.0-phases/10-benchmark-verdict/`。
+RustKmer 相对最优 JF 臂的 wall 中位比值 **0.6594**（更快）、峰值 RSS 中位比值 **1.3367**（更高）。Phase-12 合并 verdict 在 k=21/k=31 均为 YES（rustkmer merge wall 中位 63.34 s / 82.86 s，jellyfish-merge 88.44 s / 114.7 s）。v2.0 在 CRR1936095 真实数据集上的复测（k=21 CLI 144.69 s、k=31 CLI 147.08 s，两个 k 均快于 jellyfish）见 `.planning/milestones/v2.0-phases/10-benchmark-verdict/`。
 
 本地运行：
 
@@ -617,15 +618,16 @@ CI 回归门禁（`.github/workflows/benchmark.yml`）在 `ubuntu-latest` 和 `m
 
 ## 内存受限合并
 
-`rustkmer merge` 支持显式内存预算（`--max-memory`，接受 `32GB`、`1TB` 等格式）和合并策略（`--merge-mode auto|memory|streaming`）：
+自 Phase 21c 起，`rustkmer merge` 的默认路径（不带 `--op`）是**统一流式求和执行器**（algebra `Op::Sum` k-way 外部 merge-join）：无论输入规模始终流式执行，内存占用与库大小解耦。该路径下 `--merge-mode` 不参与路由；`--max-memory`（接受 `32GB`、`1TB` 等格式）只做格式合法性校验，不用于路由决策。
+
+旧的估算路由语义仅保留在**显式兼容分支**：`--use-prefix-cache` 且所有输入均为 v2、输出为 v2（`--format-version 2`）：
 
 - **默认预算**：未指定 `--max-memory` 时取系统总内存的 50%；Linux 读取 `/proc/meminfo` 的 `MemTotal`，不可用平台（包括 macOS）回退为 32GB。
-- **只读头部估算**：路由前只读取每个输入的 42 字节头部（`total_kmers` 记录条数）估算内存，不扫描整个文件；头部不可读或 `total_kmers == 0` 时按文件大小回退估算（每条记录 20 字节）并输出警告。
-- **`auto`（默认）**：估算超出预算时无条件路由到流式合并（外部排序），预算内的输入仍走内存快速路径。
+- **`auto`（默认）**：估算超出预算时路由到流式合并（外部排序），预算内的输入走内存快速路径。
 - **`memory`**：强制内存合并；估算超出预算时直接报错拒绝，而不是冒险 OOM。
 - **`streaming`**：始终流式合并，忽略估算。
 - **临时文件**：流式合并按每块 5000 万 k-mer 分块外部排序，临时文件由 RAII 管理器清理，即使中途出错也会在析构时删除。
-- **`--use-prefix-cache`**：启用带错误隔离的前缀缓存合并路径，配合 `--batch-size`、`--num-threads` 使用；在该路径下 `--merge-mode` 选择的是桶内策略而非顶层路由。
+- 该分支下 `--merge-mode` 选择的是桶内策略而非顶层路由，配合 `--batch-size`、`--num-threads`、`--temp-dir`、`--keep-intermediate` 使用；混合 canonical 输入会被统一转为 canonical（此时各桶强制 memory 桶内策略）。
 
 ## 计数器内存布局
 
@@ -647,7 +649,7 @@ CI 回归门禁（`.github/workflows/benchmark.yml`）在 `ubuntu-latest` 和 `m
 | `PyCounter` | 计数 k-mer，支持从序列、FASTA、FASTQ 读入并保存 `.rkdb`（默认 v2，`format_version=3` 可写 v3） |
 | `PyDatabase` | 加载数据库并执行精确、批量、前缀、模糊（`fuzzy_query`/`query_fuzzy` 均已实现）查询、合并、导出与统计；长操作释放 GIL |
 | `PyFuzzyQuery` | 通配符/突变容忍查询引擎 |
-| `PyPrefixQuery` | 前缀查询引擎；`query_prefix` 返回 `dict[str, str]` |
+| `PyPrefixQuery` | 前缀查询引擎；`query_prefix` 返回 `dict[str, int]` |
 | `PyExtendedPrefixQuery` | 带性能指标的前缀/混合查询引擎 |
 | `PyFormatter` | 查询结果格式化工具 |
 | `LoadMode` | `Preload` / `MemoryMapped` / `Lazy` |
@@ -724,9 +726,9 @@ cd pyo3
 maturin develop --release
 ```
 
-**Python 版本低于 3.11**
+**Python 版本低于 3.10**
 
-`pyo3/pyproject.toml` 要求 `requires-python = ">=3.11"`。用 `python3.11 -m venv .venv` 创建环境，或使用 conda 创建 `python=3.11` 环境。
+`pyo3/pyproject.toml` 要求 `requires-python = ">=3.10"`。用 `python3.10 -m venv .venv`（或更高版本）创建环境，或使用 conda 创建 `python=3.10`（或更高版本）环境。
 
 **找不到 `rustkmer` 命令**
 

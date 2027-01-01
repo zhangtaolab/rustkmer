@@ -39,9 +39,13 @@ The `PyDatabase` class supports three loading modes to balance performance and m
 # Install from source
 maturin develop --release
 
-# Or with pip (when published)
-pip install pyrustkmer
+# Or with pip (when published; distribution name is `rustkmer`, import module `pyrustkmer`)
+pip install rustkmer
 ```
+
+> **Note:** the package is not yet published to PyPI. Do not run `pip install pyrustkmer` —
+> that name belongs to an unrelated third-party package. Build from source (above) until
+> the `rustkmer` distribution is published.
 
 ### Dev-venv pitfall: a stale package directory shadows a hand-copied extension
 
@@ -82,7 +86,7 @@ broken shape.
 from pyrustkmer import PyDatabase, PyCounter, LoadMode
 
 # Create a k-mer counter
-counter = PyCounter(k=21, canonical=True)
+counter = PyCounter(21, canonical=True)
 
 # Add sequences to count k-mers
 counter.add_sequence("ATCGATCGATCGATCG")
@@ -187,10 +191,11 @@ result = fuzzy.query_fuzzy("ATNNN", max_mutations=2)
 
 ## Legacy API (Backward Compatible)
 
-The legacy methods are still available but marked as deprecated:
+The legacy methods are still available as silent aliases of the unified methods (no
+deprecation warning is emitted; only `force_lazy_mode()` prints a deprecation warning):
 
 ```python
-# Old methods (still work but show deprecation warnings)
+# Old methods (silent aliases; prefer the unified API)
 result = db.query("ATGCGATGCTAGCGCTAGCTAG")  # Use query_exact() instead
 result = db.fuzzy_query("ATNNN", max_mutations=2)  # Use PyFuzzyQuery.query_fuzzy() instead
 result = db.query_prefix_optimized("ATGCG")  # Use query_prefix() instead
@@ -409,7 +414,7 @@ Then confirm the version in that interpreter:
 
 ### Upgrading from v0.4.0 to v0.4.1
 
-**Old API (Still works but deprecated):**
+**Old API (still works as silent aliases of the unified methods):**
 ```python
 result = db.query("ATGCGATGCTAGCGCTAGCTAG")
 result = db.fuzzy_query("ATNNN", max_mutations=2)
