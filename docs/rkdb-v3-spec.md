@@ -28,7 +28,7 @@ No `bincode`, no C/C++.
 |---:|---:|---|---|
 | `0..4` | 4 | `magic` | `b"RKDB"` |
 | `4..6` | 2 | `version` | `u16 LE`, must be `3` |
-| `6..8` | 2 | `kmer_size` | `u16 LE` (`1..=64` in Phase 20–23 pre-1.1; field u16 allows k≤128 in P23) |
+| `6..8` | 2 | `kmer_size` | `u16 LE`, validated `1..=64` (k=65..=256 uses the separate `RKDBK1` container, never v3) |
 | `8` | 1 | `flags` | bit0 `sorted` (=1 required), bit1 `canonical`, bits 2..7 reserved = 0 |
 | `9` | 1 | `key_bytes` | `u8` = `ceil(2*kmer_size/8)` (k=31→8, k=32→8, k=33→9, k=64→16; must match exactly) |
 | `10` | 1 | `codec` | `0` = `none` (uncompressed v3, mmap/point-queryable); `1` = `gzip` (archive wrapper, not point-queryable); `2` = `zlib-blocks` (per-block compressed, point-queryable — §11.3.1) |

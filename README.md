@@ -126,7 +126,7 @@ rustkmer --help   # 查看全部子命令列表
 | **K-mer 汇总统计** | `rustkmer stats db.rkdb` | 输出 distinct、total、min/max/mean/median 等汇总统计 |
 | **精确频谱直方图**（每个出现次数对应多少种 k-mer） | `rustkmer histogram --database db.rkdb -o k31.histo` 或 `rustkmer histogram -i r1.fq.gz r2.fq.gz -k 31 -C -o k31.histo` | 输出标准两列 `coverage<TAB>frequency`；默认拒绝覆盖已有文件（rc=3） |
 | **低内存近似频谱直方图** | `rustkmer histogram -i reads.fq.gz -k 31 --approximate -t 20 -o approx.histo` | 内置纯 Rust ntCard 流式估计算法，峰值内存约 130 MiB，支持 `-t` 多线程且结果完全确定 |
-| **基因组大小 / 杂合率 / 重复率估计** | `rustkmer profile -i k31.histo -k 31 -p 2 -o gs_out` | **内置 GenomeScope 2.0 核心数学的纯 Rust 实现**，不需要装 R 或外部模型；`-p` 支持 `1..=6`；输出 `haploid_length`、`total_heterozygosity`、`repetitiveness` 等；`gs_out` 目录须尚不存在 |
+| **基因组大小 / 杂合率 / 重复率估计** | `rustkmer profile -i k31.histo -k 31 -p 2 -o gs_out` | **内置 GenomeScope 2.0 核心数学的纯 Rust 实现**，不需要装 R 或外部模型；`-p` 支持 `1..=6`；输出 `haploid_length`、`total_heterozygosity`、`repetitiveness` 等；`gs_out` 不存在则创建、已存在空目录可复用，非空目录需 `--overwrite`（否则 rc=3） |
 | **Smudgeplot 杂合 k-mer 对提取与结构占比** | `rustkmer smudgeplot --database db.rkdb -L 10 -o sm_out` | 从 `.rkdb`（v2/v3/压缩块）直接提取 Hamming-1 k-mer 对，输出 `AB`、`AAB` 等结构占比与 SVG 图；`--database` 模式需指定 `-L` 或使用 `--auto-lower-count` |
 | **自动估计低频阈值 L / U** | `rustkmer smudgeplot-cutoff k31.histo L` 或全流程自动 `smudgeplot --database db.rkdb --auto-lower-count -o sm_out` | 内置官方 smudgeplot `cutoff` 同款启发式算法（第一局部极小 × 1.25、下限 10）；`smudgeplot-cutoff` 默认 stdout 打印整数，`--format json` 输出详情 |
 | **多样本共享 k-mer / 相似度矩阵与层次聚类** | `rustkmer pan-matrix -i s1.rkdb s2.rkdb s3.rkdb --metric jaccard --cluster --tree-output tree.nwk -o mat.tsv` | 支持 `shared`（默认）/`jaccard`/`weighted-jaccard`/`containment`；`--min-count` 过滤 singleton；输出带标签 TSV、`--no-header` 纯方阵或 `--format json`；内置 `average/complete/single` 层次聚类与 Newick 树 |
@@ -668,7 +668,7 @@ CI 回归门禁（`.github/workflows/benchmark.yml`）在 `ubuntu-latest` 和 `m
 - `db.query_exact(kmer)` → `PyQueryResult`（`kmer`、`count`、`found`）
 - `db.query_exact_batch(kmers)` → `dict[str, PyQueryResult]`
 - `db.query_prefix(prefix)` → `PyPrefixQueryResult`（`total_matches`、`matches`、`query_time_ms`）
-- `db.merge(others, output, format_version=None)` / `fuzzy.query_fuzzy(pattern, max_mutations)` → `PyFuzzyResult`（`total_matches`、`get_top_matches(limit)`）；`pattern` 长度必须严格等于数据库 k 值
+- `PyDatabase.merge(databases, output, *, max_memory=None, merge_mode="auto", format_version=None)`（**静态方法**，只合并列出的库，不含调用它的实例）/ `fuzzy.query_fuzzy(pattern, max_mutations)` → `PyFuzzyResult`（`total_matches`、`get_top_matches(limit)`）；`pattern` 长度必须严格等于数据库 k 值
 
 Python 绑定测试位于 `pyo3/tests/`，运行方式：
 
@@ -684,10 +684,15 @@ pytest
 | Job | 内容 |
 |-----|------|
 | `fmt` | `cargo fmt --all --check` |
-| `clippy-root` | Rust 1.82 下 `cargo clippy --locked --all-targets -- -D warnings` |
+| `clippy-root` | stable 工具链（`dtolnay/rust-toolchain@stable`）下 `cargo clippy --locked --all-targets -- -D warnings` |
 | `test-root` | `cargo test --locked` |
+| `audit-gate` | 审计契约棘轮（audit contract ratchet） |
 | `pyo3-build` | pyo3 crate 的 clippy 检查 + `maturin build`（wheel，Python 3.11） |
-| `pyo3-pytest` | 安装 wheel 后运行 `pytest tests/ --cov=pyrustkmer --cov-fail-under=80` |
+| `pyo3-pytest` | 干净 venv 安装 wheel 后 `python -m pytest tests/ --junitxml=...`，断言零 skip / 零 failure / 零 error |
+| `pyo3-rust-coverage` | pyo3 Rust LLVM 覆盖率 ≥80% |
+| `pyo3-mutation-red` | pyo3 变异测试 RED（至少杀死 3 个 mutant） |
+| `pyo3-alias-wheel` | `pyrustkmer` 别名 wheel（4 场景，RECORD 不相交） |
+| `profile-truth-gate` | profile 02-F2 真值门禁 |
 
 所有门禁 job 均未设置 `continue-on-error`，任一 job 失败都会导致 PR 失败。另有 `benchmark.yml`（性能回归门禁）和 `docs.yml`（MkDocs 文档站构建与 GitHub Pages 部署）。
 
@@ -710,7 +715,7 @@ cd pyo3 && cargo clippy --all-targets -- -D warnings && maturin build
 - [基准测试报告](docs/benchmark-report.md)：与 Jellyfish2 的对比结果
 - [前缀查询指南](docs/guides/prefix-query-guide.md) / [混合搜索指南](docs/guides/hybrid-search-guide.md)
 - [基准工具说明](scripts/bench/README.md)
-- 文档站：<https://rustkmer.github.io>
+- 文档站：<https://zhangtaolab.org/rustkmer/>
 - 示例脚本：`examples/bash/`、`examples/python/`、`examples/application/`
 
 ## 故障排除

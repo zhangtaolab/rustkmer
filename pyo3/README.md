@@ -9,16 +9,16 @@ High-performance Python bindings for the RustKmer k-mer counting and querying li
 - **Flexible Loading**: Choose between Preload, MemoryMapped, or Lazy loading modes
 - **Complete API**: Full access to k-mer counting, database querying, and fuzzy matching
 - **Pythonic Interface**: Clean, intuitive Python API design
-- **Compatible**: Works with Python 3.11+
+- **Compatible**: Works with Python 3.10+
 
 ## Database Loading Modes
 
 The `PyDatabase` class supports three loading modes to balance performance and memory usage:
 
 ### LoadMode.Preload
-- **Description**: Loads all k-mers into memory HashMap for fastest queries
+- **Description**: Copies the data region into an in-memory byte slice (`Vec<u8>`) and runs the same binary-search lookup as the other modes
 - **Performance**: Fastest query speed (sub-millisecond)
-- **Memory Usage**: High (stores all k-mers in memory)
+- **Memory Usage**: High (holds the whole data region in memory)
 - **Best For**: Applications with frequent queries on the same database
 
 ### LoadMode.MemoryMapped
@@ -28,9 +28,9 @@ The `PyDatabase` class supports three loading modes to balance performance and m
 - **Best For**: Large databases where memory is limited
 
 ### LoadMode.Lazy
-- **Description**: Loads k-mers on-demand using binary search
+- **Description**: Reads through the same OS mmap path with on-demand page access (lowest upfront copying)
 - **Performance**: Slower queries but no memory overhead for unused k-mers
-- **Memory Usage**: Very Low (only stores sorted index)
+- **Memory Usage**: Very Low (OS pages in only what is touched; no separate index structure)
 - **Best For**: Applications with infrequent queries or very large databases
 
 ## Installation
@@ -281,6 +281,9 @@ Use `PyFuzzyQuery` class for fuzzy matching with mutations.
 - `export_all_kmers()` - Export all k-mers
 - `dump(limit, offset)` - Paginated database dump
 
+**Merge (static method):**
+- `PyDatabase.merge(databases, output, *, max_memory=None, merge_mode="auto", format_version=None)` - Merge exactly the listed databases (does not include the instance it is called on); releases the GIL
+
 ### PyFuzzyQuery
 Advanced fuzzy matching with wildcard and mutation support.
 
@@ -299,14 +302,14 @@ K-mer result formatting utilities.
 
 ### Test Coverage
 
-#### PyCounter Tests (77 tests)
+#### PyCounter Tests (`test_counter.py`, 94 test functions)
 - Basic creation, k-mer sizes, invalid inputs
 - Add k-mer, add sequence, get count
 - Reset, is_empty, get_stats
 - Canonical mode, FASTA/FASTQ files
 - Save database, edge cases, memory usage
 
-#### Formatter Tests (52 tests)
+#### Result Formatting Tests (spread across `test_core.py` / `test_export.py`; no dedicated `test_formatter.py`)
 - PyQueryResult formatting (to_json, to_csv, to_tsv, to_dict)
 - PyPrefixQueryResult formatting (to_json, to_csv, to_tsv, to_table)
 - PyFuzzyResult formatting (to_json, to_csv, to_tsv)
@@ -333,34 +336,35 @@ pytest pyo3/tests/ --cov-report=term-missing --cov-report=html
 
 ## Build Status
 
-### Current Version: 0.4.1
+### Current Version: 1.0.0
 
 **Build Status:** ✅ Successful
 - All PyO3 compilation errors resolved
-- 105 tests passing with 100% coverage
+- pytest suite green with zero skips/failures (`pyo3-pytest`); Rust LLVM coverage ≥80% (`pyo3-rust-coverage`)
 - New unified API methods properly exported
 
-### Known Warnings (Non-blocking)
-The following warnings don't affect functionality:
-- Unused type alias: `RustKmerResult`
-- Unused structs: `QueryResultSerializable`, `PrefixQueryResultSerializable`, etc.
-- Unused functions: `validate_kmer`, `py_string_to_string`, `string_vec_to_py_list`
+### Build Warnings
+The crate builds warning-clean under `cargo clippy --all-targets -- -D warnings`. The unused symbols listed in older revisions (`RustKmerResult`, `QueryResultSerializable`, `PrefixQueryResultSerializable`, `validate_kmer`, `py_string_to_string`, `string_vec_to_py_list`) have since been removed.
 
 ## Requirements
 
-- Python 3.11+
-- Rust toolchain (1.80+)
+- Python 3.10+ (`pyo3/pyproject.toml` `requires-python = ">=3.10"`)
+- Rust toolchain (1.87+, `pyo3/Cargo.toml` `rust-version`)
 - maturin build tool
 - numpy>=1.21
 
 ## Version History
 
-### v0.4.1 (Current)
+### v1.0.0 (Current)
+- Tracks rustkmer core `1.0.0`; `pyrustkmer.__version__` exports the crate version.
+- Default v3 output; unified streaming set-algebra executor; legacy query methods are silent aliases.
+
+### v0.4.1 (historical)
 - ✅ Fixed Python module export issues
 - ✅ Added unified query API methods (query_exact, query_prefix, etc.)
 - ✅ Improved PyFuzzyQuery integration
 - ✅ Enhanced formatter output options
-- ✅ 105 tests passing, 100% coverage
+- ✅ Unified query API export fixes
 
 ### v0.4.0
 - Initial PyO3 binding release

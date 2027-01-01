@@ -1,7 +1,7 @@
 # rustkmer CLI Contract v1
 
 This document specifies the stable command-line interface contract for rustkmer
-(`1.0.0`, updated through Phase 22). It is verified by automated tests
+(`1.0.0`, updated through Phase 27). It is verified by automated tests
 (`tests/p18_cli_contract_tests.rs`, `tests/profile_reliability_guardrail_tests.rs`,
 `tests/exit_codes_and_atomic_output_tests.rs`,
 `tests/migration_table_contract_tests.rs`, `tests/interop_jf_kmc_tests.rs`,
@@ -40,6 +40,7 @@ This document specifies the stable command-line interface contract for rustkmer
 
 - `profile` has `--write-low-confidence` only (no low-confidence allow alias), and requires explicit `-k` (`--kmer-length`) and `-p` (`--ploidy`).
 - `merge` keeps `--num-threads` as a deprecated alias of `-t/--threads` (`batch_size` default `100000` across all merge paths).
+- `count -L/--min-count` also accepts the long aliases `--lower-count`/`--low-count`; `-U/--max-count` accepts `--upper-count`/`--high-count`.
 - **`query` preload default**: all query modes (positional k-mers, `-b`, `-s`, interactive, `--per-read`) default to **non-preloaded** lookup (`preload=false`, mmap/index/disk point lookup) so memory is decoupled from database size. Only explicit `-l/--load` forces pre-loading into memory.
 - `query -L` is a deprecated short alias of `--no-load` (disable pre-loading into memory, now already the default) and prints a deprecation warning on stderr; its meaning is **never** changed to minimum count (`count -L` IS `--min-count`). `-l/--load` and `-L/--no-load` conflict (clap `rc=2`). `--no-load` produces no warning.
 - `smudgeplot-cutoff` takes optional positional boundary `L` (default) or `U`, and `-f/--format {text,json}`.
@@ -89,7 +90,7 @@ All report writers render complete output into a temporary sibling location and 
 
 | Flag | Where accepted | Values & semantics |
 |---|---|---|
-| `--db-format` (input database container) | `convert`, `query`, `histogram`, `stats`, `dump`, `info`, `pan-matrix` | `auto` (default: sniff `.rkdb` v2/v3, `.jf` `binary/sorted`, KMC `.kmc_pre/.kmc_suf` by header/magic, `.kff` by `KFF` signature), `rkdb`, `jf`, `kmc`, `kff` (require specific format). `count` and `smudgeplot` do **not** have `--db-format` (`smudgeplot --database` accepts `.rkdb` v2/v3 only). |
+| `--db-format` (input database container) | `convert`, `query`, `histogram`, `stats`, `dump`, `info`, `pan-matrix` | `auto` (default: sniff `.rkdb` v2/v3, `.jf` `binary/sorted`, KMC `.kmc_pre/.kmc_suf` by header/magic, `.kff` by `KFF` signature), `rkdb`, `jf` (alias `jellyfish`), `kmc`, `kff` (require specific format). `count` and `smudgeplot` do **not** have `--db-format` (`smudgeplot --database` accepts `.rkdb` v2/v3 only). |
 | `--output-format` (`convert` output container) | `convert` only | `auto` (default: `.jf` extension → `.jf`, `.kff` extension → `.kff`, otherwise `.rkdb`), `rkdb`, `jf` (Jellyfish `binary/sorted` file compatible with `jellyfish dump/histo/query`), `kff` (KFF v1 container readable by `kmc_tools`). **`kmc` is not a valid value** (`rc=2`); KMC writing is not in 1.0 (convert to `.rkdb`/`.kff`/text and use `kmc_tools`). |
 
 Positional vs option conventions:
@@ -130,26 +131,26 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 
 | Subcommand | Short options (`-s` → `--long`) |
 |---|---|
-| `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select` (boolean interactive select — **not** size), `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--size`, `--memory`, `--file-list`, `--engine`, `--strict-engine`, `--preset`, `--db-format` is not on `count`) |
-| `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load` (explicit pre-load; default off), `-L/--no-load` (deprecated short, stderr warning), `-f/--format`, `-h/--help` (`--per-read`, `--per-read-min-count`, `--file-list`, `--db-format` are long-only) |
+| `count` | `-k/--k`, `-i/--input`, `-d/--directory`, `-s/--select` (boolean interactive select — **not** size), `-o/--output`, `-C/--canonical`, `-q/--quiet`, `-v/--verbose`, `-t/--threads`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--size`, `--memory`, `--memory-report`, `--file-list`, `--engine`, `--strict-engine`, `--preset`, `--recursive`/`--no-recursive`, `--show-warnings`, `--sort` (retained no-op), `--format binary|text` are long-only; `--db-format` is not on `count`) |
+| `query` | `-s/--sequence`, `-b/--batch`, `-o/--output`, `-i/--interactive`, `-l/--load` (explicit pre-load; default off), `-L/--no-load` (deprecated short, stderr warning), `-f/--format`, `-h/--help` (`--per-read`, `--per-read-min-count`, `--file-list`, `--db-format`, `--only-present` are long-only) |
 | `histogram` | `-i/--input`, `-k/--kmer-length`, `-t/--threads` (parallel for `--approximate`), `-C/--canonical`, `-o/--output`, `-h/--help` (`--database`, `--db-format`, `--file-list`, `--approximate`, `--sample-bits`, `--resolution-bits`, `--max-coverage` are long-only; `--database` and `-i` and `--file-list` are mutually exclusive) |
 | `fastq-stats` | `-i/--input`, `-k/--kmer-length`, `-o/--output`, `-h/--help` (`--file-list` and `--overwrite` are long-only) |
-| `lineage-audit` | `-o/--output`, `-h/--help` (`--fastq-stats`, `--database`, `--histogram`, `--expected-reads`, `--expected-bases`, `--overwrite` are long-only; reads `.rkdb`) |
-| `profile` | `-i/--input`, `-o/--output-dir`, `-k/--kmer-length` (required), `-p/--ploidy` (required), `-t/--topology`, `-h/--help` (`--threads`, `--lambda`, `--write-low-confidence`, `--strict-bio`, `--hist-format`, `--overwrite` are long-only) |
+| `lineage-audit` | `-o/--output`, `-h/--help` (`--fastq-stats`, `--database`, `--histogram`, `--expected-reads`, `--expected-bases`, `--allow-min-count-filter`, `--overwrite` are long-only; reads `.rkdb`) |
+| `profile` | `-i/--input`, `-o/--output-dir`, `-k/--kmer-length` (required), `-p/--ploidy` (required), `-t/--topology`, `-h/--help` (`--threads`, `--lambda`, `--bias`, `--repetitiveness`, `--transform-exp`, `--max-kmercov`, `--rounds` (default 4), `--start-shift` (default 5), `--write-low-confidence`, `--strict-bio`, `--hist-format`, `--overwrite` are long-only) |
 | `smudgeplot` | `-o/--output-dir`, `-L/--lower-count` (min canonical count, requires `--database`), `-h/--help` (`--auto-lower-count`, `--smu`, `--input-format`, `--max-pair-coverage`, `--lambda`, `--refine-lambda`, `--canonical-pairs`, `--overwrite` etc. are long-only) |
 | `smudgeplot-cutoff` | `-f/--format` (`text` default, or `json`), `-h/--help` (`<HISTOGRAM>` positional required, `[BOUNDARY]` positional optional `L` default or `U`) |
 | `pan-matrix` | `-i/--input`, `-o/--output`, `-C/--canonical`, `-f/--format` (`tsv` default or `json`), `-h/--help` (`--file-list`, `--overwrite`, `--metric`, `--min-count`, `--labels`, `--no-header`, `--cluster`, `--linkage`, `--tree-output`, `--db-format` are long-only; alias `shared-matrix`) |
 | `dump` | `-o/--output`, `-f/--format` (`text` default, or `fasta`), `-h/--help` (`--db-format` is long-only) |
 | `convert` | `-i/--input`, `-o/--output`, `-h/--help` (`--format-version`, `--compress`, `--compress-blocks`, `--decompress`, `--no-clobber`, `--db-format`, `--output-format` are long-only) |
-| `stats` | `-f/--format`, `-o/--output`, `-p/--progress`, `-h/--help` (`--db-format` is long-only) |
+| `stats` | `-f/--format`, `-o/--output`, `-p/--progress`, `-h/--help` (`--db-format`, `--detailed`, `--max-bins`, `--approximate`, `--split-output`, `--freq-output` are long-only; `--freq-output` required with `--split-output`) |
 | `info` | `-h/--help` (`--format text\|json`, `--json`, `--db-format` are all long-only) |
-| `fuzzy-query` | `-m/--mutations`, `-M/--max-variants`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` |
-| `fuzzy-query-batch` | `-s/--sequence`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` |
+| `fuzzy-query` | `-m/--mutations`, `-M/--max-variants`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` (`--position-mutations`, `--profile` are long-only) |
+| `fuzzy-query-batch` | `-s/--sequence`, `-b/--batch-size`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-h/--help` (`--default-mutations`, `--default-max-variants`, `--progress`, `--fail-fast`, `--include-headers` are long-only) |
 | `filter-reads` | `-d/--database`（别名 `-r`）, `-i/--input`, `-o/--output`, `-k/--kmer-length`, `-C/--canonical`, `-q/--quiet`, `-h/--help`（`--no-canonical`, `--trim`, `--hard-mask`, `--db-min-count`, `--db-max-count`, `--min-kmers`, `--max-kmers`, `--output-format`, `--no-clobber`, `--db-format` 为 long-only） |
-| `merge` | `-i/--input`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-t/--threads` (alias `--num-threads`), `-h/--help` |
+| `merge` | `-i/--input`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-t/--threads` (alias `--num-threads`), `-h/--help` (`--temp-dir`, `--keep-intermediate`, `--check-compatibility`, `--max-memory`, `--use-prefix-cache`, `--merge-mode`, `--batch-size`, `--format-version`, `--compress-blocks`, `--op`, `--param`, `--clamp-min`, `--no-clobber`, `--labels`, `--labels-out` are long-only; `--param`/`--clamp-min`/`--no-clobber` require `--op`) |
 | `algebra` | `-o/--output`, `-k/--k`, `-C/--canonical`, `-t/--threads`, `-q/--quiet`, `-h/--help` (`<EXPR>` positional required; `--format-version`, `--no-canonical`, `--json`, `--no-clobber`, `--labels`, `--labels-out` are long-only; `-o` optional for a `similarity(...)` root) |
 | `filter` | `-i/--input`, `-o/--output`, `-q/--quiet`, `-h/--help` (`<EXPR>` positional required; `--format-version`, `--no-clobber` are long-only) |
-| `prefix-query` | `-p/--pattern`, `-x/--prefix`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-L/--min-count`, `-U/--max-count`, `-h/--help` |
+| `prefix-query` | `-p/--pattern`, `-x/--prefix`, `-f/--format`, `-o/--output`, `-v/--verbose`, `-q/--quiet`, `-L/--min-count`, `-U/--max-count`, `-h/--help` (`--hybrid`, `--profile` are long-only) |
 
 ### High-collision short options
 
@@ -169,7 +170,7 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
   - Inputs: `-s` (including `-` stdin, compressed or plain FASTA/FASTQ), or a single positional sequence file (when no k-mer argument), or `--file-list` (requires `--per-read`, else `rc=4`). Comma lists are not k-mer lists in `--per-read` sequence paths unless intended as filenames — use `--file-list` for multiple read files.
   - Output: `read_id, total_valid_windows, matched_windows, matched_fraction, mean_count` in `tsv` (with header), `json` (array), or `csv`. `-f plain` returns `rc=2`.
   - Only ACGT-only length-`k` windows are valid (`N` windows skipped); `matched` threshold is `--per-read-min-count` (default `1`); when `total_valid_windows == 0` both `matched_fraction` and `mean_count` are `0.0`.
-- Standard `query` supports `-f/--format {tsv,plain,json,csv}` and `--invalid-key-policy {zero,error,skip}` plus `--unique-keys`. JSON output is serialized with `serde_json`. `-s` sequence mode writes `valid_windows=` and `skipped_windows=` diagnostics to stderr and skips `N`-containing windows.
+- Standard `query` supports `-f/--format {tsv,plain,json,csv}` and `--invalid-key-policy {zero,error,skip}` plus `--unique-keys` and `--only-present` (emit only k-mers with `count > 0`). JSON output is serialized with `serde_json`. `-s` sequence mode writes `valid_windows=` and `skipped_windows=` diagnostics to stderr and skips `N`-containing windows.
 - `profile` exit codes: `0` for `grade` in `{high, medium}`; `6` for `low`/`degenerate`/fit failure (complete report written); `8` when `--write-low-confidence` is given; `3` when `-o` non-empty without `--overwrite` (checked before fitting). Read `report.json["grade"]` and `report.json["schema_version"]` rather than parsing human prose.
 
 ## 9. `smudgeplot-cutoff`, `smudgeplot --auto-lower-count` and `pan-matrix` contract
@@ -177,7 +178,7 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 ### `smudgeplot-cutoff <HISTOGRAM> [BOUNDARY]`
 
 - Purpose: pure-Rust port of official `smudgeplot cutoff` (KamilSJaron/smudgeplot `cutoff()`/`local_min()`/`round_up_nice()` heuristics) so `L` can be derived from a frequency histogram without FastK. Histogram parsing reads two-column `coverage<TAB>frequency` (tolerating `#` comments, blank lines, header rows) and densifies onto coverage coordinates (`0..=max_coverage`, missing bins = 0) so local-minimum index `i` is the true coverage value. Empty/missing histograms or `max_coverage > 50_000_000` fail with `rc=4` (`INPUT_INVALID`).
-- `L` (default when `BOUNDARY` omitted, case-insensitive): `m` = first local minimum index (official predicate `(i==0 || ys[i-1] >= ys[i]) && (i==len-1 || ys[i] < ys[i+1])`), `L = max(10, round_half_even(1.25 * m))` computed with exact integer round-half-to-even matching Python `round` (no float rounding drift). Stdout in `text` format is exactly `<L>\n`.
+- `L` (default when `BOUNDARY` omitted, case-insensitive): `m` = first local minimum index (official predicate `(i==0 || ys[i-1] >= ys[i]) && (i==len-1 || ys[i] < ys[i+1])`), `L = max(10, round_half_even(1.25 * m))` computed with exact integer round-half-to-even matching Python `round` (no float rounding drift). The densified coverage-0 slot is pinned to the coverage-1 frequency (`ys[0] = ys[1]`) so the `i==0` boundary rule cannot create a spurious local minimum at coverage 0. Stdout in `text` format is exactly `<L>\n`.
 - `U` (case-insensitive, legacy): 99.8% quantile of coverage>=1 observations rounded up via official `round_up_nice`, with stderr warning that the updated recommended algorithm does not use `U`.
 - `--format text` (default) prints the integer only; `--format json` prints one JSON object (`boundary`, `threshold`, method metadata, `input_sha256`) to stdout. Never writes files; invalid `BOUNDARY` is rejected by clap with `rc=2`.
 
@@ -189,13 +190,13 @@ Generated against `rustkmer <subcommand> --help` for `1.0.0`:
 
 ### `pan-matrix` (alias `shared-matrix`)
 
-- Inputs: `-i <DB>...` or `--file-list <FILE>` (mutually exclusive; at least 2 databases required, otherwise `rc=2`). Containers follow `--db-format` (`auto` default). All pairwise merges use sorted `(key, count)` streams; parallel work uses the global rayon pool.
+- Inputs: `-i <DB>...` or `--file-list <FILE>` (mutually exclusive; at least 2 databases required, otherwise `rc=2`). Containers follow `--db-format` (`auto` default). All inputs must share the same k-mer size (mismatch returns `rc=4` `INPUT_INVALID`); `--output` and `--tree-output` must be different paths (identical paths return `rc=2`). All pairwise merges use sorted `(key, count)` streams; parallel work uses the global rayon pool.
 - `--metric <shared|jaccard|weighted-jaccard|containment>` (default `shared`):
   - `shared`: integer `|A_i ∩ A_j|` (off-diagonal and diagonal `n_i` where `n_i` is retained distinct key count after `--min-count` and optional `-C` normalization/merging);
   - `jaccard`: `|A_i ∩ A_j| / |A_i ∪ A_j|` (diagonal `1.0`);
   - `weighted-jaccard`: `Σ min(c_A, c_B) / Σ max(c_A, c_B)`;
   - `containment`: `|A_row ∩ A_col| / n_row` (`containment-a-in-b` convention).
-- `--min-count N` (default `1`) filters to k-mers with `count >= N` in each database; `-C` canonicalizes keys (`min(k, revcomp(k))`) and merges duplicates (summing counts for weighted metrics).
+- `--min-count N` (default `1`) filters to k-mers with `count >= N` in each database (`--min-count 0` is rejected with `rc=2`); `-C` canonicalizes keys (`min(k, revcomp(k))`) and merges duplicates (summing counts for weighted metrics).
 - Labels: `--labels L1,L2,...` must have exact input count and unique non-empty labels (else `rc=2`); default labels are file stems (`.kmc_pre`/`.kmc_suf` stripped) disambiguated deterministically with numeric suffixes on collision.
 - Output (`-o FILE` or stdout): `tsv` default has header row `sample\t<label_1>...` and `<label_i>\t<val>...` rows (`shared` printed as integers, float metrics fixed 6 decimals); `--no-header` prints a bare `N×N` numeric TSV (valid only with `tsv`, combining with `json` returns `rc=2`). `--format json` outputs `{metric, min_count, canonical, labels, matrix, ...}`. Existing `-o` or `--tree-output` files fail with `rc=3` (`OUTPUT_EXISTS`) before computation unless `--overwrite` is given.
 - Clustering: enabled by `--cluster` or `--tree-output FILE`; `--linkage <average|complete|single>` (default `average`, size-weighted Lance-Williams for average). Distance is `1 - Jaccard` when `--metric` is `shared` or `jaccard`, `1 - weighted-jaccard` for `weighted-jaccard`, and symmetric `1 - mean(containment_ij, containment_ji)` for `containment` (exact formula string recorded in output `distance` field); deterministic tie-breaking by ascending active node-id pair. `--tree-output` writes Newick + `\n` (respects `overwrite`); `merges` uses scipy-compatible node numbering (leaves `0..n-1`, k-th merge creates node `n+k`, entries `{step, left, right, height, size}`). With `--format tsv`, matrix file stays pure matrix and clustering metadata is not appended to it.
