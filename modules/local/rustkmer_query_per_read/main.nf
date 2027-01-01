@@ -17,8 +17,11 @@ process RUSTKMER_QUERY_PER_READ {
     def prefix = task.ext.prefix ?: "${meta.id}"
     def rk_bin = task.ext.rustkmer_bin ?: 'rustkmer'
     """
-    # Use --file-list so single or multiple input files (including paths with spaces) are handled uniformly.
-    printf '%s\\n' ${fastqs} > query_inputs.list
+    # Write one input path per line via a quoted heredoc; Nextflow joins the list with
+    # newlines so paths containing spaces stay intact (unquoted printf word-split them).
+    cat > query_inputs.list <<'RK_LIST_EOF'
+    ${fastqs.join('\n')}
+    RK_LIST_EOF
     ${rk_bin} query \\
         ${db} \\
         --per-read \\

@@ -142,6 +142,45 @@ class ZenodoPostReleaseTests(unittest.TestCase):
         self.assertTrue(any(u.endswith("/actions/edit") for _, u in calls))
         self.assertTrue(any(u.endswith("/actions/publish") for _, u in calls))
 
+    def test_supplement_modern_draft_flow_uploads_via_request_json(self):
+        file1 = self.td / "docs/methodology-and-benchmarks.md"
+        refreshed = rec()
+        refreshed["files"] = [{"key": "methodology-and-benchmarks.md"}]
+        calls = []
+        base = "https://zenodo.org"
+        files_url = f"{base}/api/records/555/draft/files"
+        content_url = f"{files_url}/methodology-and-benchmarks.md/content"
+        commit_url = f"{files_url}/methodology-and-benchmarks.md/commit"
+        pub_url = f"{base}/api/records/555/draft/actions/publish"
+
+        def fake_req(method, url, **kw):
+            calls.append((method, url, kw))
+            if "/api/records?q=" in url:
+                return {"hits": {"hits": [rec()]}}
+            if url.endswith("/draft"):
+                return {"id": 555, "links": {"files": files_url, "publish": pub_url}}
+            if url == files_url:
+                return {"entries": [{"key": "methodology-and-benchmarks.md", "links": {"content": content_url, "commit": commit_url}}]}
+            if url == content_url:
+                assert method == "PUT" and kw.get("raw_bytes"), "file content must PUT raw bytes via request_json"
+                return {}
+            if url == commit_url:
+                return {}
+            if url == pub_url:
+                return {"id": 555}
+            if url.endswith("/api/records/555"):
+                return refreshed
+            raise AssertionError(f"unexpected call {method} {url}")
+
+        # request_json is mocked; any direct urlopen would be a network bypass and must not happen.
+        with patch.object(z, "request_json", side_effect=fake_req), patch.object(
+            z.urllib.request, "urlopen", side_effect=AssertionError("direct network bypass")
+        ):
+            rep = z.run_supplement("zhangtaolab/rustkmer", "v1.0.0", "1.0.0", base, [file1], "tok")
+        self.assertTrue(rep["ok"], rep)
+        self.assertIn("methodology-and-benchmarks.md", rep["uploaded_files"])
+        self.assertTrue(any(m == "PUT" and u == content_url for m, u, _ in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

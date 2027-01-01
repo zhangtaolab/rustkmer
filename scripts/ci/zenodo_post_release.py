@@ -194,15 +194,7 @@ def _upload_files_to_draft(draft: dict, files: list[Path], token: str, zenodo_ba
             commit_url = elinks.get("commit")
             if content_url:
                 body_bytes = p.read_bytes()
-                req = urllib.request.Request(
-                    content_url,
-                    data=body_bytes,
-                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream", "User-Agent": USER_AGENT},
-                    method="PUT",
-                )
-                with urllib.request.urlopen(req, timeout=120) as resp:
-                    if resp.status >= 300:
-                        raise ZenodoApiError(f"PUT file {p.name} returned HTTP {resp.status}")
+                request_json("PUT", content_url, token=token, raw_bytes=body_bytes, content_type="application/octet-stream", timeout=120)
             if commit_url:
                 request_json("POST", commit_url, token=token)
             report["uploaded_files"].append(p.name)
