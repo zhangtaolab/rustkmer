@@ -97,8 +97,9 @@ headers, args, and filtering.
   sorted native RKDBK1 container — [src/largek/count.rs:execute_largek_count]
 - `merge_largek_databases` requires `>= 2` inputs, all detected as
   `DatabaseFileKind::LargeK`, identical `k` and `canonical` across inputs;
-  only default sum merge is allowed (no set algebra, `--labels`, `--param`,
-  `--clamp-min`, `--compress-blocks`, `--format-version`); merged counts use
+  only default sum merge is allowed (no set algebra, `--labels`, `--labels-out`,
+  `--param`, `--clamp-min`, `--compress-blocks`, `--format-version`); `--check-compatibility`
+  returns early after printing compatibility without writing output; merged counts use
   `checked_add` — [src/largek/count.rs:merge_largek_databases]
 - Prefix-bit choice keeps `>= 1000` estimated windows per bucket, shrinking
   from `DEFAULT_PREFIX_BITS = 14` down to a floor of 10 —
@@ -110,14 +111,15 @@ headers, args, and filtering.
   (staging file + atomic commit) honoring `OverwritePolicy`, with
   `LARGE_BUFFER_CAPACITY` buffering — [src/largek/store.rs:write_largek_db_bodies]
 - `LargeKReader::open` memory-maps the database file read-only (`unsafe`
-  `MmapOptions::map`) and builds a 4096-entry prefix LUT by binary search —
+  `MmapOptions::map`) and, when `key_bytes >= 2` and the container is non-empty, builds a
+  4097-slot prefix LUT (`PREFIX_LUT_SIZE + 1`) by binary search (otherwise full-range binary search) —
   [src/largek/store.rs:LargeKReader::open]
 - `execute_largek_count` discovers/expands inputs (directory walk or
   `expand_inputs`, which may hold a stdin `TempDir` guard), stats input files,
   spawns one scoped producer thread plus `threads.clamp(1, 256)` scoped
   workers and rayon tasks for scatter/sort/encode, writes the RKDBK1 output
   with `OverwritePolicy::AllowOverwrite`, and prints a summary to stderr
-  unless quiet — [src/largek/count.rs:execute_largek_count]
+  unless quiet (`--verbose` overrides `--quiet`) — [src/largek/count.rs:execute_largek_count]
 - `merge_largek_databases` loads every input fully into memory via
   `to_sorted_pairs`, k-way merges with a `BinaryHeap`, writes the output
   (`NoClobber` when `--no-clobber`), and prints a summary to stderr unless

@@ -8,7 +8,7 @@ single shared extractor `crate::kmer::extract::for_each_window` (see
 `../kmer/EGM.md`) and routes every key through `partition_of` into exactly one
 disjoint hash-range partition table (`LocalKmerCounts`, owned by `src/hash`).
 `threads == 1` counts on the caller thread with no queue and no worker;
-`threads > 1` runs N persistent OS workers over bounded per-worker queues.
+`threads > 1` runs N persistent OS workers over unbounded batch channels throttled by a shared in-flight-key budget (`MAX_IN_FLIGHT_KEYS`), with bounded depth-1 ack channels.
 Around this core sit: record-aligned parallel byte-chunk pipelines (S1
 partition shuffle / S2 local pre-aggregation) for uncompressed plain files, a
 prefix-binned exact RKDB v3 fast path (`binned_v3`), low-RSS parallel sorted
@@ -152,7 +152,7 @@ are identical across thread counts and executors.
 ## Side Effects
 
 - `CountEngine::new` (parallel path) spawns exactly N named OS threads
-  `rustkmer-count-{i}` with bounded batch/ack channels; spawn failure joins
+  `rustkmer-count-{i}` with unbounded batch channels (throttled by the in-flight-key budget) and bounded depth-1 ack channels; spawn failure joins
   already-spawned workers before returning; `Drop` joins any survivors —
   [src/count/engine.rs:CountEngine::spawn_parallel]
 - `count_file` opens inputs through `SequenceStream` (gzip/bzip2/xz

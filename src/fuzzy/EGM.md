@@ -167,7 +167,7 @@ External boundary: `FuzzyQueryEngine` owns an `RKDatabase` from
 - [src/fuzzy/query.rs:FuzzyQueryEngine::execute_query] Reads database state (`is_canonical`, `size`) and performs real DB lookups via `database.query_kmer` per chunk (external database IO boundary).
 - [src/fuzzy/query.rs:execute_fuzzy_with_lookup] Invokes the caller-provided `lookup_batch` callback once per chunk of <= batch_size sorted keys; wall-clock timing via `Instant` for query/expansion/db/aggregation ms.
 - [src/fuzzy/expansion.rs:generate_query_expansion] Measures generation duration with `Instant::now()/elapsed()` into `generation_time_ms`.
-- [src/fuzzy/mutation.rs:generate_mutation_variants] HashSet + string clones during recursion; memory bounded by the estimate precheck against max_variants before allocation.
+- [src/fuzzy/mutation.rs:generate_mutation_variants] HashSet + string clones during recursion; memory guarded by an approximate estimate precheck against max_variants (the estimate underestimates the Hamming ball for distance ≥ 3, and the recursive path has no hard mid-generation cap, unlike the iterative variant).
 - [src/fuzzy/mutation.rs:generate_mutation_variants_batched] Allocates the full variant Vec in memory before chunked processing despite the batch API.
 - [src/fuzzy/mutation.rs:generate_multi_group_mutation_variants] HashSet + cloned char vectors/strings per recursion node; truncation to max_variants happens after full generation.
 - [src/fuzzy/expansion.rs:generate_exact_variants] Allocates all skeleton/variant vectors; `validate_expansion_budget` is the guard against combinatorial explosion (itself pure computation).

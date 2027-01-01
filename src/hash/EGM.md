@@ -149,7 +149,7 @@ and free-disk probing from `crate::io::system_info` (see `src/io/EGM.md`).
 - [src/hash/local.rs:LocalKmerCounts::iter] Boxed `(u128, u32)` iterator (dense keys zero-extended).
 - [src/hash/local.rs:LocalKmerCounts::into_pairs_into] / [src/hash/local.rs:LocalKmerCounts::drain_dense_into] Consuming drains into `u128`- / `u64`-keyed vectors.
 - [src/hash/local.rs:LocalKmerCounts::seed_count] Direct seeding for tests/benchmarks with consistent totals.
-- [src/hash/local.rs:LocalKmerCounts::release] `pub(crate)`; replaces the table with a zero-capacity accumulator to free heap after reduction.
+- [src/hash/local.rs:LocalKmerCounts::release] `pub(crate)`; replaces the table with a zero-capacity accumulator to free the large table after reduction (dense k≤32 locals retain the minimum 5-bucket/80-slot floor ≈840 B; wide locals hold no heap).
 - [src/hash/local.rs:lock_local] `pub(crate)`; locks a local handle, recovering from mutex poisoning.
 - [src/hash/local.rs:LocalHandleRegistry] `pub(crate)` per-counter registry with generation counter and state mutex; `new`, `handle`, `drain`, `skipped_total`.
 
@@ -241,7 +241,7 @@ and free-disk probing from `crate::io::system_info` (see `src/io/EGM.md`).
 ### Local accumulators and registry
 - [src/hash/local.rs:LocalKmerCounts::new] `debug_assert` k in `1..=64`; release builds rely on the owning `KmerCounter` validation.
 - [src/hash/local.rs:LocalKmerCounts::increment_dense_batch] Total advances by checked `keys.len()`; unique synced to exact live `map.len()`; reserve/normalize `debug_assert` unique == dense len.
-- [src/hash/local.rs:LocalKmerCounts::release] Zero-capacity replacement so a reduced local behind a stale TLS handle holds no heap.
+- [src/hash/local.rs:LocalKmerCounts::release] Zero-capacity replacement frees the large table behind a stale TLS handle; dense (k≤32) locals retain the minimum 5-bucket/80-slot floor (≈840 B), wide locals hold no heap.
 - [src/hash/local.rs:lock_local] Poisoned mutex recovered via `into_inner()` rather than panicking; same recovery for all registry state locks [src/hash/local.rs:LocalHandleRegistry].
 - [src/hash/local.rs:LocalHandleRegistry::new] Counter ids from `NEXT_COUNTER_ID.fetch_add(1, Relaxed)`, never repeating; TLS map keyed by id, not address, so a dropped counter's reused address cannot alias another counter's local [src/hash/local.rs:WORKER_LOCALS].
 - [src/hash/local.rs:LocalHandleRegistry::handle] TLS entry valid only when cached generation equals current; generation re-read under the state mutex on miss; [src/hash/local.rs:LocalHandleRegistry::drain] stores generation Release while holding the state mutex so misses cannot interleave into the old generation.

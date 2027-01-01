@@ -26,7 +26,7 @@ formats, the unified query surface, and the database merge engines.
 - **Merging**: `RKDatabase::merge_databases*` route selection (`merge_config.rs`,
   `merge_error.rs`), headerless-chunk external sort (`streaming_merge.rs`), and 256-bucket
   prefix external sort (`prefix_cache_merge.rs`); temp artifacts are governed by
-  `temp_lifecycle.rs` and memory admission by `memory.rs`
+  `temp_lifecycle.rs` and memory admission by `format.rs` (`estimated_bytes_for_route` / `resolve_merge_route`); `memory.rs` provides monitoring/constraint utilities referenced only by tests
   [src/database/format.rs:merge_databases] [src/database/streaming_merge.rs:ExternalMerger]
   [src/database/prefix_cache_merge.rs:ExternalSortMerger].
 - **Support**: fixed-stride sorted-slice probing (`probe.rs`), in-memory indexing/statistics
@@ -983,7 +983,7 @@ K-mer encoding/canonicalization lives in `src/kmer` and atomic file replacement 
 
 - DatabaseQuery::open opens file read-only, reads header, stats file metadata, and reads all entries when preload=true [src/database/query.rs:DatabaseQuery::open]
 - DatabaseQuery disk queries seek and read from the underlying file, mutating file cursor position [src/database/query.rs:DatabaseQuery::query_kmer]
-- UnifiedQueryReader::open_with_format opens binary/text/LargeK files, external-index mmaps for JF/KMC (with fallback full pair reads for JF), and full pair reads for KMC/KFF [src/database/query.rs:UnifiedQueryReader::open_with_format]
+- UnifiedQueryReader::open_with_format opens binary/text/LargeK files, an external-index mmap for JF (with fallback full pair reads for JF), and full pair reads for KMC/KFF (KMC has no mmap index path — it always materializes all pairs) [src/database/query.rs:UnifiedQueryReader::open_with_format]
 - KmerQuery::query reopens and reads the database file from disk for every individual k-mer query, including inside query_multiple [src/database/query.rs:KmerQuery::query]
 
 ### Batch query service (`query_service.rs`)
