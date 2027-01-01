@@ -2,7 +2,7 @@
 
 ## Overview
 Pinned multi-tool k-mer counting benchmark framework (Phase 19 plan item 5). It compares
-rustkmer against Jellyfish, KMC, meryl, and DSK under explicitly aligned CLI semantics
+rustkmer against Jellyfish, KMC, and meryl under explicitly aligned CLI semantics (DSK aligner support exists but the driver runs JF/KMC/meryl/rustkmer only; DSK is optional/secondary)
 (canonical mode, singleton retention, non-truncating count caps), verifies every tool's
 counts against an independent Python oracle (`count_pass`), and can re-execute itself
 inside a pinned Docker image for environment-identical runs. Tool versions and alignment
@@ -25,7 +25,7 @@ aligned CLI, count_pass)" [scripts/bench/multi_tool/__init__.py:__doc__].
 ### count_pass.py — count verification against an independent oracle
 - `rc`, `canonical`, `normalize_canon_dict`, `COMP_TBL`, `BASES` — canonical-representative helpers [scripts/bench/multi_tool/count_pass.py:rc] [scripts/bench/multi_tool/count_pass.py:canonical] [scripts/bench/multi_tool/count_pass.py:normalize_canon_dict]
 - `iter_sequences(path)` — stream FASTA/FASTQ (plain or gz/bz2/xz) sequences [scripts/bench/multi_tool/count_pass.py:iter_sequences]
-- `oracle_counter(seqs, k, is_canon, max_windows)` — independent Python Counter oracle with a window cap [scripts/bench/multi_tool/count_pass.py:oracle_counter]
+- `oracle_counter(paths, k, is_canon, max_windows=50_000_000)` — independent Python Counter oracle iterating input file paths (via `iter_sequences`) with a window cap; the sequences-taking oracle is `verify_install.py:oracle_counts(seqs, …)` [scripts/bench/multi_tool/count_pass.py:oracle_counter]
 - `decode_u64_key`, `iter_rkdb(path)` — packed-key decode and RKDB record iteration [scripts/bench/multi_tool/count_pass.py:decode_u64_key] [scripts/bench/multi_tool/count_pass.py:iter_rkdb]
 - `parse_jf_dump_text(text)` — Jellyfish dump text parser [scripts/bench/multi_tool/count_pass.py:parse_jf_dump_text]
 - `build_sample_keys(...)` — deterministic top-N + uniform-random sample and absent probes (seed 20261226) [scripts/bench/multi_tool/count_pass.py:build_sample_keys]
@@ -53,12 +53,12 @@ aligned CLI, count_pass)" [scripts/bench/multi_tool/__init__.py:__doc__].
 - `config.json` — pins Jellyfish 2.3.1 source tarball (sha256), micromamba 2.10.0-1 (sha256 per arch), bioconda kmc=3.2.4 / meryl=1.4.2 / dsk=2.3.3 / fastk=1.2 / ntcard=1.2.2, alignment flags (`-ci1`, `-cs1000000`, JF `-s` grid 80M/160M/320M), count-pass sampling parameters [scripts/bench/multi_tool/config.json:jellyfish_source] [scripts/bench/multi_tool/config.json:bioconda_packages] [scripts/bench/multi_tool/config.json:alignment]
 - `Dockerfile` — debian:bookworm-slim image; sha256-verified micromamba and JF tarball; runs `verify_install.py` as a build-time gate writing `/usr/local/share/multi_tool_verified.json` [scripts/bench/multi_tool/Dockerfile:RUN]
 - `build_container.sh` — `docker build` wrapper; tag default `rustkmer-p19-multitool:pinned`, optional `linux/<arch>` platform argument [scripts/bench/multi_tool/build_container.sh:TAG]
-- `conda-explicit.aarch64.lock`, `verified_environment.aarch64.json` — recorded pinned environment artifacts consumed/referenced by the verification flow [scripts/bench/multi_tool/verify_install.py:main]
+- `conda-explicit.aarch64.lock`, `verified_environment.aarch64.json` — committed record artifacts only; the verification flow reads the image-generated `/usr/local/share/conda-explicit.lock`, not these repo files [scripts/bench/multi_tool/verify_install.py:main]
 
 ## Invariants
 - Every aligner builder is pure argv construction; no subprocess execution in aligner.py [scripts/bench/multi_tool/aligner.py:__doc__]
 - `decompressor_cmd` raises `ValueError` for a compressed suffix absent from `cfg.alignment.jf_decompressors` [scripts/bench/multi_tool/aligner.py:decompressor_cmd]
-- JF argv builders reject `s_size` outside the pinned `jf_size_grid`; compressed JF input requires a `-g` generator file [scripts/bench/multi_tool/aligner.py:jellyfish_count_argv] [scripts/bench/multi_tool/aligner.py:jellyfish_pipe_argv]
+- JF argv builders reject `s_size` outside the pinned `jf_size_grid`; compressed JF input requires a `-g` generator file in `jellyfish_count_argv` (the `jellyfish_pipe_argv` builder instead pipes decompressor output to `/dev/stdin`, no `-g`) [scripts/bench/multi_tool/aligner.py:jellyfish_count_argv] [scripts/bench/multi_tool/aligner.py:jellyfish_pipe_argv]
 - KMC argv requires `kmc_min_count_flag == "-ci1"` (singletons retained) and `-cs` cap >= `kmc_cs_min_required` (default 100000) to prevent count truncation [scripts/bench/multi_tool/aligner.py:kmc_count_argv]
 - `iter_sequences` raises `ValueError` when input sniffs as neither FASTA (`>`) nor FASTQ (`@`); `oracle_counter` raises when window observations exceed `max_windows` [scripts/bench/multi_tool/count_pass.py:iter_sequences] [scripts/bench/multi_tool/count_pass.py:oracle_counter]
 - `iter_rkdb` requires the `RKDB` magic and raises `ValueError` on truncation; `sample_keys_seek_rkdb` asserts the same magic [scripts/bench/multi_tool/count_pass.py:iter_rkdb] [scripts/bench/multi_tool/count_pass.py:sample_keys_seek_rkdb]
@@ -69,8 +69,8 @@ aligned CLI, count_pass)" [scripts/bench/multi_tool/__init__.py:__doc__].
 - Arms run in symmetric ABBA blocks (A..Z then Z..A), each arm exactly `2*blocks` times [scripts/bench/multi_tool/run_benchmark.py:main]
 - Stream mode requires a rustkmer arm for the reference sample; stream count-pass is forced false when `jf_query_sample_mismatches != 0` [scripts/bench/multi_tool/run_benchmark.py:main]
 - `main` exits 0 only when overall `count_pass` is true, else 2; `run_inside_container` returns 3 when the container exits 0 but `container_result.json` is missing [scripts/bench/multi_tool/run_benchmark.py:main] [scripts/bench/multi_tool/run_benchmark.py:run_inside_container]
-- Container re-exec mounts script root and input parents read-only and the work dir writable at identical absolute paths; passthrough forces `--mode container` [scripts/bench/multi_tool/run_benchmark.py:run_inside_container] [scripts/bench/multi_tool/run_benchmark.py:build_passthrough_args]
-- `verify_install.main` asserts: required binaries on PATH; no `forbid_conda_packages` entry in the conda explicit lock; exact JF version; KMC help exposes `-ci`/`-cs`; JF/KMC/meryl dumps equal the independent oracle (canonical and forward); JF timing file contains Counting and Writing segments [scripts/bench/multi_tool/verify_install.py:main]
+- Container re-exec mounts the repository root and input parents read-only and the work dir writable at identical absolute paths; passthrough forces `--mode container` [scripts/bench/multi_tool/run_benchmark.py:run_inside_container] [scripts/bench/multi_tool/run_benchmark.py:build_passthrough_args]
+- `verify_install.main` asserts: required binaries on PATH; no `forbid_conda_packages` entry in the conda explicit lock; exact JF version; KMC help exposes `-ci`/`-cs`; KMC/meryl dumps equal the independent oracle (canonical and forward), JF verified canonical-only; JF timing file contains Counting and Writing segments [scripts/bench/multi_tool/verify_install.py:main]
 - `run_checked` raises `RuntimeError` on any non-zero subprocess return code [scripts/bench/multi_tool/verify_install.py:run_checked]
 
 ## Side Effects

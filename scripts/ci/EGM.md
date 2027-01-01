@@ -52,8 +52,8 @@ printing a JSON verdict; none import each other.
   [scripts/ci/check_zero_c.py:check_lockfile_names]
 - `check_ci_green.py:check_runs` — release preflight over GitHub check-runs:
   every name in `REQUIRED_CHECK_NAMES` (13 hard-required jobs incl. `audit contract
-  ratchet`, `pyo3 mutation-RED (3 mutants killed)`, `gate (linux)`) needs a
-  non-queue-cancelled completed `success` run; `is_queue_cancelled` = cancelled with
+  ratchet`, `pyo3 mutation-RED (3 mutants killed)`, `gate (linux)`) fails if any
+  non-queue-cancelled completed run is non-success (a green rerun does not override an earlier failure); `is_queue_cancelled` = cancelled with
   zero executed steps; any completed run in `MACOS_CHECK_NAMES` must be `success`.
   `fetch_check_runs` pages GitHub REST `commits/<sha>/check-runs?per_page=100` with
   Bearer `GITHUB_TOKEN`/`GH_TOKEN`, retrying transient network errors 4× (HTTP errors
@@ -69,7 +69,7 @@ printing a JSON verdict; none import each other.
   `query_exact_count_plus_one`, `query_prefix_always_empty`, `dump_constant_string`;
   `apply_mutation` requires each anchor to occur exactly once. Per mutant: `maturin build
   --release` (LTO off, codegen-units 16, offline by default), install wheel
-  `--force-reinstall --no-deps --no-index` (pip, else uv with `UV_OFFLINE`), run
+  `--force-reinstall --no-deps --no-index` (pip, else uv with `UV_OFFLINE`; the uv fallback hardcodes `/home/forrest/.local/bin/uv` when uv is not on PATH), run
   `pyo3/tests/test_p17_contract.py`; KILLED iff pytest rc ≠ 0. Gate fails unless all 3
   killed; `finally` restores `database.rs` byte-for-byte and verifies SHA-256. CLI
   `--venv`, `--work-dir`, `--no-offline`; creates venv + installs maturin/pytest/numpy
@@ -112,6 +112,8 @@ printing a JSON verdict; none import each other.
   [scripts/ci/build_pyrustkmer_alias.py:build_alias_wheel]
   [scripts/ci/build_pyrustkmer_alias.py:validate_alias_wheel]
   [scripts/ci/build_pyrustkmer_alias.py:default_lower_bound]
+- `test_alias_upgrade.py` — implements the hard-required CI check `pyrustkmer alias wheel (4 scenarios, RECORD disjoint)` (invoked by ci.yml/release.yml): imports `build_pyrustkmer_alias` helpers, repacks real wheels, runs offline pip upgrade scenarios [scripts/ci/test_alias_upgrade.py].
+- `test_conda_channel_install.py` — end-to-end conda channel-install verifier (manual/offline tool; no workflow invokes it); imports `build_conda_binary_package.build_package`, runs docker `--network none` containers and optional remote-macOS SSH [scripts/ci/test_conda_channel_install.py].
 - `package_release_binary.py:smoke_test_binary` / `make_archive` — release binary
   packaging matching `[package.metadata.binstall]` `bin-dir` layout (binary at archive
   root): `rustkmer-<version>-<target>.tar.gz` (Unix, mode 0755) or `.zip`
@@ -150,7 +152,7 @@ printing a JSON verdict; none import each other.
   polls `find_release_record` until `--timeout-minutes` (default 30, `--poll-interval-s`
   default 60); both release and concept DOI (`extract_dois`) must resolve
   `https://doi.org/<doi>` HTTP 200; checks snapshot docs on record, auto-runs
-  `run_supplement` when token present (unless `--no-auto-supplement`); `ok` = DOIs 200
+  `run_supplement` when token present AND snapshot docs are missing from the record (unless `--no-auto-supplement`); `ok` = DOIs 200
   and (docs archived iff `--strict-docs`). `run_supplement`: opens a draft of the existing
   published record (InvenioRDM `POST /api/records/<id>/draft`, fallback legacy
   `actions/edit`), `_upload_files_to_draft` (RDM files init/PUT/commit, fallback legacy
@@ -167,11 +169,11 @@ printing a JSON verdict; none import each other.
   only after PEP 440 normalization; lockfile versions must not drift from manifests.
   [scripts/ci/check_version_sync.py:versions_match]
   [scripts/ci/check_version_sync.py:collect_sources]
-- Zero-C policy applies to the reachable NON-dev graph only (dev-only edges excluded, so
-  cross-platform dev build-deps in Cargo.lock don't false-positive); the `ALLOWED_LINKS`
-  allowlist is pure-Rust FFI/runtime markers only.
-  [scripts/ci/check_zero_c.py:evaluate_metadata]
-  [scripts/ci/check_zero_c.py:check_lockfile_names]
+- Zero-C graph traversal (`evaluate_metadata`) excludes dev-only edges so cross-platform dev
+  build-deps don't false-positive; however `check_lockfile_names` bans
+  `NATIVE_OR_POLICY_CRATE_BANS` across the entire `Cargo.lock` including dev-only entries.
+  The `ALLOWED_LINKS` allowlist is pure-Rust FFI/runtime markers only.
+  [scripts/ci/check_zero_c.py:evaluate_metadata] [scripts/ci/check_zero_c.py:check_lockfile_names]
 - Mutation gate: each anchor must match exactly once; `pyo3/src/database.rs` must be
   restored byte-identical (SHA-256 verified) even on failure; a mutant that compiles-fails
   is an invalid mutant (error), and any surviving mutant fails the gate.
@@ -201,6 +203,7 @@ printing a JSON verdict; none import each other.
   [scripts/ci/zenodo_post_release.py:run_supplement]
 
 ## Side Effects
+- Containers/SSH: `test_conda_channel_install.py` runs docker `--network none` containers and optional remote-macOS SSH; `test_alias_upgrade.py` runs offline pip upgrade scenarios in temp dirs [scripts/ci/test_conda_channel_install.py] [scripts/ci/test_alias_upgrade.py].
 - Network: GitHub REST check-runs (`GITHUB_TOKEN`/`GH_TOKEN` Bearer) in `check_ci_green`;
   Zenodo REST (search, draft, file upload, publish) and `doi.org` resolution in
   `zenodo_post_release` (`ZENODO_TOKEN`); optional declared-URL HTTP GETs in

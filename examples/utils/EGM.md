@@ -7,7 +7,7 @@ Two helper scripts for the example suite. `prepare_data.sh` decompresses the dem
 ## Interface
 
 - `prepare_data.sh` — sourceable or executable (guarded by `BASH_SOURCE[0] == $0`); `prepare_demo_data` decompresses `examples/data/demo_rice_genome.fa.gz` into `examples/temp/demo_rice_genome.fa` and echoes the prepared path (empty string when no compressed data is found); helpers `print_info`, `print_success` [examples/utils/prepare_data.sh:prepare_demo_data].
-- `verify_consistency.sh` — flags `--quick` (skip benchmarking), `--verbose`, `--report-only`, `--help`; pipeline `check_prerequisites` → `run_example_tests` → `validate_consistency` → `check_output_files` → `generate_summary_report` → `print_console_summary`; `run_test` wraps each command with `timeout` when available and records `name:PASS|FAIL:duration` rows; entry point `main "$@"`; exit status equals the failed-test count [examples/utils/verify_consistency.sh:parse_arguments] [examples/utils/verify_consistency.sh:run_test] [examples/utils/verify_consistency.sh:main].
+- `verify_consistency.sh` — flags `--quick` (skip benchmarking), `--verbose`, `--report-only`, `--help`; pipeline `check_prerequisites` → `run_example_tests` → `validate_consistency` → `check_output_files` → `generate_summary_report` → `print_console_summary`; `run_test` wraps each command with `timeout` when available and records `name:PASS:<duration>` / `name:FAIL:<reason>` rows (third field is duration on PASS, a failure reason such as `timeout`/`error` on FAIL); entry point `main "$@"`; exit status equals the failed-test count [examples/utils/verify_consistency.sh:parse_arguments] [examples/utils/verify_consistency.sh:run_test] [examples/utils/verify_consistency.sh:main].
 
 ## Invariants
 

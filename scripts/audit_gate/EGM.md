@@ -12,12 +12,12 @@ reproduction suites live in `upstream/`.
 ## Interface
 - `run_gate.py:main` — CLI entry (`python3 scripts/audit_gate/run_gate.py`), stdlib only.
   Flags (from `build_arg_parser`): `--repo-root`, `--phase {baseline,ratchet,P15,P16,P17,all}`
-  (default `ratchet`), `--require-all-green` (≡ `P17`), `--work-dir` (default fresh
+  (default `ratchet`; `--phase all` normalizes to `P17`), `--require-all-green` (≡ `P17`), `--work-dir` (default fresh
   `tempfile.mkdtemp(prefix="rk_audit_gate_")`), `--release-bin`, `--debug-bin`,
   `--skip-cargo-build`, `--py-bin` (default `sys.executable`), `--pyo3-venv-python`,
   `--pyo3-wheel-dir`, `--pyo3-so`, `--jellyfish`, `--inject-format-version` (default `"2"`;
   `none`/`passthrough`/`off`/empty → pure passthrough), `--report-json`. Exit codes:
-  `0` gate passed, `1` gate assertions failed, `2` setup/integrity error (`GateSetupError`).
+  `0` gate passed, `1` gate assertions failed (also uncaught subprocess timeouts / malformed report JSON, which exit 1 via traceback rather than `GateSetupError`), `2` setup/integrity error (`GateSetupError`).
   [scripts/audit_gate/run_gate.py:main]
   [scripts/audit_gate/run_gate.py:build_arg_parser]
   [scripts/audit_gate/run_gate.py:GateSetupError]
@@ -51,7 +51,7 @@ reproduction suites live in `upstream/`.
   [scripts/audit_gate/run_gate.py:evaluate_addendum_report]
   [scripts/audit_gate/manifest.json:addendum]
 - `run_gate.py` format-version wrappers — `render_gate_wrapper` / `write_gate_wrapper`
-  (POSIX `sh` `exec` wrapper, chmod 0755) append `--format-version N` only to `count`/`merge`
+  (`sh` `exec` wrapper, chmod 0755; pure-passthrough uses a bash shebang) append `--format-version N` only to `count`/`merge`
   invocations lacking an explicit `--format-version` (also detects `--format-version=`);
   `gate_wrapper_paths` names them `gate_bin_v2`/`gate_bin_v2_dbg` (or
   `gate_bin_passthrough[_dbg]`, `gate_bin_v{N}[_dbg]`);
@@ -62,8 +62,10 @@ reproduction suites live in `upstream/`.
   [scripts/audit_gate/run_gate.py:verify_v2_wrapper_on_real_binary]
 - `run_gate.py:build_pyo3_venv` — offline isolated venv (`venv --without-pip`): either
   `cargo build --release` of `pyo3/Cargo.toml` (with `PYO3_PYTHON`) and copy
-  `libpyrustkmer.so` → `site-packages/pyrustkmer.so`, or extract exactly one
-  `pyrustkmer-*.whl`/`rustkmer-*.whl` from `--pyo3-wheel-dir` via `zipfile`; asserts
+  `libpyrustkmer.so` → `site-packages/pyrustkmer.so`, extract exactly one
+  `pyrustkmer-*.whl`/`rustkmer-*.whl` from `--pyo3-wheel-dir` via `zipfile`, or copy a
+  prebuilt `.so` from `--pyo3-so` into site-packages (no cargo build; cargo runs only when
+  both wheel-dir and so are absent); asserts
   `pyrustkmer` imports from inside the venv prefix. `libpython_env` prepends the base
   interpreter's `sysconfig LIBDIR` to `LD_LIBRARY_PATH`; `resolve_venv_python` keeps the
   venv symlink un-resolved so `pyvenv.cfg` stays discoverable.
@@ -105,7 +107,8 @@ reproduction suites live in `upstream/`.
   [scripts/audit_gate/run_gate.py:evaluate_audit_report]
 - Wrapper transparency: version injection touches only `count`/`merge` without an explicit
   `--format-version`; everything else must preserve exit code and stdout exactly, verified
-  against the real binary before upstream scripts run.
+  against the real binary before upstream scripts run when the injected version is exactly
+  `"2"` (passthrough / other versions are not self-checked).
   [scripts/audit_gate/run_gate.py:render_gate_wrapper]
   [scripts/audit_gate/run_gate.py:verify_v2_wrapper_on_real_binary]
 - The venv Python path must not be symlink-resolved (`pyvenv.cfg` discovery), and the

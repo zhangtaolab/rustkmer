@@ -8,8 +8,9 @@ they build synthetic FASTA / `.rkdb` v2 fixtures, drive prebuilt `rustkmer` bina
 optional Jellyfish binary and a venv Python with the `pyrustkmer` PyO3 wheel) via
 `subprocess`, compare observed behavior against independent Python oracles, and emit
 machine-readable evidence JSON consumed by the parent gate
-(`scripts/audit_gate/run_gate.py`, see `../EGM.md`). They never modify the rustkmer
-repository itself.
+(`scripts/audit_gate/run_gate.py`, see `../EGM.md`). They never modify tracked repository
+sources; default standalone `--out`/`--workdir` create untracked dirs inside the repo tree
+(the gate redirects them to its work dir).
 
 ## Interface
 - `reproduce_audit.py:main` — CLI entry (`python3 reproduce_audit.py`): flags `--binary`
@@ -19,7 +20,8 @@ repository itself.
   `S01_count_exactness`, `S02_count_gz_bz2_xz` (controls) and `D01_count_without_o` …
   `D16_pyo3_contract_and_stubs` (defects; `D14_prefix_query_verified_behavior` is rewritten
   in-place into a positive control), then writes `<out>/reproduction_results.json` with
-  `meta` / `summary` / `checks`. Always returns 0.
+  `meta` / `summary` / `checks`. Returns 0 on completion; uncaught exceptions (e.g. a missing
+  `--binary`) propagate non-zero.
   [scripts/audit_gate/upstream/reproduce_audit.py:main]
 - `reproduce_audit.py` evidence record contract — every check dict carries `id`, `kind`
   (`"defect"` | `"control"`), `severity`, `title`, `reproduced`, `metrics`; `reproduced=True`
@@ -33,8 +35,10 @@ repository itself.
   (dump TSV → `{kmer: count}`, skips `#` lines); `read_rkdb_header` (RKDB v2 header fields
   incl. `sorted`/`canonical` flag bits and size-formula check); `write_minimal_rkdb`
   (spec-conformant RKDB v2 fixture writer, format derived from `src/database/format.rs`);
-  module-level `RESULTS` accumulator and `SCRATCH_ROOT` (falls back to
-  `tempfile.gettempdir()` when the configured scratch dir is absent).
+  module-level `RESULTS` accumulator and `SCRATCH_ROOT` (hardcoded to
+  `/home/forrest/.hermes/profiles/coder/cache/scratch`, falling back to
+  `tempfile.gettempdir()` when absent; `--binary` likewise prefers a scratch-worktree binary
+  before the repo fallback).
   [scripts/audit_gate/upstream/reproduce_audit.py:run]
   [scripts/audit_gate/upstream/reproduce_audit.py:parse_data_rows]
   [scripts/audit_gate/upstream/reproduce_audit.py:read_rkdb_header]
