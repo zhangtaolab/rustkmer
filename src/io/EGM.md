@@ -84,8 +84,8 @@ package (see `src/hash/EGM.md`).
 ## Invariants
 
 ### Format detection and record parsing
-- [src/io/sequence_stream.rs:from_reader_inner] Format sniffed from the first non-blank line's first byte: `>` → Fasta, `@` → Fastq; any other byte → invalid_input "Unrecognized sequence format". The hint applies only when the input has zero non-blank lines; sniffed content always wins.
-- [src/io/sequence_stream.rs:from_reader_inner] A `@` first line is SAM when it matches a SAM header or alignment line, otherwise FASTQ; non-ASCII bytes in the first non-blank/header line → invalid_input.
+- [src/io/sequence_stream.rs:from_reader_inner] Format sniffed from the first non-blank line's first byte: `>` → Fasta, `@` → Fastq; any other byte → SAM when `is_sam_alignment_line` matches, else invalid_input "Unrecognized sequence format". The hint applies only when the input has zero non-blank lines; sniffed content always wins.
+- [src/io/sequence_stream.rs:from_reader_inner] A `@` first line is SAM when it matches a SAM header line (`@`-first lines are never alignments), otherwise FASTQ; non-ASCII bytes in the first non-blank/header line → invalid_input.
 - [src/io/sequence_stream.rs:is_sam_header_line] SAM headers restricted to `@HD\t`, `@SQ\t`, `@RG\t`, `@PG\t`, `@CO\t` or bare `@CO`.
 - [src/io/sequence_stream.rs:is_sam_alignment_line] Alignment sniff: first byte not `>`/`@`, >= 11 tab fields, non-empty ASCII QNAME, FLAG parseable as u16, non-empty SEQ.
 - [src/io/sequence_stream.rs:open_with_hint] `.bam` extension must open via `BamReader::open` or error; BGZF "BC" magic attempts BAM and silently falls back to text if that fails.

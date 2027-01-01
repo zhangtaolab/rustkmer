@@ -58,14 +58,18 @@ fn is_sam_alignment_line(line: &[u8]) -> bool {
         return false;
     }
     let mut fields = line.split(|&c| c == b'\t');
-    let _qname = fields.next();
+    let Some(qname) = fields.next() else {
+        return false;
+    };
     let Some(flag) = fields.next() else {
         return false;
     };
     let Some(rname) = fields.next() else {
         return false;
     };
-    if flag.is_empty()
+    if qname.is_empty()
+        || !qname.is_ascii()
+        || flag.is_empty()
         || !flag.is_ascii()
         || rname.is_empty()
         || std::str::from_utf8(flag)
@@ -75,8 +79,10 @@ fn is_sam_alignment_line(line: &[u8]) -> bool {
     {
         return false;
     }
-    // Require 11 total fields (7 more before SEQ, then SEQ and QUAL).
-    for _ in 0..7 {
+    // 11 mandatory SAM fields: QNAME FLAG RNAME POS MAPQ CIGAR RNEXT PNEXT TLEN SEQ QUAL.
+    // After QNAME/FLAG/RNAME, consume POS..TLEN (6 fields), then SEQ (field 10) and
+    // require QUAL (field 11) to exist — matching next_sam_into's field layout.
+    for _ in 0..6 {
         if fields.next().is_none() {
             return false;
         }
@@ -380,9 +386,11 @@ impl SequenceStream {
                 sam_seed = Some(std::mem::take(&mut scratch));
                 break;
             }
-            if scratch[0] == b'@'
-                && (is_sam_header_line(&scratch) || is_sam_alignment_line(&scratch))
-            {
+            if scratch[0] == b'@' && is_sam_header_line(&scratch) {
+                sam_seed = Some(std::mem::take(&mut scratch));
+                break;
+            }
+            if scratch[0] != b'>' && scratch[0] != b'@' && is_sam_alignment_line(&scratch) {
                 sam_seed = Some(std::mem::take(&mut scratch));
                 break;
             }

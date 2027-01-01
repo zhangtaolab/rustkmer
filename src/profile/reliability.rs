@@ -531,7 +531,7 @@ pub fn select_and_assess(
         || !error_kmer_fraction_ok
         || multi_start_disagreement
         || start_failure_fraction > 0.40;
-    let grade = if l_est.is_finite() && l_est <= 0.0 {
+    let grade = if !l_est.is_finite() || l_est <= 0.0 {
         reasons.push("haploid length estimate non-positive or non-finite".to_string());
         ReliabilityGrade::Degenerate
     } else if statistical_hard_fail {

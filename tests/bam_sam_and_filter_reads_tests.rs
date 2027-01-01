@@ -496,6 +496,68 @@ fn malformed_bam_sam_and_edge_sam_exit_codes() {
 }
 
 #[test]
+fn headerless_sam_without_extension_sniffs_as_sam() {
+    let tmp = tempfile::tempdir().unwrap();
+    // No `.sam` extension and no `@` header: the first line is a standard
+    // 11-field SAM alignment, which content sniffing must recognize as SAM.
+    let path = tmp.path().join("headerless_reads");
+    let seq = "ACGT".repeat(8); // 32 bases -> 12 windows at k=21
+    let qual = "I".repeat(seq.len());
+    let text = format!(
+        "r1\t0\tchr1\t1\t60\t{}M\t*\t0\t0\t{}\t{}\n",
+        seq.len(),
+        seq,
+        qual
+    );
+    fs::write(&path, text.as_bytes()).unwrap();
+    let out = tmp.path().join("hl.rkdb");
+    run_rk_ok(&[
+        "count",
+        "-k",
+        "21",
+        "-i",
+        path.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "-q",
+    ]);
+    let total: u64 = read_db_pairs_u64(&out)
+        .unwrap()
+        .iter()
+        .map(|(_, c)| *c)
+        .sum();
+    assert_eq!(
+        total, 12,
+        "headerless 11-field SAM must sniff as SAM and count all windows"
+    );
+
+    // Boundary: a 10-field alignment (missing QUAL) is not a valid SAM sniff
+    // and, without a `.sam` extension, stays an unrecognized format (rc=4).
+    let short = tmp.path().join("ten_fields");
+    fs::write(
+        &short,
+        format!("r1\t0\tchr1\t1\t60\t{}M\t*\t0\t0\t{}\n", seq.len(), seq).as_bytes(),
+    )
+    .unwrap();
+    let out2 = tmp.path().join("short.rkdb");
+    assert_eq!(
+        run_rk(&[
+            "count",
+            "-k",
+            "21",
+            "-i",
+            short.to_str().unwrap(),
+            "-o",
+            out2.to_str().unwrap(),
+            "-q",
+        ])
+        .status
+        .code(),
+        Some(4)
+    );
+}
+
+#[test]
 fn filter_reads_kmc_verified_modes_and_defaults() {
     let tmp = tempfile::tempdir().unwrap();
     let db = build_ref7_db(tmp.path());
