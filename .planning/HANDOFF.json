@@ -1,126 +1,92 @@
 {
   "version": "1.0",
-  "timestamp": "2026-12-30T02:47:51.280Z",
+  "timestamp": "2027-01-01T08:47:14.164Z",
   "session_id": null,
   "role": null,
   "role_id": null,
-  "phase": null,
-  "phase_name": null,
+  "phase": "default",
+  "phase_name": "Post-P27 maintenance and README feature-matrix handoff",
   "phase_dir": null,
-  "plan": null,
-  "task": null,
+  "plan": 0,
+  "task": 0,
   "total_tasks": 0,
   "status": "paused",
   "completed_tasks": [
     {
-      "id": "p22-1.0.0",
-      "name": "Phase 22a-d (1.0.0 里程碑): PR #51-#54 合入 dev，含 clean-room .jf/KMC 互操作、zstd/magic 输入、迁移文档契约、L1/A4 验证与 11 物种一致性",
-      "status": "done",
-      "commit": "2f905e7"
-    },
-    {
-      "id": "p23-3-pyo3",
-      "name": "P23-3 Python PyO3 原生补全: algebra/filter_expr/algebra_similarity、PyCounter.save_database(format_version=3)、PyDatabase 全链路释放 GIL、merge 支持 v3，修复 pyo3_mutation_gate 锚点后合入",
-      "status": "done",
-      "commit": "4f29382"
-    },
-    {
-      "id": "p23-2-ntcard",
-      "name": "P23-2 低内存流式近似直方图 (ntCard): histogram --approximate，11 个真实物种 F0 相对误差中位 0.18%/最大 1.28%，固定 RSS ~130 MiB",
-      "status": "done",
-      "commit": "91e2382"
-    },
-    {
-      "id": "p23-1-v3-compressed",
-      "name": "P23-1 压缩态可随机点查 .rkdb v3 与默认切 v3: codec=2 (zlib-blocks + CBlockCache 16 槽缓存)，count/merge 默认 format-version=3，--compress-blocks 参数，本地+Mac Studio 全绿",
-      "status": "done",
-      "commit": "21f964e"
-    },
-    {
-      "id": "p24-optimizations",
-      "name": "P24 剩余优化 1/2/3: --compress-blocks 按桶分批并行转码、histogram --approximate -t/--threads 并行抽样、.jf mmap 二分直读与 .kmc mmap 并行排序解码、v3 输入 SHA-256 与计数重叠、help/防覆盖契约统一",
-      "status": "done",
-      "commit": "90d95a7"
-    },
-    {
-      "id": "p25-parity",
-      "name": "P25 竞品功能补齐: binned_v3 前缀分桶计数引擎(默认计数反超 KMC)与 ARM SHA-256 加速、KFF 读写互操作、纯 Rust BAM/SAM 输入、filter-reads 子命令(kmc_tools filter 等价)、k=65..=256 大 k 引擎(RKDBK1)",
-      "status": "done",
-      "commit": "393253c"
-    },
-    {
-      "id": "p26-optimizations",
-      "name": "P26 剩余优先级 1/2/3: 大 k 单调前缀分桶排序引擎(2.19s vs 旧 16.27s, 27B/键, 自适应 1/2/4/8B 计数宽度且旧 8B 兼容)、filter-reads foldhash+短路提速(1.40s vs KMC 2.29s)、KFF 导出提速(4.95s→1.24s, 字节不变)、非破坏性 --preset kmc|jf",
+      "id": 1,
+      "name": "P22-P26 milestones merged into origin/dev (v3/zlib-blocks default, ntCard approx histogram, PyO3 bindings, parallel approx/transcode, external query index, binned_v3 count engine, KFF/large-k/BAM/filter-reads, presets)",
       "status": "done",
       "commit": "7703aab"
     },
     {
-      "id": "audit-reports",
-      "name": "多轮竞品功能与性能实测复盘报告更新 (04_competitor_recheck_20261229.md, 02_kmer_tools_comparison_report.md 等 + HTML/PDF)，保存于 /home/forrest/rustkmer_audit_reports/（非 git 仓库）",
+      "id": 2,
+      "name": "P27 four functional gaps implemented, tested, documented and merged via PR #61 (smudgeplot-cutoff, smudgeplot --auto-lower-count, ploudy_model_summary, pan-matrix clustering, query default preload=false, README/docs sync)",
       "status": "done",
-      "commit": null
+      "commit": "4a77e0a"
     },
     {
-      "id": "map-codebase",
-      "name": "/gsd-map-codebase 全量 Refresh: 4 个并行 gsd-codebase-mapper 生成 .planning/codebase/ 7 份文档，盖章基线 7703aab 并本地提交 19b0ca0（用户选择 keep_local 暂不推送）",
+      "id": 3,
+      "name": "README feature support lookup table (PR #62) written and refocused to pure k-mer functionality rather than third-party file formats; merged into origin/dev",
       "status": "done",
-      "commit": "19b0ca0"
+      "commit": "a13c251"
+    },
+    {
+      "id": 4,
+      "name": "External competitor recheck reports 02 and 04 (plus HTML/PDF) updated with P27 results and pure-function README section pointer",
+      "status": "done",
+      "commit": "external-files-not-git-tracked"
+    },
+    {
+      "id": 5,
+      "name": "Two local docs commits (codebase map and previous handoff) pushed to origin/dev per user request; local dev and origin/dev are fully synchronized",
+      "status": "done",
+      "commit": "34e16c3"
     }
   ],
   "remaining_tasks": [
     {
-      "id": "human-decision-push",
-      "name": "本地 dev 领先 origin/dev 若干 docs 提交（19b0ca0 代码库映射及本次 pause handoff 提交）——是否推送到 origin/dev 待用户决定（用户已选 keep_local）",
-      "status": "not_started"
+      "id": 1,
+      "name": "External release (v1.0.0 tag, GitHub Release, PyPI, Bioconda, anaconda.org) intentionally deferred by user; do NOT perform without explicit authorization",
+      "status": "deferred_by_user"
     },
     {
-      "id": "external-release",
-      "name": "外部发布（v1.0.0 tag、GitHub Release、Bioconda/anaconda.org、PyPI）——用户明确要求继续暂缓，未经用户显式授权不得执行",
-      "status": "not_started"
-    },
-    {
-      "id": "optional-perf-followups",
-      "name": "可选后续性能优化（来自 04 报告 §6.3）：大 k 引擎进一步压低峰值内存（如 KMC 式磁盘桶流式处理降低 ~4.2 GiB 峰值）等",
-      "status": "not_started"
+      "id": 2,
+      "name": "Non-k-mer workflow steps intentionally out of scope (sequence alignment/coverage, de novo assembly/scaffolding, BUSCO/annotation, full FastQC HTML reports); only add if user explicitly requests",
+      "status": "out_of_scope_by_user_decision"
     }
   ],
   "blockers": [],
   "async_jobs": [],
   "human_actions_pending": [
     {
-      "action": "决定是否将本地 dev 上未推送的 docs 提交（.planning/codebase/* 与 handoff 文件）push 到 origin/dev",
-      "context": "用户此前在 map-codebase 后选择 keep_local 保持本地不推送；代码仓库工作区完全干净",
+      "action": "Decide whether to start external release (tag v1.0.0, publish PyPI/Bioconda/GitHub Release)",
+      "context": "User repeatedly instructed external release remains deferred ('外部发布继续暂缓'); remote v1.0.0 tag confirmed absent",
       "blocking": false
     },
     {
-      "action": "外部发布授权（v1.0.0 tag / Release / Bioconda / PyPI）",
-      "context": "用户多次明确外部发布继续暂缓，严禁 agent 主动打 tag 或发布包",
+      "action": "Choose the next functional milestone when ready (current milestone work is all merged and clean)",
+      "context": "No active GSD phase PLAN.md exists; work has been executed via milestone PRs",
       "blocking": false
     }
   ],
   "decisions": [
     {
-      "decision": "所有 Python 绑定功能一律走 PyO3 原生 #[pyfunction]/#[pyclass] 直接调 Rust crate 内部 API（py.detach 释放 GIL），严禁 subprocess 调 CLI",
-      "rationale": "用户明确要求 python 需要用 pyo3；保持调用开销低且释放 GIL 可并发",
-      "phase": null
+      "decision": "Target k-mer functionality itself (raw FASTA/FASTQ/compressed/BAM inputs + native .rkdb), not compatibility with third-party file formats (.ktab, .jf, .kmc, official .smu)",
+      "rationale": "Explicit user instruction '不需要支持其他软件的文件格式，只需要有功能即可'; README table refocused accordingly in commit b9cd17f (merged via a13c251). Existing format readers are kept as incidental tools, not promoted as core goals.",
+      "phase": "P27-README"
     },
     {
-      "decision": "压缩块 v3 采用独立 codec=2 (CODEC_ZLIB_BLOCKS) 保留块首键明文在 byte offset 8 + RKIX 目录，平面 v3 codec=0 不变；count/merge 默认切 v3，compact 引擎默认回落 v2",
-      "rationale": "不破坏 v3 codec=0 golden 字节测试与 convert --compress(codec=1) 语义，同时让块二分定位免解压、点查走块缓存",
-      "phase": null
+      "decision": "External release (v1.0.0 tag, GitHub Release, PyPI, Bioconda, anaconda.org) stays paused",
+      "rationale": "Repeated user constraint; do not tag or publish without explicit approval.",
+      "phase": "all"
     },
     {
-      "decision": "P26 三项优化零新增外部 Rust crate（大 k 用单调前缀分桶 + std sort_unstable，过滤用已有 hashbrown/foldhash，不引 Bloom/sux/gxhash），--preset 非破坏性且不映射 KMC -cs255 饱和",
-      "rationale": "单调前缀桶拼接即全局有序免最终归并；KMC -cs255 是饱和而 --max-count 是删除，盲映射会删高频键；不传 preset 时输出逐字节不变",
-      "phase": null
-    },
-    {
-      "decision": "代码库映射只本地提交不推送（keep_local），所有外部发布继续暂缓",
-      "rationale": "用户在 map-codebase 后主动选择 keep_local，且多次指示外部发布暂缓",
-      "phase": null
+      "decision": "query defaults to preload=false in all modes; smudgeplot adds opt-in --auto-lower-count instead of changing -L requirement; non-breaking --preset kmc/jf without default side effects",
+      "rationale": "Fix large-DB batch query memory explosion (7.81 GiB -> 6.3 MiB measured on 4.88 GiB RKDB v2) and provide Smudgeplot cutoff convenience while keeping legacy explicit flags/contract tests intact.",
+      "phase": "P24-P27"
     }
   ],
   "uncommitted_files": [],
-  "next_action": "无需任何中断中的代码工作：当前工作区干净、无 open PR、无后台 watcher。先与用户确认下一步（例如是否 push 本地 dev 上的 docs 提交 19b0ca0 及 handoff 提交到 origin/dev、是否启动新里程碑规划 /gsd-new-milestone 或大 k 内存进一步优化）；未经用户授权不要推送外部发布内容。",
-  "context_notes": "本仓库 STATE.md frontmatter 仍是 2026-11-18 的 v2.1 归档状态（current_phase 14 未执行、Awaiting next milestone），而实际代码开发近两周一直按竞品对标里程碑 P22→P26 走 GitHub PR 合入 dev（最新远端 dev=7703aab，全部 PR #51-#60 已 merged）。/gsd-map-codebase 刚全量刷新了 .planning/codebase/ 7 份文档（其 ARCHITECTURE/STRUCTURE/CONCERNS 反映的是当前真实代码 HEAD 7703aab，比 STATE.md 新得多），resume 时应优先读 .planning/codebase/ 和 /home/forrest/rustkmer_audit_reports/04_competitor_recheck_20261229.md，不要被 STATE.md 的 v2.1 旧 phase 指针误导。"
+  "next_action": "Pause complete; state is clean and fully pushed (HEAD = origin/dev = 34e16c3). On resume, run git fetch origin and ask the user for the next objective (or whether to initiate external release); do not start external publishing or tag creation autonomously.",
+  "context_notes": "All code and docs PRs (#51 through #62) are merged into origin/dev. Local checkout is on dev at 34e16c3 matching origin/dev with a clean working tree and no open PRs, no active watchers, and no leftover temporary worktrees. External competitor audit reports and recheck evidence live outside git in /home/forrest/rustkmer_audit_reports/ (not a git repo; do not push it)."
 }
