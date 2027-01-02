@@ -18,7 +18,7 @@ use crate::smudgeplot::{LocalAggregation, SmuTable, SmudgeplotAnalysis};
 
 const FIREBRICK: &str = "#b22222";
 const HEATMAP_BINS: usize = 40;
-const VIRIDIS_32: [&str; 32] = [
+pub(crate) const VIRIDIS_32: [&str; 32] = [
     "#440154", "#470d60", "#48196b", "#482474", "#472e7c", "#453882", "#414286", "#3e4b89",
     "#3a548c", "#365d8d", "#32658e", "#2e6d8e", "#2b758e", "#287d8e", "#25858e", "#228c8d",
     "#20948c", "#1e9c89", "#20a386", "#25ab82", "#2db27d", "#39ba76", "#48c16e", "#58c765",
@@ -519,7 +519,7 @@ fn draw_legend(document: &mut String, maximum_density: f64, logarithmic: bool) {
     document.push_str("</g>\n");
 }
 
-fn colour_index(frequency: f64, maximum: f64, logarithmic: bool) -> usize {
+pub(crate) fn colour_index(frequency: f64, maximum: f64, logarithmic: bool) -> usize {
     if frequency <= 0.0 || maximum <= 0.0 {
         return 0;
     }
@@ -536,7 +536,7 @@ fn colour_index(frequency: f64, maximum: f64, logarithmic: bool) -> usize {
         .clamp(0.0, 31.0) as usize
 }
 
-fn legend_value(maximum: f64, tick: usize, logarithmic: bool) -> f64 {
+pub(crate) fn legend_value(maximum: f64, tick: usize, logarithmic: bool) -> f64 {
     let fraction = tick as f64 / 6.0;
     if logarithmic {
         10.0_f64.powf(maximum.max(1.0).log10() * fraction)
@@ -545,7 +545,7 @@ fn legend_value(maximum: f64, tick: usize, logarithmic: bool) -> f64 {
     }
 }
 
-fn format_legend_tick(value: f64) -> String {
+pub(crate) fn format_legend_tick(value: f64) -> String {
     let rounded = rounded_legend_value(value);
     let mut text = if rounded >= 10.0 {
         format!("{rounded:.0}")
@@ -565,7 +565,7 @@ fn format_legend_tick(value: f64) -> String {
     text
 }
 
-fn rounded_legend_value(value: f64) -> f64 {
+pub(crate) fn rounded_legend_value(value: f64) -> f64 {
     let step = if value > 1000.0 {
         1000.0
     } else if value > 100.0 {

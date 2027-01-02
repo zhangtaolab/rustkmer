@@ -1,8 +1,11 @@
 //! Deterministic text, JSON, and SVG reporting shared by analysis commands.
 
+pub mod heatmap;
 pub mod profile;
 pub mod smudgeplot;
 pub mod svg;
+pub mod upset;
+pub mod venn;
 
 use std::collections::BTreeMap;
 use std::fs::File;

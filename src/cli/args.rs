@@ -396,6 +396,12 @@ pub enum Commands {
     #[command(name = "pan-matrix", visible_alias = "shared-matrix")]
     PanMatrix(crate::cli::commands::pan_matrix::PanMatrixArgs),
 
+    /// Compute the k-mer collection (openness) curve across databases
+    Collect(crate::cli::commands::collect::CollectArgs),
+
+    /// Compute bounded multi-set k-mer overlap cardinalities across databases
+    Overlap(crate::cli::commands::overlap::OverlapArgs),
+
     /// Count k-mers in sequence files
     Count {
         /// K-mer size (supported range: 1..=256, i.e. 1-256 inclusive; k>64 writes native large-k RKDBK1 container)

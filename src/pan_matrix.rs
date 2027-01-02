@@ -163,6 +163,18 @@ impl KeyCollection {
         self.len() == 0
     }
 
+    /// Distinct retained keys as `u128` in sorted order, independent of the
+    /// underlying representation (weighted variants drop their counts). Used by
+    /// `collect` to build the incremental union without re-streaming databases.
+    pub fn to_keys_u128(&self) -> Vec<u128> {
+        match self {
+            Self::U64(v) => v.iter().map(|&k| u128::from(k)).collect(),
+            Self::U128(v) => v.clone(),
+            Self::WeightedU64(v) => v.iter().map(|&(k, _)| u128::from(k)).collect(),
+            Self::WeightedU128(v) => v.iter().map(|&(k, _)| k).collect(),
+        }
+    }
+
     /// Intersection size and weighted min/max sums over sorted keys.
     pub fn pair_stats(&self, other: &Self) -> PairStats {
         match (self, other) {

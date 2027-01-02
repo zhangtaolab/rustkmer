@@ -620,7 +620,7 @@ pub fn execute_count(args: &Args) -> ProcessingResult<()> {
                     "serial_write_conservative_over_total_wall": serial_cons_frac,
                     "total_wall_s": total_wall,
                     "spill_bytes": 0,
-                    "estimated_peak_bytes": peak_rss_bytes_estimate(),
+                    "estimated_peak_bytes": crate::database::memory::peak_rss_bytes_estimate(),
                     "total_kmers": total_kmers,
                     "unique_kmers": unique_kmers,
                     "threads": resolved_threads,
@@ -892,7 +892,7 @@ fn try_execute_binned_v3_count(params: &BinnedCliParams<'_>) -> ProcessingResult
             "serial_write_conservative_over_total_wall": if total_wall > 0.0 { serial_tail_s / total_wall } else { 0.0 },
             "total_wall_s": total_wall,
             "spill_bytes": 0,
-            "estimated_peak_bytes": peak_rss_bytes_estimate(),
+            "estimated_peak_bytes": crate::database::memory::peak_rss_bytes_estimate(),
             "total_kmers": stats.total_kmers,
             "unique_kmers": stats.unique_kmers,
             "threads": params.threads,
@@ -1024,31 +1024,6 @@ struct V3WriteOptions<'a> {
     min_count: Option<u64>,
     max_count: Option<u64>,
     threads: usize,
-}
-
-fn peak_rss_bytes_estimate() -> u64 {
-    #[cfg(unix)]
-    {
-        // SAFETY: `ru` is a valid stack-allocated rusage struct; `getrusage` writes into it and
-        // does not retain the pointer. Return value is checked for zero.
-        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
-        if rc != 0 || ru.ru_maxrss < 0 {
-            return 0;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            ru.ru_maxrss as u64
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            (ru.ru_maxrss as u64).saturating_mul(1024)
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        0
-    }
 }
 
 /// Write Phase 20a canonical RKDB v3 output (lexicographically sorted, exact u64 counts,

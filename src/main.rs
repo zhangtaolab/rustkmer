@@ -108,6 +108,12 @@ fn execute_command(args: Args) -> anyhow::Result<()> {
         rustkmer::cli::args::Commands::PanMatrix(pm_args) => {
             rustkmer::cli::commands::pan_matrix::execute_pan_matrix(&pm_args)?;
         }
+        rustkmer::cli::args::Commands::Collect(c_args) => {
+            rustkmer::cli::commands::collect::execute_collect(&c_args)?;
+        }
+        rustkmer::cli::args::Commands::Overlap(o_args) => {
+            rustkmer::cli::commands::overlap::execute_overlap(&o_args)?;
+        }
         rustkmer::cli::args::Commands::Count { .. } => {
             rustkmer::cli::commands::count::execute_count(&args)?;
         }

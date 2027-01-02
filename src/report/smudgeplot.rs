@@ -1,4 +1,4 @@
-mod heatmap;
+pub(crate) mod heatmap;
 
 use std::collections::BTreeMap;
 use std::path::Path;

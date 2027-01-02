@@ -1,21 +1,23 @@
 //! `pan-matrix` subcommand: pairwise shared k-mer / similarity matrix and
-//! optional pure-Rust hierarchical clustering across multiple k-mer databases.
+//! optional pure-Rust hierarchical clustering across multiple k-mer databases,
+//! with an optional SVG heatmap (`--heatmap`) and collection curve (`--collect`).
 
-use std::collections::HashSet;
-use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::Args;
 
-use crate::algebra::exec::open_leaf_pair_stream;
+use crate::cli::shared::{
+    atomic_write_bytes, load_key_collections, precheck_output_path, resolve_inputs, resolve_labels,
+    usage_err, write_output,
+};
 use crate::database::DbFormatArg;
 use crate::error::ProcessingError;
-use crate::io::atomic::{AtomicFileWriter, OverwritePolicy};
-use crate::kmer::encoding::reverse_complement_u128;
+use crate::pan_collect::{collect_curve, collect_to_json, write_collect_tsv, CollectConfig};
 use crate::pan_matrix::{
     cluster_hierarchical, compute_matrix, matrix_to_json, write_matrix_tsv, LinkageMethod,
     MatrixMetric,
 };
+use crate::report::heatmap::render_heatmap;
 
 #[derive(Args, Debug, Clone)]
 pub struct PanMatrixArgs {
@@ -31,7 +33,7 @@ pub struct PanMatrixArgs {
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<String>,
 
-    /// Allow replacing an existing output file (and --tree-output file)
+    /// Allow replacing an existing output file (and --tree-output/--heatmap file)
     #[arg(long = "overwrite")]
     pub overwrite: bool,
 
@@ -71,139 +73,25 @@ pub struct PanMatrixArgs {
     #[arg(long = "tree-output", value_name = "FILE")]
     pub tree_output: Option<String>,
 
+    /// Render an SVG heatmap of the matrix. Optional path; defaults to <matrix-stem>.heatmap.svg when -o is a file
+    #[arg(long = "heatmap", num_args = 0..=1, default_missing_value = "", value_name = "FILE")]
+    pub heatmap: Option<String>,
+
+    /// Emit the k-mer collection (openness) curve instead of the matrix (skips matrix/clustering)
+    #[arg(long = "collect")]
+    pub collect: bool,
+
+    /// With --collect: seed for the permutation envelope (enables --permutations)
+    #[arg(long = "seed", value_name = "S")]
+    pub seed: Option<u64>,
+
+    /// With --collect: number of permutations for the envelope (1..=1000, default 100)
+    #[arg(long = "permutations", default_value = "100", value_name = "P")]
+    pub permutations: u64,
+
     /// Database container format for input databases (auto sniffs .rkdb, .jf, .kmc by magic/header)
     #[arg(long = "db-format", value_enum, default_value = "auto")]
     pub db_format: DbFormatArg,
-}
-
-fn usage_err(msg: impl Into<String>) -> anyhow::Error {
-    ProcessingError::usage(msg).into()
-}
-
-fn default_label_for(path_str: &str) -> String {
-    let p = Path::new(path_str);
-    let file_name = p
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path_str.to_string());
-    for suffix in [".kmc_pre", ".kmc_suf"] {
-        if let Some(stem) = file_name.strip_suffix(suffix) {
-            if !stem.is_empty() {
-                return stem.to_string();
-            }
-        }
-    }
-    p.file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(file_name)
-}
-
-fn resolve_inputs(args: &PanMatrixArgs) -> Result<Vec<String>, anyhow::Error> {
-    let mut inputs: Vec<String> = args.input.clone();
-    for list_path in &args.file_list {
-        let content = std::fs::read_to_string(list_path).map_err(|e| {
-            ProcessingError::invalid_input(format!("cannot read --file-list {list_path}: {e}"))
-        })?;
-        let lp = Path::new(list_path);
-        let list_dir = lp
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        for raw_line in content.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let p = Path::new(line);
-            let resolved: PathBuf = if p.is_relative() {
-                list_dir.join(p)
-            } else {
-                p.to_path_buf()
-            };
-            inputs.push(resolved.to_string_lossy().into_owned());
-        }
-    }
-    if inputs.len() < 2 {
-        return Err(usage_err("pan-matrix requires at least 2 input databases"));
-    }
-    Ok(inputs)
-}
-
-fn resolve_labels(args: &PanMatrixArgs, inputs: &[String]) -> Result<Vec<String>, anyhow::Error> {
-    if let Some(raw) = &args.labels {
-        let labels: Vec<String> = raw.split(',').map(|s| s.trim().to_string()).collect();
-        if labels.len() != inputs.len() {
-            return Err(usage_err(format!(
-                "--labels count ({}) does not match number of input databases ({})",
-                labels.len(),
-                inputs.len()
-            )));
-        }
-        if labels.iter().any(|l| l.is_empty()) {
-            return Err(usage_err("--labels entries must all be non-empty"));
-        }
-        let mut seen = HashSet::with_capacity(labels.len());
-        for l in &labels {
-            if !seen.insert(l.as_str()) {
-                return Err(usage_err(format!("duplicate --labels entry: {l}")));
-            }
-        }
-        return Ok(labels);
-    }
-
-    let mut used: HashSet<String> = HashSet::with_capacity(inputs.len());
-    let mut out = Vec::with_capacity(inputs.len());
-    for p in inputs {
-        let base = default_label_for(p);
-        let mut candidate = base.clone();
-        let mut idx = 2usize;
-        while !used.insert(candidate.clone()) {
-            candidate = format!("{base}_{idx}");
-            idx += 1;
-        }
-        out.push(candidate);
-    }
-    Ok(out)
-}
-
-fn precheck_output_path(path_str: &str, overwrite: bool) -> Result<(), anyhow::Error> {
-    let p = Path::new(path_str);
-    if !overwrite && p.exists() {
-        return Err(ProcessingError::output_exists(format!(
-            "Output file already exists: {path_str}"
-        ))
-        .into());
-    }
-    let parent = p
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !parent.is_dir() {
-        return Err(ProcessingError::invalid_input(format!(
-            "Output directory does not exist: {}",
-            parent.display()
-        ))
-        .into());
-    }
-    Ok(())
-}
-
-fn atomic_write_bytes(
-    path_str: &str,
-    overwrite: bool,
-    bytes: &[u8],
-) -> Result<(), ProcessingError> {
-    let policy = if overwrite {
-        OverwritePolicy::AllowOverwrite
-    } else {
-        OverwritePolicy::NoClobber
-    };
-    let mut writer = AtomicFileWriter::new(Path::new(path_str), policy)?;
-    writer
-        .write_all(bytes)
-        .map_err(|e| ProcessingError::with_context("Failed to write output", e))?;
-    writer.commit()
 }
 
 pub fn execute_pan_matrix(args: &PanMatrixArgs) -> anyhow::Result<()> {
@@ -213,14 +101,48 @@ pub fn execute_pan_matrix(args: &PanMatrixArgs) -> anyhow::Result<()> {
     if args.no_header && args.format == "json" {
         return Err(usage_err("--no-header is only valid with --format tsv"));
     }
+    if args.collect {
+        if args.heatmap.is_some() {
+            return Err(usage_err("--collect cannot be combined with --heatmap"));
+        }
+        if args.cluster || args.tree_output.is_some() {
+            return Err(usage_err(
+                "--collect cannot be combined with --cluster/--tree-output",
+            ));
+        }
+        if args.permutations < 1 || args.permutations > 1000 {
+            return Err(usage_err("--permutations must be in 1..=1000"));
+        }
+    } else if args.seed.is_some() {
+        return Err(usage_err("--seed requires --collect"));
+    }
 
     let metric = MatrixMetric::parse(&args.metric)
         .ok_or_else(|| usage_err(format!("unsupported --metric: {}", args.metric)))?;
     let linkage = LinkageMethod::parse(&args.linkage)
         .ok_or_else(|| usage_err(format!("unsupported --linkage: {}", args.linkage)))?;
 
-    let inputs = resolve_inputs(args)?;
-    let labels = resolve_labels(args, &inputs)?;
+    let inputs = resolve_inputs("pan-matrix", 2, &args.input, &args.file_list)?;
+    let labels = resolve_labels(&args.labels, &inputs)?;
+
+    // Resolve the heatmap destination (if any) before loading inputs.
+    let heatmap_path: Option<String> = match &args.heatmap {
+        None => None,
+        Some(p) if p.is_empty() => match &args.output {
+            Some(out) => Some(
+                Path::new(out)
+                    .with_extension("heatmap.svg")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            None => {
+                return Err(usage_err(
+                    "--heatmap without a path requires -o FILE (the matrix would go to stdout)",
+                ))
+            }
+        },
+        Some(p) => Some(p.clone()),
+    };
 
     if let (Some(out), Some(tree)) = (&args.output, &args.tree_output) {
         if Path::new(out) == Path::new(tree) {
@@ -229,50 +151,68 @@ pub fn execute_pan_matrix(args: &PanMatrixArgs) -> anyhow::Result<()> {
             ));
         }
     }
+    if let (Some(out), Some(hm)) = (&args.output, &heatmap_path) {
+        if Path::new(out) == Path::new(hm) {
+            return Err(usage_err("--output and --heatmap must be different files"));
+        }
+    }
     if let Some(out) = &args.output {
         precheck_output_path(out, args.overwrite)?;
     }
     if let Some(tree) = &args.tree_output {
         precheck_output_path(tree, args.overwrite)?;
     }
+    if let Some(hm) = &heatmap_path {
+        precheck_output_path(hm, args.overwrite)?;
+    }
 
-    // Stream each input database once and collect compact sorted keys; free each stream immediately.
-    let weighted = metric.is_weighted();
-    let mut collections = Vec::with_capacity(inputs.len());
-    let mut expected_k: Option<u16> = None;
-    for p in &inputs {
-        let (mut stream, k) = open_leaf_pair_stream(Path::new(p), args.db_format)?;
-        match expected_k {
-            None => expected_k = Some(k),
-            Some(prev_k) if prev_k != k => {
-                return Err(ProcessingError::invalid_input(format!(
-                    "incompatible k-mer sizes across input databases: expected k={prev_k}, got k={k} for {p}"
-                ))
-                .into());
-            }
-            Some(_) => {}
-        }
-
-        let mut items: Vec<(u128, u64)> = Vec::new();
-        while let Some((key, count)) = stream
-            .next_pair()
-            .map_err(|e| e.with_exit_code(4, "INPUT_INVALID"))?
-        {
-            if count >= args.min_count {
-                items.push((key, count));
-            }
-        }
-        drop(stream);
-
-        collections.push(crate::pan_matrix::KeyCollection::from_pairs(
-            items,
-            k,
+    // Collection curve path: skip matrix/clustering entirely.
+    if args.collect {
+        let collections = load_key_collections(
+            &inputs,
+            args.db_format,
             args.min_count,
             args.canonical,
-            weighted,
-            |key| reverse_complement_u128(key, usize::from(k)),
-        ));
+            false,
+        )?;
+        let samples: Vec<Vec<u128>> = collections.iter().map(|c| c.to_keys_u128()).collect();
+        let cfg = CollectConfig {
+            seed: args.seed,
+            permutations: args.permutations as usize,
+        };
+        let points = collect_curve(&samples, &cfg);
+        let bytes: Vec<u8> = if args.format == "json" {
+            let mut s = serde_json::to_string_pretty(&collect_to_json(&points, &cfg))?;
+            s.push('\n');
+            s.into_bytes()
+        } else {
+            let mut buf: Vec<u8> = Vec::new();
+            write_collect_tsv(&mut buf, &points, cfg.with_envelope(), args.no_header)?;
+            buf
+        };
+        write_output(&args.output, args.overwrite, &bytes)?;
+        eprintln!(
+            "info: collected {} samples ({} distinct k-mers in union{})",
+            labels.len(),
+            points.last().map(|p| p.union_kmers).unwrap_or(0),
+            if cfg.with_envelope() {
+                format!(", {} permutations", cfg.permutations)
+            } else {
+                String::new()
+            }
+        );
+        return Ok(());
     }
+
+    // Matrix path: stream each input once into compact sorted keys.
+    let weighted = metric.is_weighted();
+    let collections = load_key_collections(
+        &inputs,
+        args.db_format,
+        args.min_count,
+        args.canonical,
+        weighted,
+    )?;
 
     let computed = compute_matrix(&collections, metric);
     let do_cluster = args.cluster || args.tree_output.is_some();
@@ -305,13 +245,20 @@ pub fn execute_pan_matrix(args: &PanMatrixArgs) -> anyhow::Result<()> {
         buf
     };
 
-    if let Some(out) = &args.output {
-        atomic_write_bytes(out, args.overwrite, &matrix_bytes)?;
-    } else {
-        let stdout = io::stdout();
-        let mut writer = BufWriter::new(stdout.lock());
-        writer.write_all(&matrix_bytes)?;
-        writer.flush()?;
+    write_output(&args.output, args.overwrite, &matrix_bytes)?;
+
+    if let Some(hm) = &heatmap_path {
+        if labels.len() > 100 {
+            eprintln!(
+                "warning: heatmap has {} samples (>100); the {}×{} cell grid may be dense",
+                labels.len(),
+                labels.len(),
+                labels.len()
+            );
+        }
+        let svg = render_heatmap(&labels, &computed.values, metric)
+            .map_err(|e| ProcessingError::with_context("Failed to render heatmap", e))?;
+        atomic_write_bytes(hm, args.overwrite, svg.as_bytes())?;
     }
 
     if let (Some(tree_path), Some(c)) = (&args.tree_output, &clustering) {

@@ -37,6 +37,8 @@ pub mod largek;
 pub mod lineage;
 pub mod memory;
 pub mod output;
+pub mod overlap;
+pub mod pan_collect;
 pub mod pan_matrix;
 pub mod profile;
 pub mod report;

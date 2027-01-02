@@ -102,6 +102,34 @@ pub fn get_current_memory_usage() -> usize {
     }
 }
 
+/// Estimate the process peak RSS in bytes via `getrusage` (Unix); returns 0 on
+/// non-Unix platforms or when the syscall fails. Linux `ru_maxrss` is KiB, macOS
+/// bytes. Shared by `count`, `collect`, and `overlap` telemetry.
+pub fn peak_rss_bytes_estimate() -> u64 {
+    #[cfg(unix)]
+    {
+        // SAFETY: `ru` is a valid stack-allocated rusage struct; `getrusage` writes into it and
+        // does not retain the pointer. Return value is checked for zero.
+        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+        if rc != 0 || ru.ru_maxrss < 0 {
+            return 0;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            ru.ru_maxrss as u64
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            (ru.ru_maxrss as u64).saturating_mul(1024)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
 /// Estimate heap size (fallback method)
 fn estimate_heap_size() -> usize {
     // This is a rough estimate - in practice, you might want more sophisticated tracking

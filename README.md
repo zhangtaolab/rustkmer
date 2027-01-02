@@ -130,6 +130,7 @@ rustkmer --help   # 查看全部子命令列表
 | **Smudgeplot 杂合 k-mer 对提取与结构占比** | `rustkmer smudgeplot --database db.rkdb -L 10 -o sm_out` | 从 `.rkdb`（v2/v3/压缩块）直接提取 Hamming-1 k-mer 对，输出 `AB`、`AAB` 等结构占比与 SVG 图；`--database` 模式需指定 `-L` 或使用 `--auto-lower-count` |
 | **自动估计低频阈值 L / U** | `rustkmer smudgeplot-cutoff k31.histo L` 或全流程自动 `smudgeplot --database db.rkdb --auto-lower-count -o sm_out` | 内置官方 smudgeplot `cutoff` 同款启发式算法（第一局部极小 × 1.25、下限 10）；`smudgeplot-cutoff` 默认 stdout 打印整数，`--format json` 输出详情 |
 | **多样本共享 k-mer / 相似度矩阵与层次聚类** | `rustkmer pan-matrix -i s1.rkdb s2.rkdb s3.rkdb --metric jaccard --cluster --tree-output tree.nwk -o mat.tsv` | 支持 `shared`（默认）/`jaccard`/`weighted-jaccard`/`containment`；`--min-count` 过滤 singleton；输出带标签 TSV、`--no-header` 纯方阵或 `--format json`；内置 `average/complete/single` 层次聚类与 Newick 树 |
+| **泛基因组热图 / openness 曲线 / 多集合重叠** | `rustkmer pan-matrix -i s1.rkdb s2.rkdb --heatmap -o mat.tsv`；`rustkmer collect -i s1.rkdb s2.rkdb s3.rkdb --seed 42`；`rustkmer overlap -i s1.rkdb s2.rkdb s3.rkdb --view upset --view-out ov.svg` | 热图（similarity 固定 `[0,1]`、shared log10）；collect 增量并集曲线 + 可选置换信封（`--permutations` 默认 100 上限 1000）；overlap presence-pattern 组合计数（N≤256、`--max-degree` 默认 3 上限 6、预算 100000）+ venn/upset 薄视图 |
 | **两两 Jaccard 相似度** | `rustkmer algebra "similarity(jaccard, a.rkdb, b.rkdb)"` | 不带 `-o` 直接打印统计（共享数 `num`、分母 `den`、相似度 `value`）；另有加权 Jaccard |
 | **集合运算（交、并、差、计数合并）** | `rustkmer merge a.rkdb b.rkdb -o sum.rkdb` 或 `rustkmer algebra "subtract(a.rkdb, b.rkdb)" -o diff.rkdb` | `merge` 默认 sum；`algebra` 支持 23+ 种算子自由嵌套（如 `"subtract(sum(a.rkdb, b.rkdb), bg.rkdb)"`）；`filter` 子命令按计数阈值筛 k-mer |
 | **按参考库过滤测序 reads** | `rustkmer filter-reads -r ref.rkdb -i reads.fq.gz -o kept.fq --min-kmers 2` | 支持整数或比例阈值；`--trim` 在首个无效 k-mer 处截断、`--hard-mask` 将无效位置打成 N；参考库用 `.rkdb` |
@@ -297,7 +298,9 @@ for match in result.get_top_matches(5):
 | `profile` | 基于两列频谱直方图的 GenomeScope 2.0 模型拟合（估计基因组大小、杂合率、重复率等，支持倍性 1–6） |
 | `smudgeplot` | Smudgeplot 杂合 k-mer 对（hetmers）提取、倍性结构信号分析与图表报告 |
 | `smudgeplot-cutoff` | 从频谱直方图自动估计 Smudgeplot 的 L（下限）或 legacy U 阈值（对标官方 `smudgeplot cutoff`） |
-| `pan-matrix`（别名 `shared-matrix`） | 计算多个 k-mer 库之间的两两共享 k-mer 数/相似度矩阵，并可做层次聚类输出 Newick 树 |
+| `pan-matrix`（别名 `shared-matrix`） | 计算多个 k-mer 库之间的两两共享 k-mer 数/相似度矩阵，并可做层次聚类输出 Newick 树；`--heatmap` 渲染 SVG 热图、`--collect` 输出 openness 曲线 |
+| `collect` | 多样本 k-mer 收集（openness）曲线：增量并集基数随样本加入的增长，可选 seeded 置换信封（对标 PanKmer collect） |
+| `overlap` | 有界多集合 k-mer 重叠基数：presence-pattern 频表派生组合计数，可选 venn/upset 视图（对标 PanKmer/FastK 多集合可视化） |
 | `filter-reads` | 按参考 k-mer 库过滤、修剪（`--trim`）或掩码（`--hard-mask`）FASTA/FASTQ/BAM reads（对标 `kmc_tools filter`） |
 | `filter` | 对单个 k-mer 库按阈值/一元表达式筛选子集 |
 | `algebra` | 多库集合代数表达式（交、并、差、和、阈值、相似度 `similarity(...)` 等） |
