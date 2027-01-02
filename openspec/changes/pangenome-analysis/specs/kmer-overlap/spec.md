@@ -8,7 +8,7 @@ Computes bounded multi-set k-mer overlap cardinalities across sample databases v
 
 ### Requirement: Presence-pattern primitive and semantics
 
-`overlap` SHALL build a presence-pattern frequency table by `LabelBits` k-way merge, counting distinct k-mers by exact presence bitmask (exclusive patterns) in O(U) time/space. The TSV `count` is the exclusive pattern count; inclusive-intersection counts SHALL be derivable by summing pattern supersets. Under a degree cap, only computed combinations SHALL be emitted; uncomputed combinations SHALL NOT appear as zero-count rows.
+`overlap` SHALL build a presence-pattern frequency table by streaming `LabelBits` k-way merge (canonical inputs materialized per sample), counting distinct k-mers by exact presence bitmask (exclusive patterns) in O(U) time/space. The TSV `count` is the exclusive pattern count; inclusive-intersection counts SHALL be derivable by summing pattern supersets. Under a degree cap, only computed combinations SHALL be emitted; uncomputed combinations SHALL NOT appear as zero-count rows.
 
 #### Scenario: Exclusive pattern counts
 

@@ -191,11 +191,21 @@ pub fn render_venn(labels: &[String], table: &HashMap<[u64; 4], u64>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overlap::build_pattern_table;
+    use crate::algebra::exec::PairStream;
+    use crate::overlap::{build_pattern_table, VecPairStream};
+    use std::collections::HashMap;
+
+    fn mk_table(samples: &[Vec<u128>]) -> HashMap<[u64; 4], u64> {
+        let mut streams: Vec<Box<dyn PairStream>> = samples
+            .iter()
+            .map(|v| Box::new(VecPairStream::new(v.clone())) as Box<dyn PairStream>)
+            .collect();
+        build_pattern_table(&mut streams).unwrap()
+    }
 
     #[test]
     fn venn_two_sets_well_formed() {
-        let table = build_pattern_table(&[vec![1, 2, 3], vec![2, 3, 4]]);
+        let table = mk_table(&[vec![1, 2, 3], vec![2, 3, 4]]);
         let labels = vec!["A".to_string(), "B".to_string()];
         let svg = render_venn(&labels, &table).unwrap();
         assert!(
@@ -205,7 +215,7 @@ mod tests {
 
     #[test]
     fn venn_three_sets_well_formed() {
-        let table = build_pattern_table(&[vec![1, 2, 3], vec![2, 3, 4], vec![3, 4, 5]]);
+        let table = mk_table(&[vec![1, 2, 3], vec![2, 3, 4], vec![3, 4, 5]]);
         let labels = vec!["A".to_string(), "B".to_string(), "C".to_string()];
         let svg = render_venn(&labels, &table).unwrap();
         assert!(svg.contains("</svg>"));
@@ -213,7 +223,7 @@ mod tests {
 
     #[test]
     fn venn_rejects_out_of_range_n() {
-        let table = build_pattern_table(&[vec![1]]);
+        let table = mk_table(&[vec![1]]);
         assert!(render_venn(&["A".to_string()], &table).is_err());
         let four: Vec<String> = (0..4).map(|i| format!("S{i}")).collect();
         assert!(render_venn(&four, &table).is_err());

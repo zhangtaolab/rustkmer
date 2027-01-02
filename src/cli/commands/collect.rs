@@ -9,12 +9,12 @@ use std::path::Path;
 use clap::Args;
 
 use crate::cli::shared::{
-    load_key_collections, precheck_output_path, resolve_inputs, resolve_labels, usage_err,
-    write_output,
+    load_sample_keys, precheck_output_path, resolve_inputs, resolve_labels, usage_err, write_output,
 };
 use crate::database::memory::peak_rss_bytes_estimate;
 use crate::database::pairs_io::read_db_summary_info_with_format;
 use crate::database::DbFormatArg;
+use crate::error::ProcessingError;
 use crate::pan_collect::{collect_curve, collect_to_json, write_collect_tsv, CollectConfig};
 
 /// Documented preflight memory budget for the union histogram (4 GiB).
@@ -98,14 +98,27 @@ pub fn execute_collect(args: &CollectArgs) -> anyhow::Result<()> {
         precheck_output_path(out, args.overwrite)?;
     }
 
-    // Preflight memory estimate from header distinct counts (before loading keys).
+    // Preflight: check k consistency and estimate union memory from header distinct
+    // counts (before streaming keys). k>64 is left to the loader's inherited rc=4.
     let mut total_distinct = 0u64;
     let mut large_k = false;
+    let mut expected_k: Option<u8> = None;
     for p in &inputs {
         let info = read_db_summary_info_with_format(Path::new(p), args.db_format)
             .map_err(|e| e.with_exit_code(4, "INPUT_INVALID"))?;
         if info.kmer_size > 64 {
             large_k = true;
+        }
+        match expected_k {
+            None => expected_k = Some(info.kmer_size),
+            Some(prev) if prev != info.kmer_size => {
+                return Err(ProcessingError::invalid_input(format!(
+                    "incompatible k-mer sizes across input databases: expected k={prev}, got k={} for {p}",
+                    info.kmer_size
+                ))
+                .into());
+            }
+            Some(_) => {}
         }
         total_distinct = total_distinct.saturating_add(info.total_distinct);
     }
@@ -118,19 +131,14 @@ pub fn execute_collect(args: &CollectArgs) -> anyhow::Result<()> {
         }
     }
 
-    let collections = load_key_collections(
-        &inputs,
-        args.db_format,
-        args.min_count,
-        args.canonical,
-        false,
-    )?;
-    let samples: Vec<Vec<u128>> = collections.iter().map(|c| c.to_keys_u128()).collect();
     let cfg = CollectConfig {
         seed: args.seed,
         permutations: args.permutations as usize,
     };
-    let points = collect_curve(&samples, &cfg);
+    // Stream samples on demand: only the union and one sample's keys are resident.
+    let points = collect_curve(inputs.len(), &cfg, |i| {
+        load_sample_keys(&inputs[i], args.db_format, args.min_count, args.canonical)
+    })?;
 
     let bytes: Vec<u8> = if args.json {
         let mut s = serde_json::to_string_pretty(&collect_to_json(&points, &cfg))?;

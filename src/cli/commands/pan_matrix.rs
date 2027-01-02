@@ -7,8 +7,8 @@ use std::path::Path;
 use clap::Args;
 
 use crate::cli::shared::{
-    atomic_write_bytes, load_key_collections, precheck_output_path, resolve_inputs, resolve_labels,
-    usage_err, write_output,
+    atomic_write_bytes, ensure_uniform_k, load_key_collections, load_sample_keys,
+    precheck_output_path, resolve_inputs, resolve_labels, usage_err, write_output,
 };
 use crate::database::DbFormatArg;
 use crate::error::ProcessingError;
@@ -18,6 +18,9 @@ use crate::pan_matrix::{
     MatrixMetric,
 };
 use crate::report::heatmap::render_heatmap;
+
+/// Sample count above which the heatmap emits a density warning (N×N rect grid).
+const HEATMAP_LARGE_N_WARNING: usize = 100;
 
 #[derive(Args, Debug, Clone)]
 pub struct PanMatrixArgs {
@@ -168,19 +171,14 @@ pub fn execute_pan_matrix(args: &PanMatrixArgs) -> anyhow::Result<()> {
 
     // Collection curve path: skip matrix/clustering entirely.
     if args.collect {
-        let collections = load_key_collections(
-            &inputs,
-            args.db_format,
-            args.min_count,
-            args.canonical,
-            false,
-        )?;
-        let samples: Vec<Vec<u128>> = collections.iter().map(|c| c.to_keys_u128()).collect();
+        ensure_uniform_k(&inputs, args.db_format)?;
         let cfg = CollectConfig {
             seed: args.seed,
             permutations: args.permutations as usize,
         };
-        let points = collect_curve(&samples, &cfg);
+        let points = collect_curve(inputs.len(), &cfg, |i| {
+            load_sample_keys(&inputs[i], args.db_format, args.min_count, args.canonical)
+        })?;
         let bytes: Vec<u8> = if args.format == "json" {
             let mut s = serde_json::to_string_pretty(&collect_to_json(&points, &cfg))?;
             s.push('\n');
@@ -248,7 +246,7 @@ pub fn execute_pan_matrix(args: &PanMatrixArgs) -> anyhow::Result<()> {
     write_output(&args.output, args.overwrite, &matrix_bytes)?;
 
     if let Some(hm) = &heatmap_path {
-        if labels.len() > 100 {
+        if labels.len() > HEATMAP_LARGE_N_WARNING {
             eprintln!(
                 "warning: heatmap has {} samples (>100); the {}×{} cell grid may be dense",
                 labels.len(),

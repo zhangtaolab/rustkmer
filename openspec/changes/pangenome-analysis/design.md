@@ -65,7 +65,7 @@ heatmap/collect/overlap 继承 pan-matrix 的 k≤64（u128 键实现天花板�
 
 ### 6. 一次加载按访问模式拆分 + preflight 门（M5/M7）
 - **pan-matrix** 保留 resident KeyCollection（O(N²) 两两需驻留）。
-- **collect/overlap** core 接受**有序 pair 流** + 有界计数状态（collect O(U) 并集直方图；overlap O(U) pattern 频表），不要求 N 份驻留。
+- **collect/overlap** core 以**流式**访问样本 + 有界计数状态（collect O(U) 并集直方图；overlap O(U) pattern 频表）：collect 按需逐样本加载（同时仅一份样本键驻留，置换 P 次重读）；overlap 非 canonical 输入直接流式 k-way 归并，canonical 输入因需重排而逐样本物化排序键。不要求 N 份完整 KeyCollection 驻留。
 - 「一次加载」宣称限定于 pan-matrix flag；overlap 为独立命令，不在 pan-matrix 加载数据流内。
 - **preflight 估算门**：加载前用 `peak_rss_bytes_estimate`/`get_current_memory_usage`（`src/database/memory.rs:78`，10MiB fallback）估算；超预算时按定义 rc 拒绝/降级（rc=2 + 提示）。
 - **telemetry（M7）**：collect/overlap 支持 `--progress`（stderr 进度行：已处理样本/key 数、预估 RSS）；preflight 公式与触发阈值入 spec；Windows RSS 报 0（跨平台 fallback）。pan-matrix telemetry 保持现状（本变更不改）。
@@ -84,8 +84,8 @@ pan-matrix:  inputs → open_leaf_pair_stream → resident KeyCollection[N]
              ├─ (default) pairwise matrix → TSV/JSON + cluster tree
              ├─ --heatmap → svg render (values; scale per metric) → AtomicFileWriter
              └─ --collect → pan_collect core (skip matrix) → curve TSV
-collect:     inputs → ordered pair stream → pan_collect core → curve TSV (+envelope)
-overlap:     inputs → LabelMergeStream → presence-pattern freq table
+collect:     inputs → on-demand sample stream → pan_collect core → curve TSV (+envelope)
+overlap:     inputs → LabelBits k-way merge (stream / canonical materialize) → presence-pattern freq table
              → combination derivation (explicit/auto+budget) → TSV [+--view svg]
 ```
 

@@ -4,11 +4,18 @@
 //! given order. With a seed, a permutation envelope (per-step min/max across
 //! seeded Fisher–Yates permutations) brackets the input-order reference curve.
 //! No persistent index is built; the union histogram is O(U) in distinct keys.
+//!
+//! Samples are loaded on demand via a caller closure so the core holds only the
+//! O(U) union plus one sample at a time (not N resident collections). Permutations
+//! re-load samples in permuted order (P passes), trading I/O for bounded memory
+//! (design Decision 6).
 
 use std::collections::HashSet;
 use std::io::{self, Write};
 
 use serde_json::{json, Value};
+
+use crate::error::ProcessingResult;
 
 /// One point on the collection curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,48 +75,46 @@ fn fisher_yates(order: &mut [usize], rng: &mut SplitMix64) {
     }
 }
 
-/// Cumulative union cardinality after each sample in `order` is added.
-fn incremental_union_sizes(samples: &[Vec<u128>], order: &[usize]) -> Vec<u64> {
-    let mut union: HashSet<u128> = HashSet::new();
-    let mut sizes = Vec::with_capacity(order.len());
-    for &idx in order {
-        union.extend(samples[idx].iter().copied());
-        sizes.push(union.len() as u64);
-    }
-    sizes
-}
-
-/// Compute the collection curve over per-sample distinct key sets (input order).
+/// Compute the collection curve over `n` samples loaded on demand.
 ///
-/// `samples[i]` is the sorted distinct retained key set of sample `i`. The
-/// reference curve follows input order; with a seed, `permutations` Fisher–Yates
-/// permutations produce the per-step min/max envelope.
-pub fn collect_curve(samples: &[Vec<u128>], cfg: &CollectConfig) -> Vec<CollectPoint> {
-    let n = samples.len();
-    let identity: Vec<usize> = (0..n).collect();
-    let reference = incremental_union_sizes(samples, &identity);
-    let mut points: Vec<CollectPoint> = reference
-        .iter()
-        .enumerate()
-        .map(|(i, &u)| CollectPoint {
+/// `load_sample(i)` returns the sorted distinct retained key set of sample `i`
+/// (called repeatedly for permutations). The reference curve follows input order;
+/// with a seed, `permutations` Fisher–Yates permutations produce the per-step
+/// min/max envelope. Only the union and one sample's keys are resident at a time.
+pub fn collect_curve<F>(
+    n: usize,
+    cfg: &CollectConfig,
+    mut load_sample: F,
+) -> ProcessingResult<Vec<CollectPoint>>
+where
+    F: FnMut(usize) -> ProcessingResult<Vec<u128>>,
+{
+    let mut union: HashSet<u128> = HashSet::new();
+    let mut points: Vec<CollectPoint> = Vec::with_capacity(n);
+    for i in 0..n {
+        union.extend(load_sample(i)?);
+        let u = union.len() as u64;
+        points.push(CollectPoint {
             samples_added: i + 1,
             union_kmers: u,
             env_low: u,
             env_high: u,
-        })
-        .collect();
+        });
+    }
 
     if let Some(seed) = cfg.seed {
         let mut lows = vec![u64::MAX; n];
         let mut highs = vec![0u64; n];
         let mut rng = SplitMix64::new(seed);
-        let mut order = identity;
+        let mut order: Vec<usize> = (0..n).collect();
         for _ in 0..cfg.permutations {
             fisher_yates(&mut order, &mut rng);
-            let sizes = incremental_union_sizes(samples, &order);
-            for i in 0..n {
-                lows[i] = lows[i].min(sizes[i]);
-                highs[i] = highs[i].max(sizes[i]);
+            let mut u: HashSet<u128> = HashSet::new();
+            for (step, &idx) in order.iter().enumerate() {
+                u.extend(load_sample(idx)?);
+                let sz = u.len() as u64;
+                lows[step] = lows[step].min(sz);
+                highs[step] = highs[step].max(sz);
             }
         }
         for i in 0..n {
@@ -118,7 +123,7 @@ pub fn collect_curve(samples: &[Vec<u128>], cfg: &CollectConfig) -> Vec<CollectP
         }
     }
 
-    points
+    Ok(points)
 }
 
 /// Write the curve as TSV. Columns: `samples_added,union_kmers` and, when
@@ -186,18 +191,21 @@ mod tests {
         vec![vec![1, 2, 3], vec![3, 4, 5], vec![5, 6, 7]]
     }
 
+    fn curve(s: &[Vec<u128>], cfg: &CollectConfig) -> Vec<CollectPoint> {
+        collect_curve(s.len(), cfg, |i| Ok(s[i].clone())).unwrap()
+    }
+
     #[test]
     fn input_order_union_cardinality() {
         let cfg = CollectConfig {
             seed: None,
             permutations: 100,
         };
-        let pts = collect_curve(&samples(), &cfg);
+        let pts = curve(&samples(), &cfg);
         let unions: Vec<u64> = pts.iter().map(|p| p.union_kmers).collect();
         assert_eq!(unions, vec![3, 5, 7]);
         assert_eq!(pts[0].samples_added, 1);
         assert_eq!(pts[2].samples_added, 3);
-        // No seed: envelope collapses to the reference curve.
         for p in &pts {
             assert_eq!(p.env_low, p.union_kmers);
             assert_eq!(p.env_high, p.union_kmers);
@@ -210,15 +218,15 @@ mod tests {
             seed: None,
             permutations: 100,
         };
-        let one = collect_curve(&[vec![9, 9, 10]], &cfg);
+        let one = curve(&[vec![9, 9, 10]], &cfg);
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].union_kmers, 2);
-        let empty = collect_curve(&[vec![], vec![]], &cfg);
+        let empty = curve(&[vec![], vec![]], &cfg);
         assert_eq!(
             empty.iter().map(|p| p.union_kmers).collect::<Vec<_>>(),
             vec![0, 0]
         );
-        assert!(collect_curve(&[], &cfg).is_empty());
+        assert!(collect_curve(0, &cfg, |_| Ok(vec![])).unwrap().is_empty());
     }
 
     #[test]
@@ -227,60 +235,43 @@ mod tests {
             seed: Some(42),
             permutations: 200,
         };
-        let a = collect_curve(&samples(), &cfg);
-        let b = collect_curve(&samples(), &cfg);
+        let s = samples();
+        let a = curve(&s, &cfg);
+        let b = curve(&s, &cfg);
         assert_eq!(a, b);
         for p in &a {
-            assert!(
-                p.env_low <= p.union_kmers,
-                "low {} ref {}",
-                p.env_low,
-                p.union_kmers
-            );
-            assert!(
-                p.union_kmers <= p.env_high,
-                "ref {} high {}",
-                p.union_kmers,
-                p.env_high
-            );
+            assert!(p.env_low <= p.union_kmers);
+            assert!(p.union_kmers <= p.env_high);
             assert!(p.env_low <= p.env_high);
         }
-        // Final union is order-independent: envelope collapses at the last step.
         let last = a.last().unwrap();
         assert_eq!(last.env_low, 7);
         assert_eq!(last.env_high, 7);
-        // First step spans the min/max individual sample size.
-        assert_eq!(a[0].env_low, 3);
-        assert_eq!(a[0].env_high, 3);
+    }
+
+    #[test]
+    fn first_point_envelope_spans_sample_sizes() {
+        // Varied sample sizes: step-1 envelope is min/max individual size, not equal.
+        let s = vec![vec![1, 2], vec![3, 4, 5, 6], vec![7]];
+        let cfg = CollectConfig {
+            seed: Some(7),
+            permutations: 300,
+        };
+        let pts = curve(&s, &cfg);
+        assert_eq!(pts[0].env_low, 1); // smallest sample
+        assert_eq!(pts[0].env_high, 4); // largest sample
     }
 
     #[test]
     fn different_seeds_differ() {
-        let s = samples();
-        let a = collect_curve(
-            &s,
-            &CollectConfig {
-                seed: Some(1),
-                permutations: 50,
-            },
-        );
-        let b = collect_curve(
-            &s,
-            &CollectConfig {
-                seed: Some(2),
-                permutations: 50,
-            },
-        );
-        // Envelopes may coincide for tiny inputs, but the RNG streams differ.
         let mut r1 = SplitMix64::new(1);
         let mut r2 = SplitMix64::new(2);
         assert_ne!(r1.next_u64(), r2.next_u64());
-        let _ = (a, b);
     }
 
     #[test]
     fn tsv_columns_match_envelope_flag() {
-        let pts = collect_curve(
+        let pts = curve(
             &samples(),
             &CollectConfig {
                 seed: None,
@@ -293,7 +284,7 @@ mod tests {
         assert!(text.starts_with("samples_added\tunion_kmers\n"));
         assert!(!text.contains("env_low"));
 
-        let pts = collect_curve(
+        let pts = curve(
             &samples(),
             &CollectConfig {
                 seed: Some(7),

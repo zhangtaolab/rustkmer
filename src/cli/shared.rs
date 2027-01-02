@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::algebra::exec::open_leaf_pair_stream;
 use crate::database::DbFormatArg;
-use crate::error::ProcessingError;
+use crate::error::{ProcessingError, ProcessingResult};
 use crate::io::atomic::{AtomicFileWriter, OverwritePolicy};
 use crate::kmer::encoding::reverse_complement_u128;
 use crate::pan_matrix::KeyCollection;
@@ -210,6 +210,64 @@ pub(crate) fn load_key_collections(
     }
     Ok(collections)
 }
+/// Stream one database into its sorted distinct retained keys (filtered by
+/// `min_count`, optionally canonicalized). Loads on demand; used by `collect`'s
+/// permutation passes and `overlap`'s canonical materialization. Errors propagate
+/// (exit code 4 for invalid input / k>64).
+pub(crate) fn load_sample_keys(
+    path: &str,
+    db_format: DbFormatArg,
+    min_count: u64,
+    canonical: bool,
+) -> ProcessingResult<Vec<u128>> {
+    let (mut stream, k) = open_leaf_pair_stream(Path::new(path), db_format)?;
+    let mut keys: Vec<u128> = Vec::new();
+    while let Some((key, count)) = stream
+        .next_pair()
+        .map_err(|e| e.with_exit_code(4, "INPUT_INVALID"))?
+    {
+        if count >= min_count {
+            let key = if canonical {
+                key.min(reverse_complement_u128(key, usize::from(k)))
+            } else {
+                key
+            };
+            keys.push(key);
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(keys)
+}
+/// Verify all inputs share one k <= 64 (exit code 4 otherwise). Used by streaming
+/// paths that load samples independently and so cannot compare k during a single
+/// resident load.
+pub(crate) fn ensure_uniform_k(inputs: &[String], db_format: DbFormatArg) -> ProcessingResult<()> {
+    let mut expected: Option<u8> = None;
+    for p in inputs {
+        let info =
+            crate::database::pairs_io::read_db_summary_info_with_format(Path::new(p), db_format)
+                .map_err(|e| e.with_exit_code(4, "INPUT_INVALID"))?;
+        if info.kmer_size > 64 {
+            return Err(ProcessingError::invalid_input(format!(
+                "database {p} has k={} > 64; supported range is k<=64",
+                info.kmer_size
+            )));
+        }
+        match expected {
+            None => expected = Some(info.kmer_size),
+            Some(prev) if prev != info.kmer_size => {
+                return Err(ProcessingError::invalid_input(format!(
+                    "incompatible k-mer sizes across input databases: expected k={prev}, got k={} for {p}",
+                    info.kmer_size
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// Write bytes to a file (atomic) or stdout when `output` is `None`.
 pub(crate) fn write_output(
     output: &Option<String>,

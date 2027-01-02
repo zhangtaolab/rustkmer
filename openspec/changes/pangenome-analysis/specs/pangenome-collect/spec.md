@@ -8,7 +8,7 @@ Computes a k-mer collection (openness) curve across multiple databases, reportin
 
 ### Requirement: Collection curve computation
 
-`collect` SHALL compute the incremental union cardinality of distinct k-mers as each sample database is added, producing one curve point per sample. Cardinalities SHALL be over the filtered (`--min-count`) and canonical-merged retained keys. The core SHALL accept an ordered pair stream with bounded counter state (O(U) union histogram), not N resident collections.
+`collect` SHALL compute the incremental union cardinality of distinct k-mers as each sample database is added, producing one curve point per sample. Cardinalities SHALL be over the filtered (`--min-count`) and canonical-merged retained keys. The core SHALL load samples on demand with bounded counter state (O(U) union histogram, one sample's keys resident at a time), not N resident collections.
 
 #### Scenario: Curve points per sample
 
@@ -75,7 +75,7 @@ Computes a k-mer collection (openness) curve across multiple databases, reportin
 #### Scenario: First-point envelope width
 
 - **WHEN** the envelope is computed
-- **THEN** the first point (samples_added=1) has env_low=env_high equal to the first sample's union under each permutation's minimum/maximum (min=max at the first step for a fixed first sample)
+- **THEN** the first point (samples_added=1) has env_low equal to the smallest sample's distinct count and env_high equal to the largest sample's distinct count (env_low=env_high only when all samples have equal size, or without --seed)
 
 ### Requirement: TSV output, destination, and overwrite protection
 

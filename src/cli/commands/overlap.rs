@@ -6,18 +6,29 @@ use std::path::Path;
 
 use clap::Args;
 
+use crate::algebra::exec::{open_leaf_pair_stream, PairStream};
 use crate::cli::shared::{
-    atomic_write_bytes, load_key_collections, precheck_output_path, resolve_inputs, resolve_labels,
+    atomic_write_bytes, load_sample_keys, precheck_output_path, resolve_inputs, resolve_labels,
     usage_err, write_output,
 };
 use crate::database::memory::peak_rss_bytes_estimate;
+use crate::database::pairs_io::read_db_summary_info_with_format;
 use crate::database::DbFormatArg;
 use crate::error::ProcessingError;
 use crate::overlap::{
     build_pattern_table, combination_space, derive_combinations, union_total, CombinationCount,
-    OverlapConfig, COMBINATION_BUDGET, MAX_DEGREE_CAP, MAX_SAMPLES,
+    FilterPairStream, OverlapConfig, VecPairStream, COMBINATION_BUDGET, MAX_DEGREE_CAP,
+    MAX_SAMPLES,
 };
 use crate::report::{upset::render_upset, venn::render_venn};
+
+/// Documented preflight memory budget for the presence-pattern table (4 GiB).
+const OVERLAP_MEMORY_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Projected pattern-table bytes: ~48 bytes per distinct key (`HashMap<[u64;4],u64>`).
+fn preflight_pattern_bytes(total_distinct: u64) -> u64 {
+    total_distinct.saturating_mul(48)
+}
 
 #[derive(Args, Debug, Clone)]
 pub struct OverlapArgs {
@@ -231,27 +242,65 @@ pub fn execute_overlap(args: &OverlapArgs) -> anyhow::Result<()> {
         precheck_output_path(vo, args.overwrite)?;
     }
 
+    // Preflight: check k consistency and estimate pattern-table memory from header
+    // distinct counts (before streaming keys). k>64 is left to the loader's rc=4.
+    let mut total_distinct = 0u64;
+    let mut large_k = false;
+    let mut expected_k: Option<u8> = None;
+    for p in &inputs {
+        let info = read_db_summary_info_with_format(Path::new(p), args.db_format)
+            .map_err(|e| e.with_exit_code(4, "INPUT_INVALID"))?;
+        if info.kmer_size > 64 {
+            large_k = true;
+        }
+        match expected_k {
+            None => expected_k = Some(info.kmer_size),
+            Some(prev) if prev != info.kmer_size => {
+                return Err(ProcessingError::invalid_input(format!(
+                    "incompatible k-mer sizes across input databases: expected k={prev}, got k={} for {p}",
+                    info.kmer_size
+                ))
+                .into());
+            }
+            Some(_) => {}
+        }
+        total_distinct = total_distinct.saturating_add(info.total_distinct);
+    }
+    if !large_k {
+        let estimate = preflight_pattern_bytes(total_distinct);
+        if estimate > OVERLAP_MEMORY_BUDGET {
+            return Err(usage_err(format!(
+                "overlap preflight: estimated pattern-table memory {estimate} bytes exceeds budget {OVERLAP_MEMORY_BUDGET} bytes; reduce inputs or raise --min-count"
+            )));
+        }
+    }
+
     let combinations = match &args.combinations {
         Some(raw) => Some(parse_combinations(raw, &labels)?),
         None => None,
     };
 
-    let collections = load_key_collections(
-        &inputs,
-        args.db_format,
-        args.min_count,
-        args.canonical,
-        false,
-    )?;
-    let samples: Vec<Vec<u128>> = collections.iter().map(|c| c.to_keys_u128()).collect();
-    let table = build_pattern_table(&samples);
+    // Per-sample sorted key streams: stream non-canonical inputs (bounded memory);
+    // materialize canonical inputs, whose canonicalization re-orders keys and so
+    // requires a per-sample sort before the in-memory k-way merge (design Decision 6).
+    let mut streams: Vec<Box<dyn PairStream>> = Vec::with_capacity(n);
+    for p in &inputs {
+        if args.canonical {
+            let keys = load_sample_keys(p, args.db_format, args.min_count, true)?;
+            streams.push(Box::new(VecPairStream::new(keys)));
+        } else {
+            let (stream, _k) = open_leaf_pair_stream(Path::new(p), args.db_format)?;
+            streams.push(Box::new(FilterPairStream::new(stream, args.min_count)));
+        }
+    }
+    let table = build_pattern_table(&mut streams)?;
 
     let cfg = OverlapConfig {
         max_degree: args.max_degree,
         top_k: args.top_k,
         combinations,
     };
-    let counts = derive_combinations(&table, n, &cfg)?;
+    let counts = derive_combinations(&table, n, &cfg, &labels)?;
 
     let bytes: Vec<u8> = if args.json {
         let mut s = serde_json::to_string_pretty(&overlap_to_json(&counts, &labels))?;
